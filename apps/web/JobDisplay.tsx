@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDown, Bot, Copy, MonitorOff, Plus, Square } from 'lucide-react';
+import { ArrowDown, ArrowRightLeft, Bot, Copy, MonitorOff, Plus, Square } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
+import { useFleet } from './fleet';
 import {
   labels,
   live,
@@ -16,6 +19,7 @@ import {
 import { watch } from './watch';
 import { ApprovalPanel } from './ApprovalPanel';
 import { permissionLabel } from './PermissionPicker';
+import { TokenUsageBar } from './TokenUsageBar';
 
 type Props = {
   session: Session;
@@ -30,9 +34,19 @@ function atEnd(output: HTMLElement) {
   return output.scrollHeight - output.scrollTop - output.clientHeight < 40;
 }
 
+function tailText(text: string, limit = 6000) {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length <= limit) return trimmed;
+  const chars = Array.from(trimmed);
+  return chars.length <= limit ? trimmed : chars.slice(-limit).join('');
+}
+
 export function JobDisplay({ session, displayName, job, tab, onChange, fresh }: Props) {
   const { remote, target, available, toast } = session;
+  const { openPanel } = useFleet();
   const output = useRef<HTMLPreElement>(null);
+  const latestResult = useRef<string | null>(null);
+  const [canHandoff, setCanHandoff] = useState(false);
   const [showTail, setShowTail] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -57,7 +71,11 @@ export function JobDisplay({ session, displayName, job, tab, onChange, fresh }: 
       const follow = !offset.current || atEnd(node);
       // Append only the new UTF-8 page. Replacing the entire log on each
       // update discards the user's text selection in large terminal outputs.
-      if (!offset.current) node.textContent = '';
+      if (!offset.current) {
+        node.textContent = '';
+        latestResult.current = null;
+      }
+      if (page.result != null) latestResult.current = page.result;
       if (page.output) node.append(page.output);
       if (!node.firstChild)
         node.textContent = live(current)
@@ -68,7 +86,10 @@ export function JobDisplay({ session, displayName, job, tab, onChange, fresh }: 
       onChange(current);
       offset.current = page.offset;
       if (page.more) return 0;
-      if (!live(current)) return;
+      if (!live(current)) {
+        setCanHandoff(true);
+        return;
+      }
       if (!current.version) throw Error('任务状态缺少版本号');
       version = current.version;
       return 0;
@@ -87,6 +108,17 @@ export function JobDisplay({ session, displayName, job, tab, onChange, fresh }: 
     } finally {
       setStopping(false);
     }
+  }
+
+  function handoff() {
+    if (!job || live(job)) return;
+    const domText = output.current?.textContent?.trim() ?? '';
+    const fallback =
+      domText && domText !== '等待输出…' && domText !== '进程已结束，没有输出。'
+        ? domText
+        : (job.error ?? '');
+    const raw = latestResult.current?.trim() || fallback;
+    openPanel({ kind: 'handoff', job, summary: tailText(raw, 6000) });
   }
 
   if (!job) {
@@ -117,6 +149,7 @@ export function JobDisplay({ session, displayName, job, tab, onChange, fresh }: 
       </>
     );
   }
+  const isCommand = job.kind === 'terminal' && !job.interactive;
   const state = job.approval_id
     ? '等待审批'
     : job.streaming && job.state === 'running'
@@ -124,10 +157,13 @@ export function JobDisplay({ session, displayName, job, tab, onChange, fresh }: 
       : labels[job.state];
   return (
     <>
-      <div className="flex items-center gap-2">
+      <div className="flex min-w-0 items-center gap-2">
         <h2
           id="jobTitle"
-          className="line-clamp-2 min-w-0 flex-1 text-base font-semibold wrap-anywhere sm:text-xl"
+          className={cn(
+            'line-clamp-2 min-w-0 flex-1 text-base font-semibold wrap-anywhere sm:text-xl',
+            isCommand && 'font-mono',
+          )}
           title={job.title}
         >
           {job.title}
@@ -142,6 +178,25 @@ export function JobDisplay({ session, displayName, job, tab, onChange, fresh }: 
           <Square aria-hidden="true" />
           停止
         </Button>
+        {!live(job) && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                id="handoff"
+                disabled={!canHandoff}
+                type="button"
+                variant="outline"
+                aria-label="交给其他设备"
+                className="max-sm:size-8 max-sm:px-0"
+                onClick={handoff}
+              >
+                <ArrowRightLeft aria-hidden="true" />
+                <span className="max-sm:sr-only">交给其他设备</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">交给其他设备</TooltipContent>
+          </Tooltip>
+        )}
         <Button id="fresh" variant="outline" onClick={fresh}>
           <Plus aria-hidden="true" />
           新任务
@@ -152,8 +207,9 @@ export function JobDisplay({ session, displayName, job, tab, onChange, fresh }: 
         className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs wrap-anywhere text-muted-foreground"
       >
         <Badge variant={job.state === 'failed' ? 'destructive' : 'secondary'}>{state}</Badge>
-        <span>{job.agent}</span>
+        <span>{isCommand ? '后台命令' : job.agent}</span>
         {job.permission && job.agent && <span>{permissionLabel(job.agent, job.permission)}</span>}
+        {isCommand && job.exit_code != null && <span>退出码 {job.exit_code}</span>}
         <code>{job.id.slice(0, 10)}</code>
         {job.pid && <span>PID {job.pid}</span>}
         <Button
@@ -176,11 +232,15 @@ export function JobDisplay({ session, displayName, job, tab, onChange, fresh }: 
           </span>
         )}
       </div>
+      <TokenUsageBar job={job} />
       <div id="stream" className="relative my-1 min-h-24 flex-auto sm:my-2">
         <pre
           ref={output}
           id="output"
-          className="absolute inset-0 overflow-auto overscroll-contain whitespace-pre-wrap wrap-anywhere focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring py-2 font-sans text-sm leading-relaxed sm:text-base sm:leading-7"
+          className={cn(
+            'absolute inset-0 overflow-auto overscroll-contain py-2 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:text-base sm:leading-7',
+            isCommand ? 'font-mono' : 'font-sans',
+          )}
           role="log"
           aria-label="任务输出"
           tabIndex={0}

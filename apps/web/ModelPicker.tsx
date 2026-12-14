@@ -131,6 +131,7 @@ function EffortBars({
 }
 
 type Props = {
+  triggerId?: string;
   agent: string;
   model: string;
   models: string[];
@@ -156,7 +157,7 @@ export function ModelPicker(props: Props) {
     <Popover>
       <PopoverTrigger asChild>
         <Button
-          id="model"
+          id={props.triggerId ?? 'model'}
           type="button"
           variant="ghost"
           disabled={disabled}

@@ -2,14 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { type Receipt, type Remote } from '../../packages/protocol/remote.js';
 import { JobDisplay } from './JobDisplay';
 import { AgentForm } from './AgentForm';
-import { refreshSelection, selectionFor, type Selection } from './agentSelection';
+import { useDrafts, type WorkspaceMemory } from './drafts';
 import { Files } from './Files';
+import { FleetRail } from './FleetRail';
+import { useFleet } from './fleet';
 import {
   labels,
   live,
   settingsText,
   message,
-  type Attachment,
   type Catalog,
   type Device,
   type Job,
@@ -38,6 +39,7 @@ import {
   Bot,
   FileBox,
   History,
+  LayoutGrid,
   LogOut,
   UserRound,
   RefreshCw,
@@ -53,6 +55,8 @@ const tabs = [
 const wideScreen = window.matchMedia('(min-width: 900px)');
 
 type Props = {
+  memory: WorkspaceMemory;
+  opened?: Job;
   target: string;
   devices: Device[];
   connected: boolean;
@@ -65,6 +69,8 @@ type Props = {
 };
 
 export function Workspace({
+  memory,
+  opened,
   target,
   online,
   connected,
@@ -86,33 +92,60 @@ export function Workspace({
     return () => wideScreen.removeEventListener('change', resize);
   }, []);
 
-  const [catalog, setCatalog] = useState<Catalog>();
-  const [ready, setReady] = useState(false);
-  const available = online && ready;
+  const fleet = useFleet();
+  const catalog = fleet.catalog(target);
+  const available = online && !!catalog;
+  const {
+    tab,
+    setTab,
+    shell,
+    setShell,
+    job,
+    setJob,
+    prompt,
+    setPrompt,
+    attachments,
+    setAttachments,
+    mentionMode,
+    setMentionMode,
+    directPick,
+    setDirectPick,
+    selection,
+    setSelection,
+    clearDraft,
+    openJob,
+  } = useDrafts(memory, target, opened, catalog);
   const session = { remote, target, available, toast };
+  const hasApproval = fleet.devices.some(
+    (device) =>
+      device.online &&
+      fleet
+        .status(device.name)
+        ?.jobs.some((item) => item.owner === remote.cfg.name && !!item.approval_id),
+  );
   const selected = devices.find((device) => device.name === target);
   const displayName = selected?.alias || target;
-  const [tab, setTab] = useState<Tab>('agent');
-  const [job, setJob] = useState<Job>();
   const [rows, setRows] = useState<Job[]>([]);
   const [refresh, setRefresh] = useState(0);
-  const [shell, setShell] = useState<Job>();
   const [windows, setWindows] = useState<Job[]>([]);
   const terminal = tab === 'terminal';
   const historyName = terminal ? '终端窗口' : '任务历史';
-  const [selection, setSelection] = useState<Selection>();
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [prompt, setPrompt] = useState('');
   const [lookup, setLookup] = useState('');
   const generation = useRef(0);
-  const updateJob = useCallback((latest: Job) => {
-    setJob((active) => (active?.id === latest.id ? latest : active));
-  }, []);
-  const updateShell = useCallback((latest: Job) => {
-    setShell((active) =>
-      active?.id === latest.id && active.version !== latest.version ? latest : active,
-    );
-  }, []);
+  const updateJob = useCallback(
+    (latest: Job) => {
+      setJob((active) => (active?.id === latest.id ? latest : active));
+    },
+    [setJob],
+  );
+  const updateShell = useCallback(
+    (latest: Job) => {
+      setShell((active) =>
+        active?.id === latest.id && active.version !== latest.version ? latest : active,
+      );
+    },
+    [setShell],
+  );
   // A live read can be newer than the last history refresh.
   const currentJob = terminal ? shell : job;
   const history = (terminal ? windows : rows).map((row) =>
@@ -132,23 +165,9 @@ export function Workspace({
   }
 
   useEffect(() => {
-    if (!online) {
-      setReady(false);
-      return;
-    }
-    return watch(async (signal) => {
-      const caps = await remote.peer<Catalog>(target, 'catalog', { refresh: false });
-      if (signal.aborted) return;
-      setCatalog(caps);
-      setReady(true);
-      setSelection((s) => refreshSelection(caps, s));
-    }, toast);
-  }, [remote, target, online, toast]);
-
-  useEffect(() => {
     if (!available) return;
     return watch(async (signal) => {
-      const items = await remote.peer<Job[]>(target, terminal ? 'shell.list' : 'agent.list');
+      const items = await remote.peer<Job[]>(target, terminal ? 'shell.list' : 'job.list');
       if (signal.aborted) return;
       if (terminal) {
         setWindows(items);
@@ -156,12 +175,8 @@ export function Workspace({
       } else setRows(items);
       return 2400;
     }, toast);
-  }, [available, remote, target, terminal, refresh, toast]);
+  }, [available, remote, target, terminal, refresh, toast, setShell]);
 
-  function clearDraft() {
-    setPrompt('');
-    setAttachments([]);
-  }
   function select(next?: Job) {
     generation.current++;
     setDrawer(false);
@@ -172,16 +187,9 @@ export function Workspace({
       setRefresh((n) => n + 1);
       return;
     }
-    setJob(next);
-    clearDraft();
-    if (next) {
-      setTab('agent');
-      setSelection(selectionFor(catalog, next.agent, next));
-      setRefresh((n) => n + 1);
-    } else if (selection) {
-      // An old conversation's elevated permissions do not carry to a fresh task.
-      setSelection(selectionFor(catalog, selection.agent, { ...selection, permission: undefined }));
-    }
+    openJob(next);
+    setTab('agent');
+    setRefresh((n) => n + 1);
   }
   function switchTab(next: Tab) {
     setLookup('');
@@ -189,9 +197,12 @@ export function Workspace({
     setTab(next);
   }
   function attach(receipt: Receipt) {
-    if (attachments.length >= 8) return toast('每次最多 8 个附件');
+    const files =
+      job?.kind === 'terminal' ? (memory.get(target)?.drafts.get('')?.attachments ?? []) : attachments;
+    if (files.length >= 8) return toast('每次最多 8 个附件');
+    if (job?.kind === 'terminal') select();
     switchTab('agent');
-    setAttachments([...attachments, receipt]);
+    setAttachments([...files, receipt]);
   }
   async function find() {
     const id = lookup.trim();
@@ -205,7 +216,7 @@ export function Workspace({
     if (!/^[a-f0-9]{32}$/.test(id)) return toast(terminal ? '窗口 ID 无效' : '需要 32 位完整任务 ID');
     const current = guard();
     try {
-      const page = await remote.peer<JobPage>(target, terminal ? 'shell.read' : 'agent.get', {
+      const page = await remote.peer<JobPage>(target, terminal ? 'shell.read' : 'job.read', {
         id,
         offset: 0,
       });
@@ -221,9 +232,10 @@ export function Workspace({
     refreshDevices();
     setRefresh((n) => n + 1);
     if (!available) return;
-    const caps = await remote.peer<Catalog>(target, 'catalog', { refresh: true });
-    setCatalog(caps);
-    setSelection((s) => refreshSelection(caps, s));
+    const capsPromise = remote
+      .peer<Catalog>(target, 'catalog', { refresh: true })
+      .then((caps) => fleet.updateCatalog(target, caps));
+    await Promise.all([capsPromise, fleet.refreshUsage(target).catch(() => {})]);
   }
   const rail = (
     <aside
@@ -231,10 +243,22 @@ export function Workspace({
       aria-label={historyName}
       className="flex h-full min-h-0 flex-col bg-sidebar text-sidebar-foreground"
     >
-      <div className="flex h-17 shrink-0 items-center gap-2.5 px-5 text-lg font-semibold tracking-tight">
-        <img className="size-8" src="/icon.svg" alt="" />
-        Agent Hub
+      <div className="flex h-14 shrink-0 items-center gap-2.5 px-4 text-lg font-semibold tracking-tight">
+        <button
+          type="button"
+          onClick={() => {
+            setDrawer(false);
+            fleet.showOverview();
+          }}
+          className="flex min-w-0 items-center gap-2.5 rounded-lg py-1 text-left transition-opacity outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
+          title="返回跨设备总览"
+        >
+          <img className="size-7" src="/icon.svg" alt="" />
+          Agent Hub
+        </button>
       </div>
+      <FleetRail onNavigate={() => setDrawer(false)} onSelectJob={select} />
+      <Separator />
       <div className="flex items-center justify-between px-4 pt-2 pb-1">
         <h2 className="text-sm font-medium">{historyName}</h2>
         <Button
@@ -289,57 +313,66 @@ export function Workspace({
               {terminal ? '还没有终端窗口' : '还没有任务'}
             </p>
           )}
-          {history.map((row) => (
-            <Button
-              type="button"
-              variant="ghost"
-              key={row.id}
-              data-id={row.id}
-              aria-current={currentJob?.id === row.id ? 'true' : undefined}
-              className="h-auto w-full flex-col items-start gap-1.5 rounded-xl p-3 text-left aria-current:bg-background aria-current:shadow-xs"
-              onClick={() => select(row)}
-            >
-              <span className="flex w-full items-center gap-2 font-semibold">
-                {row.interactive && <SquareTerminal className="shrink-0 text-muted-foreground" />}
-                <span className="truncate">{row.title}</span>
-                {row.interactive && (
-                  <code className="ml-auto text-[11px] font-normal text-muted-foreground">
-                    {row.id.slice(0, 7)}
-                  </code>
-                )}
-              </span>
-              <span className="flex w-full items-center gap-1.5 text-xs text-muted-foreground">
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    'size-2 shrink-0 rounded-full bg-muted-foreground/50',
-                    row.state === 'running' && 'bg-emerald-600',
-                    row.approval_id && 'bg-amber-600',
-                    (row.state === 'queued' || row.state === 'stopping') && 'bg-amber-600',
-                    (row.state === 'failed' || row.state === 'interrupted') && 'bg-destructive',
+          {history.map((row) => {
+            const isCommand = row.kind === 'terminal' && !row.interactive;
+            return (
+              <Button
+                type="button"
+                variant="ghost"
+                key={row.id}
+                data-id={row.id}
+                aria-current={currentJob?.id === row.id ? 'true' : undefined}
+                className="h-auto w-full flex-col items-start gap-1.5 rounded-xl p-3 text-left aria-current:bg-background aria-current:shadow-xs"
+                onClick={() => select(row)}
+              >
+                <span className="flex w-full items-center gap-2 font-semibold">
+                  {(row.interactive || isCommand) && (
+                    <SquareTerminal className="size-3.5 shrink-0 text-muted-foreground" />
                   )}
-                />
-                <span className="truncate">
-                  {row.interactive
-                    ? shellState(row)
-                    : row.agent + ' · ' + (row.approval_id ? '等待审批' : labels[row.state])}
+                  <span className={cn('truncate', isCommand && 'font-mono text-[13px]')}>
+                    {row.title}
+                  </span>
+                  {row.interactive && (
+                    <code className="ml-auto text-[11px] font-normal text-muted-foreground">
+                      {row.id.slice(0, 7)}
+                    </code>
+                  )}
                 </span>
-                {row.interactive ? (
-                  <span className="ml-auto">{shellTime(row)}</span>
-                ) : (
-                  <code className="ml-auto text-[11px]">{row.id.slice(0, 7)}</code>
+                <span className="flex w-full items-center gap-1.5 text-xs text-muted-foreground">
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'size-2 shrink-0 rounded-full bg-muted-foreground/50',
+                      row.state === 'running' && 'bg-emerald-600',
+                      row.approval_id && 'bg-amber-600',
+                      (row.state === 'queued' || row.state === 'stopping') && 'bg-amber-600',
+                      (row.state === 'failed' || row.state === 'interrupted') && 'bg-destructive',
+                    )}
+                  />
+                  <span className="truncate">
+                    {row.interactive
+                      ? shellState(row)
+                      : (isCommand ? '命令' : (row.agent ?? '子代理')) +
+                        ' · ' +
+                        (row.approval_id ? '等待审批' : labels[row.state])}
+                  </span>
+                  {row.interactive ? (
+                    <span className="ml-auto">{shellTime(row)}</span>
+                  ) : (
+                    <code className="ml-auto text-[11px]">{row.id.slice(0, 7)}</code>
+                  )}
+                </span>
+                {row.kind === 'agent' && (
+                  <ModelLabel
+                    className="w-full text-left text-xs text-accent-foreground"
+                    title={settingsText(row)}
+                  >
+                    {settingsText(row, true)}
+                  </ModelLabel>
                 )}
-              </span>
-              {row.kind === 'agent' && (
-                <ModelLabel
-                  className="w-full text-left text-xs text-accent-foreground"
-                  title={settingsText(row)}
-                >
-                  {settingsText(row, true)}
-                </ModelLabel>
-              )}
-            </Button>
-          ))}
+              </Button>
+            );
+          })}
         </div>
       </ScrollArea>
       <Separator />
@@ -374,11 +407,17 @@ export function Workspace({
                   <Button
                     id="historyButton"
                     variant="outline"
-                    aria-label={historyName}
-                    className="h-10 max-[420px]:w-10"
+                    aria-label={hasApproval ? `${historyName}（有待审批任务）` : historyName}
+                    className="relative h-9 max-[420px]:w-9 max-[420px]:px-0"
                   >
                     <History />
                     <span className="max-[420px]:sr-only">历史</span>
+                    {hasApproval && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-1.5 right-1.5 size-2 rounded-full bg-amber-600 ring-2 ring-background"
+                      />
+                    )}
                   </Button>
                 </SheetTrigger>
                 <SheetContent side="left" className="gap-0 data-[side=left]:w-[min(90vw,20rem)]">
@@ -390,6 +429,18 @@ export function Workspace({
                 </SheetContent>
               </Sheet>
             )}
+            <Button
+              id="showOverview"
+              type="button"
+              variant="outline"
+              aria-label="返回总览"
+              title="返回总览"
+              className="h-9 shrink-0 gap-1.5 px-2.5 max-[460px]:w-9 max-[460px]:px-0"
+              onClick={() => fleet.showOverview()}
+            >
+              <LayoutGrid className="size-4" aria-hidden="true" />
+              <span className="max-[460px]:sr-only">总览</span>
+            </Button>
             <DeviceName
               devices={devices}
               selected={selected}
@@ -404,7 +455,10 @@ export function Workspace({
               id="connection"
               variant="secondary"
               role="status"
-              className="shrink-0 gap-1.5 rounded-full bg-muted px-2 py-1 text-muted-foreground"
+              className={cn(
+                'h-6 shrink-0 gap-1.5 rounded-full border border-border/80 bg-muted/70 px-2.5 text-xs font-medium text-muted-foreground',
+                online && 'border-emerald-600/20 bg-emerald-500/10 text-emerald-800',
+              )}
             >
               <span
                 aria-hidden="true"
@@ -464,24 +518,31 @@ export function Workspace({
                 onChange={updateJob}
                 fresh={() => select()}
               />
-              <AgentForm
-                session={session}
-                hidden={tab !== 'agent'}
-                catalog={catalog}
-                job={job}
-                selection={selection}
-                setSelection={(s) => {
-                  if (job && job.agent !== s.agent) select();
-                  setSelection(s);
-                }}
-                attachments={attachments}
-                setAttachments={setAttachments}
-                prompt={prompt}
-                setPrompt={setPrompt}
-                guard={guard}
-                select={select}
-                clearDraft={clearDraft}
-              />
+              {job?.kind !== 'terminal' && (
+                <AgentForm
+                  key={'form-' + (job?.id ?? '')}
+                  session={session}
+                  hidden={tab !== 'agent'}
+                  catalog={catalog}
+                  job={job}
+                  selection={selection}
+                  setSelection={(s) => {
+                    if (job && job.agent !== s.agent) select();
+                    setSelection(s);
+                  }}
+                  attachments={attachments}
+                  setAttachments={setAttachments}
+                  prompt={prompt}
+                  setPrompt={setPrompt}
+                  guard={guard}
+                  select={select}
+                  directPick={directPick}
+                  setDirectPick={setDirectPick}
+                  mentionMode={mentionMode}
+                  setMentionMode={setMentionMode}
+                  clearDraft={clearDraft}
+                />
+              )}
             </section>
           </TabsContent>
           <TabsContent value="terminal" className="h-full min-h-56">
@@ -493,7 +554,10 @@ export function Workspace({
               onOpen={select}
             />
           </TabsContent>
-          <TabsContent value="files" className="mx-auto w-full max-w-5xl p-4 sm:p-8">
+          <TabsContent
+            value="files"
+            className="mx-auto w-full max-w-4xl p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-8 sm:py-6"
+          >
             <Files session={session} displayName={displayName} attach={attach} />
           </TabsContent>
         </div>

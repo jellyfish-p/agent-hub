@@ -83,13 +83,24 @@ export class Remote {
     return r.receipt;
   }
 
-  async fetch(to: string, name: string) {
-    const meta = await this.peer<Metadata>(to, 'file.export', { name });
-    if (meta.name !== name) throw Error('Wrong file metadata');
-    return download(meta, async (i) => {
-      const block = await this.peer<{ data: string }>(to, 'file.export', { name, offset: i * CHUNK });
+  private async readFile(to: string, file: { name: string } | { id: string }) {
+    const action = 'name' in file ? 'file.export' : 'file.temp';
+    const meta = await this.peer<Metadata & { id?: string }>(to, action, file);
+    if ('name' in file ? meta.name !== file.name : meta.id !== file.id)
+      throw Error('Wrong file metadata');
+    const data = await download(meta, async (i) => {
+      const block = await this.peer<{ data: string }>(to, action, { ...file, offset: i * CHUNK });
       return unb64(block.data);
     });
+    return { name: meta.name, data };
+  }
+
+  async fetch(to: string, name: string) {
+    return (await this.readFile(to, { name })).data;
+  }
+
+  fetchTemp(to: string, id: string) {
+    return this.readFile(to, { id });
   }
 
   library<T = any>(op: string, args: object = {}): Promise<T> {

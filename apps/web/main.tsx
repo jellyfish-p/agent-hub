@@ -1,15 +1,21 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { useCallback, lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Connection } from './connection';
 import { forget, restore, signIn, signOut, type BrowserSession } from './session';
 import { Login } from './Login';
-import { message, type Device } from './types';
+import { message, type Job, type Device } from './types';
 import { watch } from './watch';
+import { FleetContext, useFleetController } from './fleet';
+import type { WorkspaceMemory } from './drafts';
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { toast } from 'sonner';
 import './style.css';
 
+const Overview = lazy(() => import('./Overview').then(({ Overview }) => ({ default: Overview })));
+const QuickPanel = lazy(() =>
+  import('./QuickPanel').then(({ QuickPanel }) => ({ default: QuickPanel })),
+);
 const Workspace = lazy(() => import('./Workspace').then(({ Workspace }) => ({ default: Workspace })));
 
 function Loading({ children }: { children: string }) {
@@ -122,7 +128,19 @@ function Devices({
   logout: () => void;
 }) {
   const [devices, setDevices] = useState<Device[]>([]);
-  const [target, setTarget] = useState('');
+  const [memory] = useState<WorkspaceMemory>(() => new Map());
+  const [{ target, opened, revision }, navigate] = useState<{
+    target: string;
+    opened?: Job;
+    revision: number;
+  }>({ target: '', revision: 0 });
+  const choose = useCallback((name: string, job?: Job) => {
+    navigate((previous) =>
+      !job && !previous.opened && name === previous.target
+        ? previous
+        : { target: name, opened: job, revision: previous.revision + 1 },
+    );
+  }, []);
   const [refresh, setRefresh] = useState(0);
   const { remote } = connection;
   useEffect(() => {
@@ -132,26 +150,40 @@ function Devices({
       if (signal.aborted) return;
       setDevices(list);
       const selected = list.find((d) => d.name === target) ?? list.find((d) => d.online) ?? list[0];
-      setTarget(selected?.name ?? '');
+      if (target !== selected?.name) choose(selected?.name ?? '');
       return selected?.online ? 6000 : 2100;
     }, toast);
-  }, [connected, remote, target, refresh, toast]);
+  }, [connected, remote, target, refresh, toast, choose]);
 
   const online = connected && devices.some((d) => d.name === target && d.online);
-  // A target switch remounts the workspace to isolate drafts, offsets and pending uploads.
+  const fleet = useFleetController(remote, connected, devices, target, choose, refresh);
+
   return (
-    <Workspace
-      key={target}
-      remote={remote}
-      connected={connected}
-      online={online}
-      target={target}
-      devices={devices}
-      choose={setTarget}
-      refreshDevices={() => setRefresh((n) => n + 1)}
-      toast={toast}
-      logout={logout}
-    />
+    <FleetContext.Provider value={fleet}>
+      <QuickPanel />
+      {fleet.overview ? (
+        <Overview
+          connected={connected}
+          refreshDevices={() => setRefresh((n) => n + 1)}
+          logout={logout}
+        />
+      ) : (
+        <Workspace
+          key={revision}
+          opened={opened}
+          memory={memory}
+          remote={remote}
+          connected={connected}
+          online={online}
+          target={target}
+          devices={fleet.devices}
+          choose={fleet.choose}
+          refreshDevices={() => setRefresh((n) => n + 1)}
+          toast={toast}
+          logout={logout}
+        />
+      )}
+    </FleetContext.Provider>
   );
 }
 

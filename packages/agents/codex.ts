@@ -1,3 +1,5 @@
+import type { QuotaWindow } from '../protocol/jobs.js';
+import { codexQuota, CodexUsage } from './codexUsage.js';
 import {
   check,
   LIMIT,
@@ -107,6 +109,19 @@ export function listCodexModels(executable: string, cwd: string) {
   );
 }
 
+export function readCodexQuota(executable: string, cwd: string): Promise<QuotaWindow[]> {
+  return runChild(
+    { agent: 'codex', executable, cwd },
+    ['app-server', '--stdio'],
+    { signal: AbortSignal.timeout(5000) },
+    async (proc) => {
+      const rpc = new Rpc(proc, 'Codex', () => {});
+      await initialize(rpc);
+      return codexQuota(await rpc.call('account/rateLimits/read', { excludeResetCreditDetails: true }));
+    },
+  ).catch(() => []);
+}
+
 function approvalPreview(method: string, params: Fields, item?: Fields) {
   const { reason, networkApprovalContext: net } = params;
   const lines: string[] = [];
@@ -163,6 +178,7 @@ export function codex(spec: AgentSpec, hooks: AgentHooks) {
       answer = '',
       size = 0;
     const state: { finished?: Fields } = {};
+    const usage = new CodexUsage(!!spec.session);
     const receipts = new Receipts(hooks);
     const outstanding = new Map<number, string>();
     const items = new Map<string, Fields>();
@@ -217,10 +233,25 @@ export function codex(spec: AgentSpec, hooks: AgentHooks) {
       proc,
       'Codex',
       (method, params) => {
+        // Account updates are sparse and have no thread or turn identifier.
+        if (method === 'account/rateLimits/updated') {
+          const quota = codexQuota(params);
+          if (quota.length) hooks.publish({ quota });
+          return;
+        }
         if (!threadId || params.threadId !== threadId || state.finished) return;
         const id = params.turnId ?? params.turn?.id;
         if (!id || (turnId && id !== turnId)) return;
         switch (method) {
+          case 'thread/tokenUsage/updated': {
+            if (!turnId) {
+              if (spec.session) usage.restore(params.tokenUsage);
+              break;
+            }
+            const snapshot = usage.update(params.tokenUsage);
+            if (snapshot) hooks.publish({ usage: snapshot });
+            break;
+          }
           case 'turn/started':
             turnId = id;
             break;

@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { discover, resolve } from '../../packages/agents/index.js';
 import { id } from '../../packages/protocol/index.js';
-import { initialPermission } from '../../packages/protocol/jobs.js';
+import { initialPermission, type FleetStatus, type UsageSummary } from '../../packages/protocol/jobs.js';
+import { Quotas } from './quotas.js';
 import { atomic, check, directory, errorText, load } from '../../packages/storage/common.js';
 import { Files } from '../../packages/storage/files.js';
 import { Jobs, live, now, safeSession, type Status } from '../../packages/storage/jobs.js';
@@ -53,11 +54,35 @@ function dimensions({ cols, rows }: Args) {
   return { cols, rows };
 }
 
+// Fleet polling needs navigation and approval indicators, never attachments,
+// session identifiers, steering messages or process details.
+function fleetJob(job: Status): Status {
+  return {
+    id: job.id,
+    device: job.device,
+    owner: job.owner,
+    title: job.title,
+    kind: job.kind,
+    state: job.state,
+    started: job.started,
+    version: job.version,
+    pid: null,
+    agent: job.agent,
+    model: job.model,
+    effort: job.effort,
+    permission: job.permission,
+    approval_id: job.approval_id,
+    usage: job.usage,
+    ended: job.ended,
+  };
+}
+
 export class Workstation {
   readonly files: Files;
   readonly jobs: Jobs;
   readonly project: string;
   readonly commandsPath: string;
+  private quotas: Quotas;
   constructor(
     readonly name: string,
     project: string,
@@ -68,6 +93,7 @@ export class Workstation {
     check(statSync(this.project).isDirectory(), 'Project must be a directory');
     directory(state);
     this.jobs = new Jobs(state);
+    this.quotas = new Quotas(this.jobs, this.project);
     this.files = new Files(state, this.project);
     this.commandsPath = join(state, 'commands.json');
     if (!existsSync(this.commandsPath)) atomic(this.commandsPath, defaults());
@@ -302,6 +328,27 @@ export class Workstation {
     if (action === 'agent.get' || action === 'agent.stop')
       check(this.jobs.status(args.id).kind === 'agent', 'Not an agent job');
     switch (action) {
+      case 'usage.summary':
+        check(web, 'Web login required');
+        return {
+          days: this.jobs.usageDays(args.periods),
+          recent: this.jobs.list(false, 8).map(fleetJob),
+        } satisfies UsageSummary;
+      case 'usage.quota':
+        check(web, 'Web login required');
+        check(
+          typeof args.agent === 'string' && Object.hasOwn(this.catalog, args.agent),
+          'Unknown agent',
+        );
+        return this.quotas.read(args.agent, this.catalog[args.agent], args.refresh === true);
+      case 'fleet.status':
+        return {
+          project: this.project,
+          jobs: this.jobs
+            .active()
+            .filter((job) => !job.interactive)
+            .map(fleetJob),
+        } satisfies FleetStatus;
       case 'catalog': {
         if (args.refresh) this.catalog = await discover(this.project);
         const agents = this.agents();
@@ -322,6 +369,9 @@ export class Workstation {
         return this.files.listing();
       case 'file.export':
         return this.files.export(args as { name: string; offset?: number });
+      case 'file.temp':
+        check(web, 'Web login required');
+        return this.files.exportTemp(args.id, args.offset);
       case 'agent.start':
         return this.start(actor, 'agent', args, web);
       case 'agent.approval':

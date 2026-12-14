@@ -74,6 +74,10 @@ export async function inspect(data: Buffer) {
 
 type Upload = { name: string; size: number; sha256: string; offset?: number; data?: string };
 
+function transferId(sha256: string, name: string) {
+  return sha(sha256 + ':' + name).slice(0, 32);
+}
+
 export class Files {
   readonly root: string;
   readonly outbox: string;
@@ -102,16 +106,35 @@ export class Files {
       : [];
     return { temp, outbox, export_dir: this.outbox };
   }
-  receipt(fid: string): Receipt {
+  private metadata(fid: string): Receipt {
     const d = join(this.root, validId(fid));
     check(
-      lstatSync(d).isDirectory() && lstatSync(join(d, 'content')).isDirectory(),
+      lstatSync(this.root).isDirectory() &&
+        lstatSync(d).isDirectory() &&
+        lstatSync(join(d, 'content')).isDirectory(),
       'Invalid transfer folder',
     );
-    const r: Receipt = load(join(d, 'receipt.json'));
+    const r: Receipt = JSON.parse(bounded(join(d, 'receipt.json')).toString('utf8'));
     const path = join(d, 'content', filename(r.name));
-    check(r.id === fid && sha(bounded(path)) === r.sha256, 'Attachment SHA-256 mismatch');
+    check(r.id === fid && transferId(r.sha256, r.name) === fid, 'Invalid transfer receipt');
     return { ...r, path };
+  }
+  receipt(fid: string): Receipt {
+    const r = this.metadata(fid);
+    const bytes = bounded(r.path);
+    check(bytes.length === r.size && sha(bytes) === r.sha256, 'Attachment SHA-256 mismatch');
+    return r;
+  }
+  exportTemp(id: string, offset?: number) {
+    // Verify the whole file once, then read only the requested block. The receiver
+    // verifies the assembled bytes against this digest before forwarding them.
+    if (offset === undefined) {
+      const { name, size, sha256 } = this.receipt(id);
+      return { id, name, size, sha256 };
+    }
+    const { path, size } = this.metadata(id);
+    check(Number.isSafeInteger(offset) && offset < size && offset % CHUNK === 0, 'Invalid offset');
+    return { data: regular(path, offset).toString('base64') };
   }
   async put({ name, size, sha256, offset, data }: Upload) {
     filename(name);
@@ -123,7 +146,7 @@ export class Files {
         /^[a-f0-9]{64}$/.test(sha256),
       'Invalid file metadata',
     );
-    const fid = sha(sha256 + ':' + name).slice(0, 32);
+    const fid = transferId(sha256, name);
     const d = directory(join(this.root, fid));
     const target = directory(join(d, 'content'));
     check(!this.finalizing.has(fid), 'Finishing upload. Retry shortly.');

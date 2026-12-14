@@ -1,28 +1,25 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, LoaderCircle, Plus, X } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui/input-group';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import { MAX_FILE } from '../../packages/protocol/index.js';
-import { effortLevels, isModelId } from '../../packages/protocol/jobs.js';
-import { selectionFor, type Selection } from './agentSelection';
+import { selectionFor, selectionDetails, refreshSelection, type Selection } from './agentSelection';
+import type { DirectPick } from './drafts';
 import { Choice } from './Choice';
 import { FilePicker } from './FilePicker';
+import { useFleet, type Preset } from './fleet';
 import { HarnessSelect } from './HarnessSelect';
+import { MentionBar } from './MentionBar';
+import { MentionMenu, buildMentionItems } from './MentionMenu';
+import { mentionQuery, parseMentions, referencePrompt, type Mention } from './mentions';
 import { ModelPicker } from './ModelPicker';
 import { PermissionPicker } from './PermissionPicker';
+import { QuotaStrip } from './QuotaStrip';
 import { live, message, type Attachment, type Catalog, type Job, type Session } from './types';
 
-const sources: Record<string, string> = {
-  'app-server': 'Codex 可用模型',
-  installed: '本机已安装',
-  aliases: '模型别名',
-  environment: '本机设置',
-  catalog: '客户端目录',
-  acp: 'Antigravity · ACP',
-  unavailable: '未获取到模型目录',
-};
 const priorities = [
   ['next', '尽快', '当前工具运行结束后尽快处理'],
   ['now', '立即', '优先处理，可能中断当前工作'],
@@ -57,6 +54,13 @@ function steerHint(job: Job, available: boolean, steer: boolean) {
   if (job.state === 'queued' || job.supports_steer) return '正在等待客户端接受追加指令';
   return '当前客户端仅支持完成后续聊';
 }
+
+function stripFirstMention(prompt: string, [first, ...rest]: Mention[]) {
+  const before = prompt.slice(0, first.start).trim();
+  const after = prompt.slice(first.end).trim();
+  return { text: [before, after].filter(Boolean).join(' '), rest };
+}
+
 type Props = {
   session: Session;
   hidden: boolean;
@@ -68,6 +72,10 @@ type Props = {
   setAttachments: (files: Attachment[]) => void;
   prompt: string;
   setPrompt: (value: string) => void;
+  directPick?: DirectPick;
+  setDirectPick: (pick: DirectPick | undefined) => void;
+  mentionMode: 'auto' | 'direct' | 'reference';
+  setMentionMode: (value: 'auto' | 'direct' | 'reference') => void;
   guard: () => () => boolean;
   select: (next: Job) => void;
   clearDraft: () => void;
@@ -85,55 +93,238 @@ export function AgentForm({
   setAttachments,
   prompt,
   setPrompt,
+  directPick,
+  setDirectPick,
+  mentionMode,
+  setMentionMode,
   guard,
   select,
   clearDraft,
 }: Props) {
-  const { remote, target, available, toast } = session;
+  const { remote, target, available } = session;
+  const fleet = useFleet();
   const [waiting, setWaiting] = useState(false);
   const [progress, setProgress] = useState('');
   const [chosenPriority, setPriority] = useState('next');
-  const { agent, permission } = selection;
-  const model = selection.model.trim();
-  const entry = catalog?.agents[agent];
-  const modes = entry?.permission_modes ?? [];
-  const permissionReady = modes.length ? !!permission && modes.includes(permission) : agent !== 'codex';
-  const missingInstall = agent === 'ollama' && !entry?.models.includes(model);
-  const validModel = isModelId(model) && !missingInstall;
-  const values = entry && validModel ? effortLevels(agent, entry, model) : [];
-  const effort = values.includes(selection.effort) ? selection.effort : '';
-  const sourceLabel = sources[entry?.source || ''];
-  const warning =
-    model && !validModel
-      ? missingInstall
-        ? '请选择已安装的 Ollama 模型'
-        : '请填写具体的模型 ID'
-      : selection.effort && !effort
-        ? '当前模型不支持此前的强度'
-        : '';
-  const notes = [entry?.supports_steer ? '支持运行中追加指令' : entry?.streaming && '支持实时流式输出']
-    .filter(Boolean)
-    .join(' · ');
 
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composerRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const composingRef = useRef(false);
+  const pendingCursorRef = useRef<number | null>(null);
+  const [cursor, setCursor] = useState(0);
+  const [focused, setFocused] = useState(false);
+  const [dismissed, setDismissed] = useState<{ start: number; kind: string } | null>(null);
+  const [pickedId, setPickedId] = useState<string | null>(null);
+
+  const { mentions, error: mentionError } = useMemo(
+    () => parseMentions(prompt, fleet.devices),
+    [prompt, fleet.devices],
+  );
+  const first = mentions[0];
+  const autoDirect = !!first && prompt.slice(0, first.start).trim() === '';
+  const direct = !!first && (mentionMode === 'direct' || (mentionMode === 'auto' && autoDirect));
+  const isCommand = direct && !!first.command;
+  const directTarget = direct && first ? first.device.name : '';
+  const directAgentHint = direct && first?.agent ? first.agent : '';
+  const directCatalog = directTarget ? fleet.catalog(directTarget) : undefined;
+  const directPresets = directTarget && !isCommand ? fleet.presets(directTarget) : [];
+  const currentDevice = fleet.devices.find((d) => d.name === target);
+
+  useEffect(() => {
+    if (!prompt.includes('@') && mentionMode !== 'auto') setMentionMode('auto');
+  }, [prompt, mentionMode, setMentionMode]);
+  // A permission override belongs only to this uninterrupted direct dispatch.
+  const matchesTarget =
+    !isCommand && directPick?.target === directTarget && directPick.agentHint === directAgentHint;
+  useLayoutEffect(() => {
+    if (directPick && !matchesTarget) setDirectPick(undefined);
+  }, [matchesTarget, directPick, setDirectPick]);
+
+  const activeQuery = useMemo(
+    () => (focused && !waiting ? mentionQuery(prompt, cursor, fleet.devices) : undefined),
+    [focused, waiting, prompt, cursor, fleet.devices],
+  );
+  const queryDismissed =
+    !!activeQuery &&
+    !!dismissed &&
+    dismissed.start === activeQuery.start &&
+    dismissed.kind === activeQuery.kind;
+  const menuQuery = activeQuery && !queryDismissed ? activeQuery : undefined;
+  const menuCatalog = menuQuery?.device ? fleet.catalog(menuQuery.device.name) : undefined;
+  const menuItems = useMemo(
+    () => (menuQuery ? buildMentionItems(menuQuery, fleet.devices, target, menuCatalog) : []),
+    [menuQuery, fleet.devices, target, menuCatalog],
+  );
+  const enabledItems = useMemo(() => menuItems.filter((item) => !item.disabled), [menuItems]);
+  const exact =
+    menuQuery?.kind === 'device' &&
+    fleet.devices.some(
+      (d) =>
+        d.name === menuQuery.query ||
+        (d.alias && d.alias.toLowerCase() === menuQuery.query.toLowerCase()),
+    );
+  const activeItem =
+    enabledItems.find((item) => item.id === pickedId) ??
+    (exact
+      ? enabledItems.find(
+          (item) => item.token === '@' + mentions.find((m) => m.start === menuQuery.start)?.device.name,
+        )
+      : enabledItems[0]);
+  const menuOpen = !!menuQuery;
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onOutside = (e: PointerEvent) => {
+      const node = e.target as Node | null;
+      if (composerRef.current?.contains(node) || menuRef.current?.contains(node)) return;
+      setFocused(false);
+    };
+    document.addEventListener('pointerdown', onOutside, true);
+    return () => document.removeEventListener('pointerdown', onOutside, true);
+  }, [menuOpen]);
+
+  useLayoutEffect(() => {
+    const pos = pendingCursorRef.current;
+    if (pos === null) return;
+    pendingCursorRef.current = null;
+    const el = textareaRef.current;
+    if (el && !composingRef.current) {
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(pos, pos);
+    }
+    setCursor(pos);
+  }, [prompt]);
+
+  const directSelection =
+    matchesTarget && directCatalog && Object.hasOwn(directCatalog.agents, directPick.selection.agent)
+      ? refreshSelection(directCatalog, directPick.selection)
+      : selectionFor(directCatalog, directAgentHint || undefined);
+  const activeCatalog = direct ? directCatalog : catalog;
+  const activeSelection = direct ? directSelection : selection;
+
+  function updateSelection(next: Selection) {
+    if (direct) {
+      let agentHint = directAgentHint;
+      if (agentHint && next.agent !== agentHint) {
+        agentHint = next.agent;
+        setPrompt(
+          prompt.slice(0, first.start) + '@' + directTarget + '/' + agentHint + prompt.slice(first.end),
+        );
+      }
+      setDirectPick({
+        target: directTarget,
+        agentHint,
+        selection: next,
+      });
+    } else {
+      setSelection(next);
+    }
+  }
+
+  function applyPreset(preset: Preset) {
+    if (!direct || isCommand) return;
+    updateSelection(selectionFor(directCatalog, preset.agent, preset));
+  }
+
+  function pickMention(token: string) {
+    if (!menuQuery) return;
+    const before = prompt.slice(0, menuQuery.start);
+    const after = prompt.slice(cursor);
+    const needsSpace = !after.startsWith(' ');
+    const nextPrompt = before + token + (needsSpace ? ' ' : '') + after;
+    const nextCursor = before.length + token.length + 1;
+    setDismissed(null);
+    setPickedId(null);
+    if (nextPrompt === prompt) {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus({ preventScroll: true });
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+      setCursor(nextCursor);
+      return;
+    }
+    pendingCursorRef.current = nextCursor;
+    setPrompt(nextPrompt);
+  }
+
+  const {
+    agent,
+    permission,
+    model,
+    entry,
+    modes,
+    permissionReady,
+    values,
+    effort,
+    sourceLabel,
+    warning,
+    notes,
+    ready,
+  } = selectionDetails(activeCatalog, activeSelection);
   const done = job?.state === 'done';
   const steer = job?.kind === 'agent' && job.state === 'running' && !!job.can_steer && !!job.turn_id;
-  const locked = waiting || (!!job && !done);
-  const hint = job?.approval_id ? '' : job ? steerHint(job, available, steer) : '';
+  const directOnline = fleet.connected && !!first?.device.online;
+  const locked = direct ? waiting || !directOnline : waiting || (!!job && !done);
+  const hint = direct || job?.approval_id ? '' : job ? steerHint(job, available, steer) : '';
   const choices =
-    steer && job.agent === 'claude'
+    !direct && steer && job.agent === 'claude'
       ? priorities.filter(([key]) => job.steer_priorities?.includes(key))
       : [];
   const [priority, , priorityHint] = choices.find(([key]) => key === chosenPriority) ?? choices[0] ?? [];
   useEffect(() => setPriority('next'), [job?.id, job?.turn_id]);
-  const valid =
-    !!entry &&
-    permissionReady &&
-    validModel &&
-    (!values.length || !!effort) &&
-    (!job || (done && job.agent === agent));
-  const enabled = available && !waiting && (steer || valid);
-  const agents = Object.keys(catalog?.agents ?? {});
-  const action = !job ? '派发任务' : done ? '继续对话' : '追加指令';
+
+  const stripped = useMemo(
+    () => (direct ? stripFirstMention(prompt, mentions) : { text: prompt, rest: [] as Mention[] }),
+    [direct, prompt, mentions],
+  );
+  const commandError =
+    isCommand && first?.command
+      ? stripped.text && attachments.length
+        ? '命令模式不能附带额外文字和附件，请先清空后再执行'
+        : stripped.text
+          ? '命令模式不能附带额外文字，请删除多余文字后再执行'
+          : attachments.length
+            ? '命令模式不能附带附件，请先移除附件后再执行'
+            : directCatalog && !directCatalog.commands.includes(first.command)
+              ? `该设备未登记命令 :${first.command}`
+              : ''
+      : '';
+  const blockReason =
+    mentionError ||
+    commandError ||
+    (directAgentHint && directCatalog && !entry ? '请选择目标设备已安装的客户端' : '');
+  const barNotice = direct
+    ? !first.device.online
+      ? '目标设备离线，恢复在线后可直达发送'
+      : !isCommand && !directCatalog
+        ? '正在加载目标设备的代理目录…'
+        : !isCommand && entry && modes.length > 0 && !permissionReady
+          ? '请先在下方选择本次直达任务的权限模式'
+          : isCommand
+            ? '将直接运行已登记命令，不切换当前页面'
+            : '将创建全新任务并保持当前页面，不影响当前任务设置'
+    : '';
+
+  const valid = isCommand || (ready && (direct || !job || (done && job.agent === agent)));
+  const enabled =
+    !blockReason &&
+    !waiting &&
+    (direct
+      ? directOnline && !!directCatalog && valid && (isCommand || !!stripped.text)
+      : available && (steer || valid));
+  const agents = Object.keys(activeCatalog?.agents ?? {});
+  const directLabel = first ? first.device.alias || first.device.name : '';
+  const action = direct
+    ? isCommand
+      ? `在 ${directLabel} 执行 :${first.command}`
+      : `直达 ${directLabel}`
+    : !job
+      ? '派发任务'
+      : done
+        ? '继续对话'
+        : '追加指令';
 
   function add(files: FileList | null) {
     if (waiting || !files) return;
@@ -153,7 +344,41 @@ export function AgentForm({
   }
   async function submit() {
     if (!enabled) return;
+    if (direct && first) {
+      const current = guard();
+      setWaiting(true);
+      try {
+        const request = { target: first.device.name, current };
+        if (prompt.slice(first.start, first.end).split(/[/:]/, 1)[0] !== '@' + first.device.name) {
+          const fresh = parseMentions(prompt, await remote.request('devices'));
+          if (
+            fresh.error ||
+            fresh.mentions[0]?.device.name !== request.target ||
+            fresh.mentions[0]?.end !== first.end
+          )
+            throw Error(fresh.error || '设备名称已变化，请重新选择目标设备');
+        }
+        if (isCommand) {
+          await fleet.dispatch({ ...request, command: first.command });
+        } else {
+          await fleet.dispatch({
+            ...request,
+            selection: { ...activeSelection, model, effort },
+            attachments,
+            prompt: referencePrompt(stripped.text, stripped.rest, fleet),
+          });
+        }
+        if (current()) clearDraft();
+      } catch (error) {
+        toast.error(message(error));
+      } finally {
+        setWaiting(false);
+      }
+      return;
+    }
+
     if (!prompt.trim()) return toast('请输入任务内容');
+    const finalPrompt = mentions.length ? referencePrompt(prompt, mentions, fleet) : prompt;
     const current = guard();
     setWaiting(true);
     try {
@@ -173,7 +398,7 @@ export function AgentForm({
       if (steer) {
         const ack = await remote.peer<Ack>(target, 'agent.steer', {
           id: job.id,
-          message: prompt,
+          message: finalPrompt,
           files: ids,
           expected_turn_id: job.turn_id,
           ...(priority ? { priority } : {}),
@@ -197,14 +422,17 @@ export function AgentForm({
           model,
           effort,
           permission,
-          prompt,
+          prompt: finalPrompt,
           files: ids,
           parent: job?.id || null,
         });
-        if (current()) select(started);
+        if (current()) {
+          clearDraft();
+          select(started);
+        }
       }
     } catch (error) {
-      toast(message(error));
+      toast.error(message(error));
     } finally {
       setWaiting(false);
       setProgress('');
@@ -256,131 +484,249 @@ export function AgentForm({
           {priorityHint}
         </small>
       </div>
-      <InputGroup className="rounded-3xl">
-        <InputGroupAddon
-          id="chips"
-          align="block-start"
-          className="min-w-0 flex-wrap gap-1.5 empty:hidden"
-        >
-          {attachments.map((f, i) => (
-            <Button
-              type="button"
-              key={i}
-              variant="secondary"
-              size="sm"
-              className="max-w-full text-xs"
-              title={f.name}
-              aria-label={'移除附件 ' + f.name}
-              disabled={waiting}
-              onClick={() => setAttachments(attachments.filter((_, j) => i !== j))}
-            >
-              <span className="truncate">{f.name}</span>
-              <X aria-hidden="true" />
-            </Button>
-          ))}
-          {progress && (
-            <span id="attachState" className="text-xs tabular-nums" role="status">
-              {progress}
-            </span>
-          )}
-        </InputGroupAddon>
-        <InputGroupTextarea
-          id="prompt"
-          className="max-h-[24dvh] min-h-16 resize-none px-4 pt-3 text-base leading-relaxed [@media(max-height:680px)]:h-16"
-          rows={3}
-          aria-label="任务内容"
-          required
-          readOnly={waiting}
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-          onPaste={(e) => {
-            if (e.clipboardData.files.length) {
-              e.preventDefault();
-              add(e.clipboardData.files);
-            }
-          }}
-          placeholder={
-            !job ? '描述任务，或粘贴一张截图…' : done ? '继续上一轮对话…' : '补充要求，或粘贴一张截图…'
-          }
+      <MentionBar
+        mentions={mentions}
+        mode={direct ? 'direct' : 'reference'}
+        currentDevice={currentDevice}
+        target={target}
+        error={blockReason || undefined}
+        notice={barNotice || undefined}
+        presets={directPresets}
+        selection={direct ? activeSelection : undefined}
+        disabled={waiting}
+        onModeChange={setMentionMode}
+        onApplyPreset={applyPreset}
+      />
+      {!isCommand && (
+        <QuotaStrip
+          deviceName={direct ? directTarget : target}
+          deviceLabel={direct ? directLabel : currentDevice?.alias || target}
+          agent={direct ? agent : agent || job?.agent || ''}
+          online={direct ? directOnline : fleet.connected && !!currentDevice?.online}
+          direct={direct}
         />
-        <InputGroupAddon
-          align="block-end"
-          className="min-w-0 gap-1 px-2 pb-2 text-foreground sm:gap-2 sm:px-3 sm:pb-3"
-        >
-          <FilePicker
-            id="attachments"
-            multiple
-            size="icon-lg"
-            variant="ghost"
-            title="添加附件"
-            aria-label="添加附件"
-            className="rounded-full"
-            disabled={waiting}
-            onChange={(e) => {
-              add(e.target.files);
-              e.target.value = '';
-            }}
+      )}
+      <div ref={composerRef} className="relative min-w-0">
+        {menuOpen && menuQuery && (
+          <MentionMenu
+            query={menuQuery}
+            items={menuItems}
+            activeId={activeItem?.id}
+            catalogLoaded={menuQuery.device ? menuCatalog !== undefined : true}
+            menuRef={menuRef}
+            onActiveChange={setPickedId}
+            onPick={pickMention}
+          />
+        )}
+        <InputGroup className="rounded-3xl">
+          <InputGroupAddon
+            id="chips"
+            align="block-start"
+            className="min-w-0 flex-wrap gap-1.5 empty:hidden"
           >
-            <Plus className="size-[22px]" aria-hidden="true" />
-          </FilePicker>
-          {entry && (
-            <PermissionPicker
-              key={agent}
-              agent={agent}
-              modes={modes}
-              value={job && !done ? job.permission : permission}
-              disabled={locked}
-              onChange={(value) => {
-                if (modes.includes(value)) setSelection({ ...selection, permission: value });
-              }}
-            />
-          )}
-          <div id="settings" className="@container flex min-w-0 flex-1 items-center justify-end">
-            <div className="inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-full border border-border/80 bg-muted/75 p-0.5 transition-colors hover:border-input">
-              <HarnessSelect
-                agent={agent}
-                agents={agents}
-                catalog={catalog?.agents}
-                disabled={locked}
-                onChange={(value) => setSelection(selectionFor(catalog, value))}
-              />
-              <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-border/90" />
-              <ModelPicker
-                agent={agent}
-                model={model}
-                models={entry?.models ?? []}
-                modelNames={entry?.model_names}
-                effort={effort}
-                levels={values}
-                modelEfforts={entry?.model_efforts}
-                sourceLabel={sourceLabel}
-                warning={warning}
-                notes={notes}
-                disabled={locked || !entry}
-                onModelChange={(model) =>
-                  setSelection(selectionFor(catalog, agent, { model, permission }))
-                }
-                onEffortChange={(value) => setSelection({ ...selection, effort: value })}
-              />
-            </div>
-          </div>
-          <Button
-            type="submit"
-            id="delegate"
-            size="icon-lg"
-            className="rounded-full sm:size-10"
-            disabled={!enabled}
-            aria-label={action}
-            title={action}
-          >
-            {waiting ? (
-              <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />
-            ) : (
-              <ArrowUp className="size-5" strokeWidth={2.5} aria-hidden="true" />
+            {attachments.map((f, i) => (
+              <Button
+                type="button"
+                key={i}
+                variant="secondary"
+                size="sm"
+                className="max-w-full text-xs"
+                title={f.name}
+                aria-label={'移除附件 ' + f.name}
+                disabled={waiting}
+                onClick={() => setAttachments(attachments.filter((_, j) => i !== j))}
+              >
+                <span className="truncate">{f.name}</span>
+                <X aria-hidden="true" />
+              </Button>
+            ))}
+            {progress && (
+              <span id="attachState" className="text-xs tabular-nums" role="status">
+                {progress}
+              </span>
             )}
-          </Button>
-        </InputGroupAddon>
-      </InputGroup>
+          </InputGroupAddon>
+          <InputGroupTextarea
+            ref={textareaRef}
+            id="prompt"
+            className="max-h-[24dvh] min-h-16 resize-none px-4 pt-3 text-base leading-relaxed [@media(max-height:680px)]:h-16"
+            rows={3}
+            aria-label="任务内容"
+            aria-expanded={menuOpen || undefined}
+            aria-controls={menuOpen ? 'mentionMenu' : undefined}
+            aria-activedescendant={menuOpen ? activeItem?.id : undefined}
+            aria-autocomplete={menuOpen ? 'list' : undefined}
+            required
+            readOnly={waiting}
+            value={prompt}
+            onFocus={(e) => {
+              setFocused(true);
+              setCursor(e.currentTarget.selectionStart ?? prompt.length);
+            }}
+            onBlur={(e) => {
+              const next = e.relatedTarget as Node | null;
+              if (next && !menuRef.current?.contains(next)) setFocused(false);
+            }}
+            onClick={(e) => {
+              setFocused(true);
+              setCursor(e.currentTarget.selectionStart ?? prompt.length);
+            }}
+            onSelect={(e) => setCursor(e.currentTarget.selectionStart ?? prompt.length)}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={(e) => {
+              composingRef.current = false;
+              setCursor(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+            }}
+            onChange={(e) => {
+              const nextValue = e.target.value;
+              const nextPos = e.target.selectionStart ?? nextValue.length;
+              setPickedId(null);
+              setPrompt(nextValue);
+              setCursor(nextPos);
+              setFocused(true);
+              if (dismissed) {
+                const nextQuery = mentionQuery(nextValue, nextPos, fleet.devices);
+                if (
+                  !nextQuery ||
+                  nextQuery.start !== dismissed.start ||
+                  nextQuery.kind !== dismissed.kind
+                ) {
+                  setDismissed(null);
+                }
+              }
+            }}
+            onKeyDown={(e) => {
+              if (!menuOpen || !menuQuery) return;
+              if (e.nativeEvent.isComposing || composingRef.current || e.keyCode === 229) return;
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                if (!enabledItems.length) return;
+                e.preventDefault();
+                const pos = activeItem
+                  ? enabledItems.findIndex((item) => item.id === activeItem.id)
+                  : -1;
+                const nextPos =
+                  e.key === 'ArrowDown'
+                    ? (pos + 1) % enabledItems.length
+                    : (pos - 1 + enabledItems.length) % enabledItems.length;
+                setPickedId(enabledItems[nextPos].id);
+                return;
+              }
+              if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                if (!activeItem) return;
+                e.preventDefault();
+                pickMention(activeItem.token);
+                return;
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                setDismissed({ start: menuQuery.start, kind: menuQuery.kind });
+              }
+            }}
+            onPaste={(e) => {
+              if (e.clipboardData.files.length) {
+                e.preventDefault();
+                add(e.clipboardData.files);
+              }
+            }}
+            placeholder={
+              !job
+                ? '描述任务，输入 @ 提及设备，或粘贴截图…'
+                : done
+                  ? '继续上一轮对话…'
+                  : '补充要求，或粘贴一张截图…'
+            }
+          />
+          <InputGroupAddon
+            align="block-end"
+            className="min-w-0 gap-1 px-2 pb-2 text-foreground sm:gap-2 sm:px-3 sm:pb-3"
+          >
+            <FilePicker
+              id="attachments"
+              multiple
+              size="icon-lg"
+              variant="ghost"
+              title="添加附件"
+              aria-label="添加附件"
+              className="rounded-full"
+              disabled={waiting || isCommand}
+              onChange={(e) => {
+                add(e.target.files);
+                e.target.value = '';
+              }}
+            >
+              <Plus className="size-[22px]" aria-hidden="true" />
+            </FilePicker>
+            {!isCommand && entry && (
+              <PermissionPicker
+                key={`${direct ? directTarget : target}:${agent}`}
+                agent={agent}
+                modes={modes}
+                value={direct ? permission : job && !done ? job.permission : permission}
+                disabled={locked}
+                onChange={(value) => {
+                  if (modes.includes(value)) updateSelection({ ...activeSelection, permission: value });
+                }}
+              />
+            )}
+            <div id="settings" className="@container flex min-w-0 flex-1 items-center justify-end">
+              {isCommand ? (
+                <span className="inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-muted/75 px-3 text-xs font-medium text-accent-foreground">
+                  <span className="truncate font-mono">:{first.command}</span>
+                  <span className="shrink-0 text-muted-foreground">无需选模型</span>
+                </span>
+              ) : (
+                <div className="inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-full border border-border/80 bg-muted/75 p-0.5 transition-colors hover:border-input">
+                  <HarnessSelect
+                    agent={agent}
+                    agents={agents}
+                    catalog={activeCatalog?.agents}
+                    disabled={locked}
+                    onChange={(value) => updateSelection(selectionFor(activeCatalog, value))}
+                  />
+                  <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-border/90" />
+                  <ModelPicker
+                    agent={agent}
+                    model={model}
+                    models={entry?.models ?? []}
+                    modelNames={entry?.model_names}
+                    effort={effort}
+                    levels={values}
+                    modelEfforts={entry?.model_efforts}
+                    sourceLabel={sourceLabel}
+                    warning={warning}
+                    notes={notes}
+                    disabled={locked || !entry}
+                    onModelChange={(nextModel) =>
+                      updateSelection(
+                        selectionFor(activeCatalog, agent, { model: nextModel, permission }),
+                      )
+                    }
+                    onEffortChange={(value) => updateSelection({ ...activeSelection, effort: value })}
+                  />
+                </div>
+              )}
+            </div>
+            <Button
+              type="submit"
+              id="delegate"
+              size="icon-lg"
+              className="rounded-full sm:size-10"
+              disabled={!enabled}
+              aria-label={action}
+              title={action}
+            >
+              {waiting ? (
+                <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />
+              ) : (
+                <ArrowUp className="size-5" strokeWidth={2.5} aria-hidden="true" />
+              )}
+            </Button>
+          </InputGroupAddon>
+        </InputGroup>
+      </div>
     </form>
   );
 }

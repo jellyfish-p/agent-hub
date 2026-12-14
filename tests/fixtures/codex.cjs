@@ -7,7 +7,49 @@ const { createInterface } = require('node:readline');
 
 const args = process.argv.slice(2);
 const send = (message) => console.log(JSON.stringify(message));
-let threadId, turnId, answer, partial, permission, pending;
+let threadId, turnId, answer, partial, permission, pending, resumed;
+
+const primary = { usedPercent: 25, windowDurationMins: 300, resetsAt: 1900000000 };
+const rateLimits = {
+  limitId: 'codex',
+  primary,
+  secondary: { usedPercent: 60, windowDurationMins: 10080, resetsAt: 1900500000 },
+  planType: 'PRIVATE_PLAN',
+};
+
+function tokens(inputTokens, outputTokens, cachedInputTokens, reasoningOutputTokens) {
+  return {
+    inputTokens,
+    outputTokens,
+    cachedInputTokens,
+    reasoningOutputTokens,
+    totalTokens: inputTokens + outputTokens,
+  };
+}
+
+const historical = tokens(9000, 1000, 4000, 200);
+
+function reportUsage() {
+  const first = tokens(900, 100, 200, 20);
+  const last = tokens(2100, 400, 600, 80);
+  const event = (total, last) => ({
+    turnId,
+    tokenUsage: { last, total, modelContextWindow: 10000, extra: 'PRIVATE_USAGE' },
+  });
+  const method = 'thread/tokenUsage/updated';
+  const previous = event(historical, historical);
+  notify(method, { ...previous, threadId: 'unrelated' });
+  notify(method, { ...previous, turnId: 'unrelated' });
+  notify(method, event(resumed ? tokens(9900, 1100, 4200, 220) : first, first));
+  send({
+    method: 'account/rateLimits/updated',
+    params: { rateLimits: { primary: { ...primary, usedPercent: 26 } }, accountId: 'PRIVATE_ID' },
+  });
+  const current = event(resumed ? tokens(12000, 1500, 4800, 300) : tokens(3000, 500, 800, 100), last);
+  notify(method, current);
+  notify(method, current);
+  notify(method, event({ totalTokens: -1 }, { totalTokens: 'PRIVATE_USAGE' }));
+}
 
 function model(name, levels) {
   return {
@@ -125,6 +167,12 @@ async function main() {
     } else if (method === 'initialized') {
       assert.equal(handshake, 'initialized');
       handshake = 'ready';
+    } else if (method === 'account/rateLimits/read') {
+      assert.equal(handshake, 'ready');
+      assert.equal(threadId, undefined);
+      assert.deepEqual(params, { excludeResetCreditDetails: true });
+      if (existsSync(join(__dirname, 'fail-codex-quota'))) fail('PRIVATE_QUOTA_ERROR');
+      else reply({ rateLimits, rateLimitsByLimitId: { codex: rateLimits }, accountId: 'PRIVATE_ID' });
     } else if (method === 'configRequirements/read') {
       reply({
         requirements: existsSync(join(__dirname, 'restricted'))
@@ -171,7 +219,8 @@ async function main() {
           : type === 'readOnly'
             ? 'read-only'
             : 'full';
-      threadId = method === 'thread/resume' ? params.threadId : randomUUID();
+      resumed = method === 'thread/resume';
+      threadId = resumed ? params.threadId : randomUUID();
       reply({
         thread: { id: threadId, status: { type: 'idle' } },
         approvalPolicy,
@@ -180,6 +229,11 @@ async function main() {
           : approvalsReviewer || 'user',
         sandbox: { type: existsSync(join(__dirname, 'ignore-sandbox')) ? 'dangerFullAccess' : type },
       });
+      if (resumed && existsSync(join(__dirname, 'codex-replay')))
+        notify('thread/tokenUsage/updated', {
+          turnId: 'previous',
+          tokenUsage: { last: tokens(500, 50, 0, 0), total: historical, modelContextWindow: 10000 },
+        });
     } else if (method === 'turn/start') {
       assert.equal(params.threadId, threadId);
       turnId = randomUUID();
@@ -190,6 +244,7 @@ async function main() {
       if (prompt === '跨页') answer = '图' + '🌱'.repeat(24500) + answer;
       reply({ turn });
       notify('turn/started', { turn });
+      if (prompt.includes('测试用量')) reportUsage();
       if (prompt.startsWith('等待追加')) {
         notify('item/reasoning/textDelta', { turnId, itemId: 'internal', delta: 'PRIVATE_TEST' });
         partial = deltas('已收到任务，正在检查文件。', 'commentary');

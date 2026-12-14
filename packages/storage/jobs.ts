@@ -4,7 +4,14 @@ import { join } from 'node:path';
 import { id } from '../protocol/index.js';
 import { check, directory, validId } from './common.js';
 
-import { active as live, type Job as Status, type JobPage } from '../protocol/jobs.js';
+import {
+  active as live,
+  type Job as Status,
+  type JobPage,
+  type QuotaWindow,
+  type UsageDay,
+  type UsagePeriod,
+} from '../protocol/jobs.js';
 export { live, type Status };
 export const now = () => Date.now() / 1000;
 export const safeSession = (v: unknown): v is string =>
@@ -27,6 +34,10 @@ export class Jobs {
       );
       CREATE INDEX IF NOT EXISTS by_date ON jobs(started DESC);
       CREATE INDEX IF NOT EXISTS by_state ON jobs(state);
+      CREATE TABLE IF NOT EXISTS quota_events (
+        agent TEXT NOT NULL, label TEXT NOT NULL, observed REAL NOT NULL, snapshot TEXT NOT NULL,
+        PRIMARY KEY (agent, label)
+      );
       CREATE TABLE IF NOT EXISTS received (id TEXT PRIMARY KEY, expires INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS by_expiry ON received(expires);`);
   }
@@ -119,18 +130,70 @@ export class Jobs {
       .map((r) => this.current(r))
       .filter((s) => live(s.state));
   }
-  list(agentsOnly: boolean) {
+  list(agentsOnly: boolean, limit = 100) {
     return this.db
       .prepare(
         'SELECT status,stop FROM jobs ' +
           (agentsOnly ? "WHERE kind='agent' " : "WHERE json_extract(status,'$.interactive') IS NULL ") +
-          'ORDER BY started DESC LIMIT 100',
+          'ORDER BY started DESC LIMIT ?',
       )
-      .all()
+      .all(limit)
       .map((r) => {
         const { files, ...status } = this.current(r);
         return status;
       });
+  }
+  usageDays(periods: UsagePeriod[]): UsageDay[] {
+    check(Array.isArray(periods) && periods.length === 7, 'Expected seven calendar days');
+    // Seven indexed ranges, independent of the history page size. One current
+    // snapshot per job prevents a stream of progress updates being summed twice.
+    const query = this.db.prepare(`
+      SELECT count(*) AS tasks, count(tokens) AS measured, total(tokens) AS tokens
+      FROM (SELECT json_extract(status, '$.usage.total_tokens') AS tokens FROM jobs
+            WHERE kind = 'agent' AND started >= ? AND started < ?)`);
+    return periods.map(({ day, start, end }, i) => {
+      check(
+        typeof day === 'string' &&
+          /^\d{4}-\d\d-\d\d$/.test(day) &&
+          Number.isSafeInteger(start) &&
+          Number.isSafeInteger(end) &&
+          end - start >= 22 * 3600 &&
+          end - start <= 26 * 3600 &&
+          (!i || periods[i - 1].end === start),
+        'Invalid calendar day',
+      );
+      const row = query.get(start, end)!;
+      const measured = Number(row.measured);
+      return {
+        day,
+        tasks: Number(row.tasks),
+        measured,
+        ...(measured && { total_tokens: Number(row.tokens) }),
+      };
+    });
+  }
+
+  // Account events are sometimes sparse. Keep the latest value of each window
+  // across runner processes, separate from jobs returned to other controllers.
+  recordQuota(agent: string, windows: QuotaWindow[]) {
+    const observed = now();
+    const upsert = this.db.prepare(`INSERT INTO quota_events VALUES (?, ?, ?, ?)
+      ON CONFLICT(agent, label) DO UPDATE SET
+        observed=excluded.observed, snapshot=excluded.snapshot
+      WHERE excluded.observed >= observed`);
+    for (const window of windows) upsert.run(agent, window.label, observed, JSON.stringify(window));
+  }
+
+  quotaEvents(agent: string) {
+    return this.db
+      .prepare(
+        'SELECT observed, snapshot FROM quota_events WHERE agent = ? AND observed >= ? ORDER BY observed DESC LIMIT 32',
+      )
+      .all(agent, now() - 86400)
+      .map((row) => ({
+        observed: Number(row.observed),
+        window: JSON.parse(row.snapshot as string) as QuotaWindow,
+      }));
   }
   shells(owner: string) {
     return this.db

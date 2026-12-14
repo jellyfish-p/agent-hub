@@ -72,6 +72,7 @@ function modeInfo(agent: string, value?: string) {
 export const permissionLabel = (agent: string, value: string) => modeInfo(agent, value).label;
 
 type Props = {
+  triggerId?: string;
   agent: string;
   modes: string[];
   value?: string;
@@ -79,14 +80,14 @@ type Props = {
   onChange: (value: string) => void;
 };
 
-export function PermissionPicker({ agent, modes, value, disabled, onChange }: Props) {
+export function PermissionPicker({ triggerId, agent, modes, value, disabled, onChange }: Props) {
   const current = value ?? (modes.length ? (disabled ? 'unrecorded' : 'unselected') : 'local');
   const { label, icon: Icon } = modeInfo(agent, current);
   const name = harnessName(agent);
   return (
     <Select value={current} disabled={disabled} onValueChange={onChange}>
       <SelectTrigger
-        id="permission"
+        id={triggerId ?? 'permission'}
         data-value={value ?? ''}
         title={name + ' · ' + label}
         aria-label={'权限模式，' + name + '，' + label}

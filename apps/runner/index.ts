@@ -5,6 +5,7 @@ import { check, errorText, validId } from '../../packages/storage/common.js';
 import { Jobs, live, now, safeSession } from '../../packages/storage/jobs.js';
 import { listen } from '../../packages/transport/ipc.js';
 import { runAgent, type AgentHooks } from '../../packages/agents/index.js';
+import { quotaWindows, tokenSnapshot } from '../../packages/agents/metrics.js';
 import type { ShellRequest } from './shell.js';
 import { Approvals } from './approvals.js';
 
@@ -51,7 +52,13 @@ async function supervise(root: string, jid: string) {
   function wake() {
     for (const done of watchers) done();
   }
-  function publish(fields: Record<string, any>) {
+  function publish({ quota, usage, ...fields }: Record<string, any>) {
+    if (status.agent && Array.isArray(quota)) {
+      const windows = quotaWindows(quota);
+      if (windows.length) jobs.recordQuota(status.agent, windows);
+    }
+    if (usage) fields.usage = tokenSnapshot(usage);
+    if (!Object.keys(fields).length) return;
     Object.assign(status, fields);
     jobs.save(status);
     wake();

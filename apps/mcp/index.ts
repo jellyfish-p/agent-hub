@@ -6,23 +6,69 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { bounded, filename, inspect } from '../../packages/storage/files.js';
-import { check, directory } from '../../packages/storage/common.js';
+import { check, directory, errorText } from '../../packages/storage/common.js';
+import {
+  active,
+  quickSelection,
+  resolveDevice,
+  type Catalog,
+  type Device,
+  type FleetStatus,
+  type Job,
+  type JobPage,
+} from '../../packages/protocol/jobs.js';
+import type { Remote } from '../../packages/protocol/remote.js';
 import { Controller } from '../../packages/transport/socket.js';
 import type { Profile } from '../../packages/transport/profile.js';
-
-import { active, type JobPage } from '../../packages/protocol/jobs.js';
+import { registerPrompts } from './prompts.js';
 
 type Args = Record<string, any>;
 type Context = Parameters<ToolCallback>[0];
 const text = (value: unknown) => ({ type: 'text' as const, text: JSON.stringify(value) });
 const s = z.string();
-const device = { device: s };
+const address = s.min(1).describe('Exact device ID or unique case-insensitive alias.');
+const device = { device: address };
 const job = { ...device, id: s };
 const offset = z.int().nonnegative().optional();
 const files = { files: z.array(s).nullish(), local_paths: z.array(s).nullish() };
 const prompt = { ...files, prompt: s, effort: s.nullish() };
 const spawn = { ...device, ...prompt, agent: s, model: s.min(1) };
+
 const expand = (path: string) => (path.startsWith('~/') ? join(homedir(), path.slice(2)) : path);
+
+// Resolve once per operation. All file chunks, job starts and waits keep the same routing ID.
+function onlineDevice(devices: Device[], input: string) {
+  const device = resolveDevice(devices, input);
+  check(device.online, 'Device is offline: ' + device.name);
+  return device.name;
+}
+
+async function overview(remote: Remote, devices: Device[]) {
+  return Promise.all(
+    devices.map(async (device) => {
+      if (!device.online) return device;
+      const [status, catalog] = await Promise.allSettled([
+        remote.peer<FleetStatus>(device.name, 'fleet.status'),
+        remote.peer<Catalog>(device.name, 'catalog'),
+      ]);
+      const errors = [status, catalog].flatMap((entry) =>
+        entry.status === 'rejected' ? [errorText(entry.reason)] : [],
+      );
+      const jobs = status.status === 'fulfilled' ? status.value.jobs : undefined;
+      const caps = catalog.status === 'fulfilled' ? catalog.value : undefined;
+      return {
+        ...device,
+        project: status.status === 'fulfilled' ? status.value.project : caps?.project,
+        agents: caps?.agents,
+        commands: caps?.commands,
+        running: jobs?.length,
+        pending_approvals: jobs?.filter((job) => job.approval_id).length,
+        jobs,
+        error: errors.length ? errors.join(', ') : undefined,
+      };
+    }),
+  );
+}
 
 function save(name: string, data: Uint8Array) {
   const root = directory(join(homedir(), '.agent-hub', 'downloads'));
@@ -35,6 +81,13 @@ export async function mcp(config: Profile) {
   const server = new McpServer({ name: 'Agent Hub', version: '2.0.0' });
   const conn = new Controller(config);
   const c = conn.remote;
+  // Coalesce simultaneous lookups only. A rename must take effect on the next tool call.
+  let pending: Promise<Device[]> | undefined;
+  function devices(): Promise<Device[]> {
+    return (pending ??= conn.request('devices').finally(() => {
+      pending = undefined;
+    }));
+  }
   function tool(
     name: string,
     description: string,
@@ -45,7 +98,14 @@ export async function mcp(config: Profile) {
       name,
       { description, inputSchema },
       async (args, ctx): Promise<CallToolResult> => {
-        const value = await call(args, ctx);
+        const routed: Args = { ...args };
+        if (routed.device != null || routed.target != null) {
+          const snapshot = await devices();
+          for (const key of ['device', 'target'])
+            if (routed[key] != null) routed[key] = onlineDevice(snapshot, routed[key]);
+        }
+        ctx.signal.throwIfAborted();
+        const value = await call(routed, ctx);
         return {
           isError: false,
           content: [text(value)],
@@ -61,10 +121,14 @@ export async function mcp(config: Profile) {
     return c.send(device, basename(path), bounded(expand(path)));
   }
   function submit(op: string) {
-    return async ({ device, files, local_paths, ...args }: Args) => {
+    return async ({ device, files, local_paths, ...args }: Args, ctx: Context) => {
       const ids = [...(files ?? [])];
       check(ids.length + (local_paths?.length ?? 0) <= 8, 'At most eight attachments');
-      for (const path of local_paths ?? []) ids.push((await send(device, path)).id);
+      for (const path of local_paths ?? []) {
+        ctx.signal.throwIfAborted();
+        ids.push((await send(device, path)).id);
+      }
+      ctx.signal.throwIfAborted();
       return c.peer(device, op, { ...args, files: ids });
     };
   }
@@ -89,7 +153,7 @@ export async function mcp(config: Profile) {
         const remaining = until - Date.now();
         if (!active(page.status.state) || remaining <= 0) {
           // A progress notification is optional. Always return a page from the caller's offset.
-          return cursor === offset ? page : c.peer(device, op, { id, offset });
+          return cursor === offset ? page : c.peer<JobPage>(device, op, { id, offset });
         }
         cursor = page.offset;
         version = page.status.version;
@@ -97,8 +161,54 @@ export async function mcp(config: Profile) {
     };
   }
 
-  tool('list_devices', 'List paired computers and current online status.', {}, () =>
-    conn.request('devices'),
+  tool(
+    'list_devices',
+    'List paired computers, aliases, OS and online status. Set include_capabilities for project, available agents, registered commands, active jobs and pending approval counts.',
+    { include_capabilities: z.boolean().optional() },
+    async ({ include_capabilities }) => {
+      const list = await devices();
+      return include_capabilities ? overview(c, list) : list;
+    },
+  );
+  tool(
+    'quick_dispatch',
+    'Delegate a task by device ID or alias. Picks omitted agent, model and effort from the target catalog and uses the same permissions as agent_spawn. files are target temp IDs. local_paths are uploaded from this MCP host. Optionally wait up to 120 seconds. Use the returned device and job_id for agent_wait without resubmitting.',
+    {
+      ...device,
+      ...files,
+      prompt: s.min(1),
+      agent: s.min(1).optional(),
+      model: s.min(1).optional(),
+      effort: s.min(1).optional(),
+      wait_seconds: z.int().min(0).max(120).optional(),
+    },
+    async ({ device, prompt, files, local_paths, wait_seconds, ...options }, ctx) => {
+      check(prompt.trim() && Array.from(prompt).length <= 48000, 'Empty or oversized message');
+      const catalog = await c.peer<Catalog>(device, 'catalog');
+      // Native tools retain the target's policy. Never pass a Web permission override.
+      const { agent, model, effort } = quickSelection(catalog, options);
+      const status: Job = await submit('agent.start')(
+        { device, prompt, files, local_paths, agent, model, effort },
+        ctx,
+      );
+      const receipt = {
+        device,
+        agent: status.agent,
+        model: status.model,
+        effort: status.effort,
+        job_id: status.id,
+        state: status.state,
+        status,
+      };
+      if (!wait_seconds) return receipt;
+      try {
+        const page = await wait('agent.get')({ device, id: status.id, seconds: wait_seconds }, ctx);
+        return { ...receipt, ...page, state: page.status.state };
+      } catch (error) {
+        // The task has already started. Preserve its ID even if the wait lost the connection.
+        return { ...receipt, wait_error: errorText(error) };
+      }
+    },
   );
   tool(
     'capabilities',
@@ -147,7 +257,7 @@ export async function mcp(config: Profile) {
     'agent_resume',
     'Continue a completed agent session under a new job ID. Omit model and effort to reuse the previous selection. When changing models, supply an effort supported by the new model if adjustable.',
     { ...job, ...prompt, model: s.nullish() },
-    ({ id, ...args }) => submit('agent.start')({ ...args, parent: id }),
+    ({ id, ...args }, ctx) => submit('agent.start')({ ...args, parent: id }, ctx),
   );
   tool(
     'start_terminal',
@@ -179,7 +289,7 @@ export async function mcp(config: Profile) {
   tool(
     'fetch_file',
     'Verify a published file. Save locally or forward to a paired target device.',
-    { ...device, name: s, target: s.nullish() },
+    { ...device, name: s, target: address.nullish() },
     async (a) => {
       const data = await c.fetch(a.device, a.name);
       return a.target ? c.send(a.target, a.name, data) : save(a.name, data);
@@ -192,7 +302,7 @@ export async function mcp(config: Profile) {
       inputSchema: { ...device, name: s },
     },
     async ({ device, name }) => {
-      const data = Buffer.from(await c.fetch(device, name));
+      const data = Buffer.from(await c.fetch(onlineDevice(await devices(), device), name));
       const meta = await inspect(data);
       const content: CallToolResult['content'] = [text({ ...save(name, data), ...meta })];
       if (data.length <= 4 * 1024 ** 2)
@@ -207,7 +317,7 @@ export async function mcp(config: Profile) {
   tool(
     'get_shared',
     'Save a shared file locally or deliver to target temp.',
-    { id: s, device: s.nullish() },
+    { id: s, device: address.nullish() },
     async (a) => {
       const { name, data } = await c.readShared(a.id);
       return a.device ? c.send(a.device, name, data) : save(name, data);
@@ -217,6 +327,7 @@ export async function mcp(config: Profile) {
     c.library('delete', { id: a.id }),
   );
 
+  registerPrompts(server);
   process.stdin.once('end', () => {
     conn.close();
     void server.close();

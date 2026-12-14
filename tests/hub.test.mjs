@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { request } from 'node:https';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
+import { json } from 'node:stream/consumers';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs';
 import { join, resolve, delimiter } from 'node:path';
@@ -11,9 +13,12 @@ import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import WebSocket from 'ws';
 import { hostSystem } from '../dist/packages/transport/system.js';
 import { profile } from '../dist/packages/transport/profile.js';
 import { Controller } from '../dist/packages/transport/socket.js';
+import { credentials, openAccount } from '../dist/packages/protocol/account.js';
+import { Remote } from '../dist/packages/protocol/remote.js';
 import { CHUNK, digest, id, pack, unpack } from '../dist/packages/protocol/index.js';
 import { load, atomic } from '../dist/packages/storage/common.js';
 
@@ -131,11 +136,14 @@ async function stack(t) {
     await until(async () => (await control.request('devices')).some((d) => d.name === name && d.online));
   }
   await Promise.all(['mac-a', 'mac-b'].map(boot));
-  const restart = async (name) => {
+  const offline = async (name) => {
     await halt(clients[name]);
     await until(async () =>
       (await control.request('devices')).some((d) => d.name === name && !d.online),
     );
+  };
+  const restart = async (name) => {
+    await offline(name);
     await boot(name);
   };
   const transport = new StdioClientTransport({
@@ -149,14 +157,53 @@ async function stack(t) {
     if (res.isError) throw Error(res.content[0].text);
     return JSON.parse(res.content[0].text);
   }
-  return { mcp, call, root, control, key, caller, url, restart, loginKey, rotate };
+  return { mcp, call, root, control, key, caller, url, restart, offline, loginKey, rotate };
+}
+
+// Use the fixture's Web account for live renames and approval requests. Neither
+// privilege should be available to a native controller in these tests.
+async function webController(t, { caller, url, loginKey }) {
+  const auth = await credentials(loginKey(), caller.url);
+  const req = request(url + '/api/session', {
+    method: 'POST',
+    ca: caller.cert,
+    headers: { Origin: url, 'X-Agent-Hub': '1', 'Content-Type': 'application/json' },
+  });
+  req.end(JSON.stringify({ name: auth.name, password: auth.password }));
+  const [res] = await once(req, 'response');
+  assert.equal(res.statusCode, 200);
+  const { binding, box } = await json(res);
+  const ws = new WebSocket(caller.url, {
+    origin: url,
+    ca: caller.cert,
+    headers: { Cookie: res.headers['set-cookie'][0].split(';')[0] },
+  });
+  t.after(() => ws.terminate());
+  await once(ws, 'open');
+  // The fixture makes one request at a time.
+  async function exchange(frame) {
+    ws.send(JSON.stringify(frame));
+    const [data] = await once(ws, 'message');
+    return JSON.parse(data);
+  }
+  assert.equal((await exchange({ v: caller.v, session: binding })).ready, auth.name);
+  return new Remote(await openAccount(auth, box), async (op, fields, rid = id()) => {
+    const reply = await exchange({ op, ...fields, id: rid });
+    assert.equal(reply.id, rid);
+    if (reply.error) throw Error(reply.error);
+    return reply.data;
+  });
 }
 
 test('Go WSS, two Node clients, independent runners and stdio MCP', { timeout: 90000 }, async (t) => {
   const { mcp, call, control, key, caller, root, restart } = await stack(t);
   const { remote } = control;
   const { tools } = await mcp.listTools();
-  assert.equal(tools.length, 22);
+  assert.equal(tools.length, 23);
+  assert.deepEqual(tools.find((t) => t.name === 'quick_dispatch').inputSchema.required.sort(), [
+    'device',
+    'prompt',
+  ]);
   assert(tools.find((t) => t.name === 'agent_spawn').inputSchema.required.includes('model'));
   assert(!tools.find((t) => t.name === 'agent_resume').inputSchema.required.includes('model'));
   const device = 'mac-b';
@@ -342,6 +389,155 @@ test('Go WSS, two Node clients, independent runners and stdio MCP', { timeout: 9
   assert.equal(again.find((d) => d.name === device).alias, '');
 });
 
+test('MCP shortcuts across paired devices', { timeout: 90000 }, async (t) => {
+  const fixture = await stack(t);
+  const { call, mcp, root, offline } = fixture;
+  const web = await webController(t, fixture);
+  const rename = (to, alias) => web.request('device.rename', { to, alias });
+  const device = '书房 pc';
+  const image = join(root, '参考图.webp');
+  writeFileSync(image, photo);
+  const sha = await digest(photo);
+  const overview = () => call('list_devices', { include_capabilities: true });
+  await rename('mac-a', 'mac-b');
+  await rename('mac-b', '书房 PC');
+
+  await t.test('MCP prompts describe actions without running them', async () => {
+    const { prompts } = await mcp.listPrompts();
+    assert.deepEqual(prompts.map((p) => p.name).sort(), ['delegate', 'handoff_review', 'run_command']);
+    for (const [name, args, tool] of [
+      ['delegate', { task: '检查布局' }, 'quick_dispatch'],
+      ['handoff_review', { note: '审阅设计', files: image }, 'quick_dispatch'],
+      ['run_command', { command: 'verify' }, 'start_terminal'],
+    ]) {
+      const { messages } = await mcp.getPrompt({ name, arguments: { device, ...args } });
+      const text = messages.map((m) => m.content.text).join('\n');
+      for (const field of [tool, device, ...Object.values(args)]) assert(text.includes(field), field);
+    }
+    assert.deepEqual(await call('list_jobs', { device }), []);
+  });
+
+  await t.test('exact IDs take priority, alias changes invalidate previous routes', async () => {
+    assert.equal((await call('capabilities', { device: 'mac-b' })).device, 'mac-b');
+    assert.equal((await call('capabilities', { device })).device, 'mac-b');
+    assert.deepEqual(
+      await call('list_devices'),
+      await call('list_devices', { include_capabilities: false }),
+    );
+    await rename('mac-a', '书房 pc');
+    await assert.rejects(
+      call('quick_dispatch', { device, prompt: '不要误发', local_paths: [image] }),
+      (err) => err.message.includes('mac-a') && err.message.includes('mac-b'),
+    );
+    await assert.rejects(call('start_terminal', { device, command: 'verify' }), /mac-a/);
+    for (const name of ['mac-a', 'mac-b']) {
+      assert.deepEqual(await call('list_jobs', { device: name }), []);
+      assert.deepEqual((await call('list_files', { device: name })).temp, []);
+    }
+    await rename('mac-b', '工作站');
+    assert.equal((await call('capabilities', { device })).device, 'mac-a');
+    await rename('mac-a', '笔记本');
+    await assert.rejects(call('capabilities', { device }));
+    await rename('mac-b', '书房 PC');
+    const inline = await mcp.callTool({
+      name: 'fetch_image',
+      arguments: { device, name: 'result.webp' },
+    });
+    assert.equal(inline.content[1].data, photo.toString('base64'));
+    const forwarded = await call('fetch_file', { device, name: 'result.webp', target: '笔记本' });
+    assert((await call('list_files', { device: 'mac-a' })).temp.some((r) => r.id === forwarded.id));
+    const shared = await call('publish_file', { path: image });
+    assert.equal((await call('get_shared', { id: shared.id, device })).sha256, sha);
+  });
+
+  await t.test(
+    'dispatch selects explicit models and valid efforts, attaches files and waits',
+    async () => {
+      const dispatch = (args) =>
+        call('quick_dispatch', { device, prompt: '检查图片', wait_seconds: 15, ...args });
+      await assert.rejects(dispatch({ model: 'fixture-mini', effort: 'high' }));
+      await assert.rejects(dispatch({ agent: 'unknown' }));
+      assert.deepEqual(await call('list_jobs', { device }), []);
+      const job = await dispatch({ local_paths: [image] });
+      assert.equal(job.device, 'mac-b');
+      assert.equal(job.job_id, job.status.id);
+      assert.equal(job.agent, 'codex');
+      assert.equal(job.model, 'fixture-model');
+      assert.equal(job.effort, 'high');
+      assert.equal(job.state, 'done');
+      assert(job.result.includes(sha));
+      assert.match(job.result, /CLI model=fixture-model effort=high/);
+      const queued = await call('quick_dispatch', { device, prompt: '简短检查', model: 'fixture-mini' });
+      assert.equal(queued.effort, 'low');
+      assert.equal(queued.status.permission, undefined);
+      const mini = await call('agent_wait', { device: queued.device, id: queued.job_id });
+      assert.match(mini.result, /CLI model=fixture-mini effort=low/);
+      const agy = await dispatch({ agent: 'agy' });
+      assert.equal(agy.state, 'done');
+      assert.equal(agy.agent, 'agy');
+      assert.equal(agy.effort, 'high');
+      assert.equal(agy.model, 'fixture-model');
+    },
+  );
+
+  await t.test('short wait leaves work active, fleet includes pending Web approvals', async () => {
+    const active = await call('quick_dispatch', { device, prompt: '等待追加', wait_seconds: 1 });
+    const pending = await web.peer('mac-a', 'agent.start', {
+      prompt: '测试权限请求',
+      agent: 'codex',
+      model: 'fixture-mini',
+      effort: 'low',
+      permission: 'ask',
+    });
+    try {
+      assert(['running', 'queued'].includes(active.state));
+      const ref = { device: 'mac-a', id: pending.id };
+      await until(async () => (await call('agent_get', ref)).status.approval_id);
+      const devices = await overview();
+      assert.equal(devices.length, 2);
+      for (const d of devices) {
+        assert.equal(d.os, hostSystem());
+        assert(d.project.endsWith(d.name));
+        assert(d.commands.includes('verify'));
+        assert.deepEqual(d.agents.codex.models, ['fixture-model', 'fixture-mini']);
+      }
+      const a = devices.find((d) => d.name === 'mac-a');
+      const b = devices.find((d) => d.name === 'mac-b');
+      assert.equal(a.pending_approvals, 1);
+      assert.equal(a.jobs[0].id, pending.id);
+      await assert.rejects(
+        fixture.control.remote.peer(a.name, 'agent.approval', {
+          id: pending.id,
+          approval_id: a.jobs[0].approval_id,
+        }),
+        /只有发起任务的 Web 账号可以审批/,
+      );
+      assert.equal(b.alias, '书房 PC');
+      assert.equal(b.running, 1);
+      assert.equal(b.pending_approvals, 0);
+      assert.equal(b.jobs[0].id, active.job_id);
+      assert(!JSON.stringify(devices).includes('运行项目测试'));
+    } finally {
+      for (const ref of [
+        { device, id: active.job_id },
+        { device: 'mac-a', id: pending.id },
+      ]) {
+        await call('agent_stop', ref);
+        await call('agent_wait', ref);
+      }
+    }
+  });
+
+  await t.test('offline entries stay visible but cannot receive work', async () => {
+    await offline('mac-b');
+    const list = await overview();
+    assert.equal(list.find((d) => d.name === 'mac-b').online, false);
+    assert(list.find((d) => d.name === 'mac-a').commands.includes('verify'));
+    await assert.rejects(call('quick_dispatch', { device, prompt: '离线派发' }), /offline|离线/i);
+    await assert.rejects(call('send_file', { device, path: image }), /offline|离线/i);
+  });
+});
+
 test('responsive Web workspace', { skip: !process.env.HUB_BROWSER, timeout: 90000 }, async (t) => {
   const { url, root, loginKey, rotate } = await stack(t);
   writeFileSync(join(root, 'mac-b', 'steer'), '');
@@ -349,4 +545,10 @@ test('responsive Web workspace', { skip: !process.env.HUB_BROWSER, timeout: 9000
   const screenshots = process.env.HUB_TEST_SCREENSHOTS || root;
   mkdirSync(screenshots, { recursive: true });
   await browserChecks(url, loginKey(), screenshots, hostSystem(), rotate);
+});
+
+test('Web cross-device workflow', { skip: !process.env.HUB_BROWSER, timeout: 90000 }, async (t) => {
+  const fixture = await stack(t);
+  const { crossDeviceChecks } = await import('./browser.mjs');
+  await crossDeviceChecks(fixture);
 });

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 const assert = require('node:assert/strict');
-const { appendFileSync, existsSync, realpathSync, writeFileSync } = require('node:fs');
+const { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync } = require('node:fs');
 const { createInterface } = require('node:readline');
 const { setTimeout: sleep } = require('node:timers/promises');
 
@@ -9,6 +9,10 @@ const state = { model: 'other', thought_level: 'low' };
 const send = (message) => console.log(JSON.stringify({ jsonrpc: '2.0', ...message }));
 function chunk(text, sessionUpdate = 'agent_message_chunk', sessionId = sid) {
   const update = { sessionUpdate, content: { type: 'text', text } };
+  send({ method: 'session/update', params: { sessionId, update } });
+}
+function context(used, sessionId = sid) {
+  const update = { sessionUpdate: 'usage_update', used, size: 128000, _meta: { private: true } };
   send({ method: 'session/update', params: { sessionId, update } });
 }
 function options() {
@@ -29,8 +33,26 @@ function options() {
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes('--version')) return console.log('1.5.30-fixture');
-  if (args.includes('--help'))
+  if (args.includes('--help')) {
+    if (!existsSync('legacy')) console.error('  usage    Show account quota usage');
     return console.error('agy acp --stdio --sandbox --dangerously-skip-permissions');
+  }
+  if (args[0] === 'usage') {
+    assert.deepEqual(args, ['usage', '--json']);
+    if (existsSync('quota.json')) return console.log(readFileSync('quota.json', 'utf8'));
+    const groups = [
+      {
+        name: 'Gemini Models',
+        buckets: [
+          { window: 'weekly', remaining_fraction: 0.75, reset_time: '2030-01-01T00:00:00Z' },
+          { window: '5h', remaining_fraction: 0.4, reset_time: '' },
+        ],
+      },
+    ];
+    return console.log(
+      JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups } } }),
+    );
+  }
   if (args.includes('models'))
     return console.log('fixture-model-low\tFixture (Low)\nfixture-model-high\tFixture (High)');
   assert.equal(args[0], 'acp');
@@ -54,6 +76,7 @@ async function main() {
       if (method === 'session/load') {
         assert.equal(p.sessionId, sid);
         chunk('old history');
+        context(99123);
         reply({ configOptions: options() });
       } else reply({ sessionId: sid, configOptions: options() });
     } else if (method === 'session/set_config_option') {
@@ -65,6 +88,25 @@ async function main() {
       }
     } else if (method === 'session/prompt') {
       assert.equal(p.sessionId, sid);
+      const finish = (id) => {
+        const result = { stopReason: 'end_turn' };
+        if (!existsSync('no-usage')) {
+          result.usage =
+            active && id !== active
+              ? { inputTokens: 15, outputTokens: 5, totalTokens: 20 }
+              : {
+                  inputTokens: 130,
+                  outputTokens: 25,
+                  cachedReadTokens: 40,
+                  thoughtTokens: 7,
+                  totalTokens: 155,
+                  _meta: { private: true },
+                };
+        }
+        send({ id, result });
+      };
+      context(100000, 'other-session');
+      if (!existsSync('no-usage')) context(active ? 3000 : 3200);
       if (existsSync('review')) {
         send({
           method: 'session/update',
@@ -115,7 +157,8 @@ async function main() {
       if (active !== undefined) {
         assert.notEqual(id, active);
         const deferred = existsSync('deferred');
-        send({ id: deferred ? active : id, result: { stopReason: 'end_turn' } });
+        finish(deferred ? active : id);
+        context(3100);
         last = deferred ? id : active;
         chunk('，已收到补充');
       } else {
@@ -131,7 +174,7 @@ async function main() {
       while (existsSync('hold')) await sleep(20);
       if (existsSync('truncated')) return;
       chunk('，完成');
-      send({ id: last, result: { stopReason: 'end_turn' } });
+      finish(last);
     } else if (method === 'session/cancel') {
       assert.equal(p.sessionId, sid);
       send({ id: active, result: { stopReason: 'cancelled' } });

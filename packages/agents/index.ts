@@ -15,6 +15,7 @@ import {
   type Fields,
 } from './runtime.js';
 import { readStream } from './stream.js';
+import { AgentUsage } from './usage.js';
 import { claudePermissionArgs } from './nativePermissions.js';
 import { cliPermissionArgs } from './cliPermissions.js';
 
@@ -81,7 +82,12 @@ function invocation(s: AgentSpec) {
   return args;
 }
 
-async function readFinal(agent: string, source: AsyncIterable<Buffer>): Promise<Answer> {
+async function readFinal(
+  { agent, model }: AgentSpec,
+  source: AsyncIterable<Buffer>,
+  hooks: AgentHooks,
+): Promise<Answer> {
+  const usage = new AgentUsage(hooks, model);
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of source) {
@@ -92,6 +98,7 @@ async function readFinal(agent: string, source: AsyncIterable<Buffer>): Promise<
   const text = Buffer.concat(chunks, size).toString('utf8').trim();
   if (agent === 'claude' || agent === 'gemini') {
     const data = parseJSON(text);
+    usage.observe(agent, { type: 'result', ...data });
     check(!data.is_error, 'Agent returned an error');
     return { answer: data.result || data.response, session: data.session_id };
   }
@@ -104,6 +111,7 @@ async function readFinal(agent: string, source: AsyncIterable<Buffer>): Promise<
     } catch {
       continue;
     }
+    usage.observe(agent, obj);
     check(!['turn.failed', 'error'].includes(obj.type), 'Agent failed. Check the local session');
     if (obj.type === 'thread.started') session = obj.thread_id;
     if (obj.type === 'item.completed' && obj.item?.type === 'agent_message') parts = [obj.item.text];
@@ -132,6 +140,7 @@ async function ollama(spec: AgentSpec, hooks: AgentHooks): Promise<Answer> {
   check(res.ok && res.body, 'Ollama returned HTTP ' + res.status);
   if (spec.streaming) return readStream('ollama', res.body, hooks);
   const data = (await res.json()) as Fields;
+  new AgentUsage(hooks).observe('ollama', data);
   check(!data.error, 'Ollama returned an error');
   return { answer: data.message.content, session: null };
 }
@@ -148,7 +157,7 @@ export async function runAgent(spec: AgentSpec, hooks: AgentHooks): Promise<Answ
     child.stdin.end(spec.prompt);
     const result = spec.streaming
       ? await readStream(spec.agent, child.stdout, hooks)
-      : await readFinal(spec.agent, child.stdout);
+      : await readFinal(spec, child.stdout, hooks);
     const code = await closed;
     check(code === 0, 'Process exited with code ' + code);
     return result;

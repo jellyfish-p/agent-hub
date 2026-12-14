@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { agyUsage } from './agyUsage.js';
 import { review } from './nativePermissions.js';
 import {
   check,
@@ -11,6 +12,8 @@ import {
   type AgentSpec,
   type Fields,
 } from './runtime.js';
+
+export { readAgyQuota } from './agyUsage.js';
 
 function option(options: Fields[], category: string) {
   return options.find((opt) => (opt.category ?? opt.id) === category);
@@ -34,6 +37,7 @@ export function agy(spec: AgentSpec, hooks: AgentHooks) {
     const turn = randomBytes(16).toString('hex');
     const active = new Map<number, string | undefined>();
     const receipts = new Receipts(hooks);
+    const usage = agyUsage(hooks);
     let sessionId: string | undefined;
     const calls = new Map<string, Fields>();
     const rpc = new Rpc(
@@ -43,6 +47,7 @@ export function agy(spec: AgentSpec, hooks: AgentHooks) {
         // session/load may replay history while the active map is empty.
         if (!active.size || method !== 'session/update' || params.sessionId !== sessionId) return;
         const update = params.update;
+        if (update?.sessionUpdate === 'usage_update') usage.context(update);
         // An ACP permission request can contain only the ID of an earlier tool call.
         if (update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update') {
           const id = update.toolCallId;
@@ -178,7 +183,8 @@ export function agy(spec: AgentSpec, hooks: AgentHooks) {
         const key = active.get(obj.id);
         active.delete(obj.id);
         try {
-          const { stopReason } = rpc.result(obj, 'session/prompt');
+          const { stopReason, usage: tokens } = rpc.result(obj, 'session/prompt');
+          usage.prompt(tokens);
           check(stopReason === 'end_turn', 'agy ended with ' + stopReason);
           if (key) receipts.finish(key);
         } catch (err) {

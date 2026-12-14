@@ -6,6 +6,13 @@ import { chromium } from 'playwright';
 const photo = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');
 const image = (name) => ({ name, mimeType: 'image/webp', buffer: photo });
 
+async function openWorkspace(page, device = 'mac-a') {
+  const overview = page.locator('#overview');
+  await overview.waitFor();
+  await overview.locator(`[data-open-device="${device}"]`).first().click();
+  await page.locator(`#target[data-value="${device}"]`).waitFor();
+}
+
 /** Exercise the embedded production bundle against paired test clients on loopback. */
 export async function browserChecks(url, key, root, system, rotate) {
   await mkdir(root, { recursive: true });
@@ -216,7 +223,8 @@ export async function browserChecks(url, key, root, system, rotate) {
     };
     const capture = async (name) => {
       await page.mouse.move(1, 1);
-      await get('[data-sonner-toast]').first().waitFor({ state: 'hidden' });
+      // Approval notifications last 12s plus their exit animation.
+      await get('[data-sonner-toast]').first().waitFor({ state: 'hidden', timeout: 16000 });
       await fits();
       await page.screenshot({ path: join(root, name + '.png'), animations: 'disabled' });
     };
@@ -282,12 +290,16 @@ export async function browserChecks(url, key, root, system, rotate) {
     await fits('#loginButton');
     await resize(1340, 830);
     await signIn(key);
+    await get('#overview [data-open-device="mac-b"]').first().waitFor();
+    await capture('overview');
+    await openWorkspace(page);
     await get('#connection').filter({ hasText: '在线' }).waitFor();
     const temporary = await sessionCookie();
     assert(temporary?.httpOnly && temporary.secure && temporary.sameSite === 'Strict');
     assert.equal(temporary.expires, -1);
     assert.deepEqual(await storedKeys(), [true]);
     await page.reload();
+    await openWorkspace(page);
     await get('#target[data-value="mac-a"]').waitFor();
     await select('#target', 'mac-a');
     assert.equal(await get('#identity').innerText(), '账号 · web');
@@ -335,10 +347,27 @@ export async function browserChecks(url, key, root, system, rotate) {
     await checkComposer();
     assert.equal(await valueOf('#permission'), 'auto');
     assert.equal(await delegate.getAttribute('aria-label'), '派发任务');
-    await submit('检查这个界面', '页面截图.webp');
+    const quota = get('[data-quota-device="mac-a"][data-quota-agent="codex"]');
+    await quota.filter({ hasText: '75%' }).waitFor();
+    await quota.getByRole('button', { name: /额度详情/ }).click();
+    const detail = get('[data-slot="popover-content"]');
+    await detail.filter({ hasText: /5 小时/ }).waitFor();
+    assert.match(await detail.innerText(), /剩余 40%/);
+    await page.keyboard.press('Escape');
+    await detail.waitFor({ state: 'hidden' });
+    await submit('检查这个界面，测试用量', '页面截图.webp');
     const first = await finished();
     assert(first.includes('页面截图.webp'));
     assert(first.includes('[CLI model=fixture-model effort=low]'));
+    const usage = get('#jobUsage');
+    await usage.filter({ hasText: '25%' }).waitFor();
+    await usage.getByRole('button', { name: /Token 明细/ }).click();
+    await detail.filter({ hasText: '当前上下文窗口' }).waitFor();
+    const counters = await detail.innerText();
+    for (const value of ['2,500', '10,000', '3,500', '3,000', '500', '800', '100'])
+      assert(counters.includes(value), 'Missing Token counter ' + value);
+    await page.keyboard.press('Escape');
+    await detail.waitFor({ state: 'hidden' });
     // Use the remaining height for the transcript, including when the tab
     // panel is taller than the task's contents.
     const fillsHeight = async (selector) => {
@@ -351,6 +380,31 @@ export async function browserChecks(url, key, root, system, rotate) {
 
     const original = await taskId();
     assert.match(await get('#jobMeta').innerText(), /替我审批/);
+    await resize(320, 568);
+    const assertQuotaFits = async (strip) => {
+      const clipped = await strip.evaluate((root) =>
+        [...root.querySelectorAll('span, div, button')]
+          .filter((el) => el.clientWidth && el.scrollWidth > el.clientWidth + 1)
+          .map((el) => el.textContent.trim()),
+      );
+      assert.deepEqual(clipped, [], 'Quota labels and values must fit on narrow screens');
+    };
+    await assertQuotaFits(quota);
+    for (const trigger of [
+      usage.getByRole('button', { name: /Token 明细/ }),
+      quota.getByRole('button', { name: /额度详情/ }),
+    ]) {
+      await trigger.click();
+      await detail.waitFor();
+      await page.waitForFunction(() => {
+        const panel = document.querySelector('[data-slot="popover-content"]');
+        if (!panel) return false;
+        const { x, y, right, bottom } = panel.getBoundingClientRect();
+        return x >= -1 && y >= -1 && right <= innerWidth + 1 && bottom <= innerHeight + 1;
+      });
+      await page.keyboard.press('Escape');
+      await detail.waitFor({ state: 'hidden' });
+    }
     await resize(768, 700);
     await get('#project').waitFor();
     await fits('#historyButton', '#target', '#prompt', '#delegate');
@@ -387,6 +441,18 @@ export async function browserChecks(url, key, root, system, rotate) {
       .click();
     await approval.getByText(/npm test/).waitFor();
     await capture('desktop-approval');
+    await get('#showOverview').click();
+    const pending = get('#overview [aria-label="待你审批的任务"] button').filter({
+      hasText: '测试权限请求',
+    });
+    await pending.waitFor();
+    await get('#overview').filter({ hasText: '3,500 tokens' }).waitFor();
+    await resize(320, 640);
+    await capture('narrow-overview');
+    await pending.click();
+    await approval.getByText(/npm test/).waitFor();
+    assert.equal(await taskId(), pendingId);
+    await resize(1024, 700);
     await approval.getByRole('button', { name: '允许本次' }).click();
     assert.match(await finished(), /已批准本次操作/);
     await approval.waitFor({ state: 'hidden' });
@@ -492,6 +558,7 @@ export async function browserChecks(url, key, root, system, rotate) {
       await fillsHeight('#shellView');
       await capture('terminal');
       await page.reload();
+      await openWorkspace(page);
       await get('#target[data-value="mac-a"]').waitFor();
       await tab('terminal');
       await screen(a, true).waitFor();
@@ -618,6 +685,10 @@ export async function browserChecks(url, key, root, system, rotate) {
     assert.equal(await effortValue(), 'high');
     await submit('检查响应式布局');
     await waitOutput('进行中');
+    const agyQuota = get('[data-quota-agent="agy"]').filter({ hasText: 'Gemini' });
+    await agyQuota.waitFor();
+    await assertQuotaFits(agyQuota);
+    await get('#jobUsage [role=progressbar]').waitFor();
     const agy = await taskId();
     await get('#prompt').fill('请同时检查中等宽度的布局');
     await capture('narrow-agy');
@@ -671,6 +742,7 @@ export async function browserChecks(url, key, root, system, rotate) {
     await get('#work').waitFor({ state: 'detached' });
     await get('#rememberMe').check();
     await signIn(rotated);
+    await openWorkspace(page);
     await get('#connection').filter({ hasText: '在线' }).waitFor();
     const persistent = await sessionCookie();
     assert(persistent?.httpOnly && persistent.secure && persistent.sameSite === 'Strict');
@@ -680,6 +752,7 @@ export async function browserChecks(url, key, root, system, rotate) {
     await resize(1024, 700);
     const second = await context.newPage();
     await second.goto(url);
+    await openWorkspace(second);
     await second.locator('#connection').filter({ hasText: '在线' }).waitFor();
     await page.bringToFront();
     await get('#logout').click();
@@ -691,6 +764,202 @@ export async function browserChecks(url, key, root, system, rotate) {
     await page.reload();
     await get('#accessKey').waitFor();
     assert.equal(await get('#accessKey').inputValue(), '');
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+}
+
+// Only fixture harnesses and the registered "verify" command execute here.
+export async function crossDeviceChecks({ url, loginKey, call, control, offline }) {
+  const browser = await chromium.launch();
+  const errors = [];
+  try {
+    const page = await browser.newPage({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1220, height: 800 },
+    });
+    page.setDefaultTimeout(10000);
+    page.on('pageerror', (error) => errors.push(error.message));
+    const get = (selector) => page.locator(selector);
+    const button = (name, from = page) => from.getByRole('button', { name, exact: true });
+    const panel = page.getByRole('dialog');
+    const prompt = get('#prompt');
+    const submit = get('#delegate');
+    const tab = (name) => get('[data-tab="' + name + '"]').click();
+    const device = async (name) => {
+      await get('#fleetRail [data-device="' + name + '"] button')
+        .first()
+        .click();
+      await get('#target[data-value="' + name + '"]').waitFor();
+    };
+    const pick = async (text, token) => {
+      await prompt.fill(text);
+      await get('#mentionMenu [data-value="' + token + '"]').click();
+      assert.equal(await prompt.inputValue(), token + ' ');
+    };
+    const afterDispatch = async () => {
+      await get('#prompt:placeholder-shown').waitFor();
+      assert.equal(await get('#target').getAttribute('data-value'), 'mac-a');
+    };
+    const rename = async (alias) => {
+      await get('#renameDevice').click();
+      await get('#deviceAlias').fill(alias);
+      await get('#saveDeviceAlias').click();
+      await get('#target').filter({ hasText: alias }).waitFor();
+      await page.getByRole('alertdialog').waitFor({ state: 'hidden' });
+    };
+    const listB = () => call('list_jobs', { device: 'mac-b' });
+    const lastB = async (title) => {
+      const job = (await listB()).find((j) => j.title.includes(title));
+      assert(job, 'Missing job ' + title);
+      return call('wait_job', { device: 'mac-b', id: job.id, seconds: 6 });
+    };
+    await page.goto(url);
+    await get('#accessKey').fill(loginKey());
+    await get('#loginButton').click();
+    await openWorkspace(page);
+    await get('#target[data-value="mac-a"]').waitFor();
+    await get('#agent[data-value="codex"]').waitFor();
+    await prompt.fill('草稿 A');
+    await get('#attachments').setInputFiles(image('draft.webp'));
+    await get('#showOverview').click();
+    await openWorkspace(page);
+    assert.equal(await prompt.inputValue(), '草稿 A');
+    await device('mac-b');
+    await rename('书房电脑');
+    await prompt.fill('草稿 B');
+    await device('mac-a');
+    assert.equal(await prompt.inputValue(), '草稿 A');
+    await button('移除附件 draft.webp').click();
+    await rename('书房电脑');
+    await prompt.fill('@书房电脑');
+    await get('#mentionBar').filter({ hasText: 'mac-a, mac-b' }).waitFor();
+    assert(await submit.isDisabled());
+    await prompt.press('Enter');
+    assert(!(await prompt.inputValue()).includes('@mac-'));
+    await rename('mac-b');
+    await prompt.fill('@mac-b');
+    await prompt.press('Enter');
+    assert.equal(await prompt.inputValue(), '@mac-b ');
+    await rename('办公室');
+    await pick('@书房', '@mac-b');
+    await pick('@mac-b/cod', '@mac-b/codex');
+    await get('[data-quota-device="mac-b"][data-quota-agent="codex"]').waitFor();
+    await pick('@mac-b:ver', '@mac-b:verify');
+    await prompt.fill('@mac-b:unknown ');
+    assert(await submit.isDisabled());
+    await prompt.fill('@mac-b:verify --extra');
+    assert(await submit.isDisabled());
+    await prompt.fill('@mac-b:verify ');
+    await submit.click();
+    await afterDispatch();
+    assert.match((await lastB('verify')).output, /build passed/);
+    await prompt.fill('请让 @书房电脑 验证');
+    await get('#mentionBar[data-mode=reference]').waitFor();
+    await button('直达').click();
+    await get('#mentionBar[data-mode=direct]').waitFor();
+    await button('引用').click();
+    await prompt.fill('@mac-b:');
+    await prompt.fill('@mac-b:verify');
+    await get('#mentionBar[data-mode=reference]').waitFor();
+    await prompt.fill('请让@书房电脑 验证');
+    await submit.click();
+    await get('#output').filter({ hasText: '"device_id":"mac-b"' }).waitFor();
+    await get('#jobMeta').filter({ hasText: '完成' }).waitFor();
+    assert.equal((await listB()).length, 1);
+    const original = await get('#jobMeta button').first().getAttribute('title');
+    await get('#permission').click();
+    await get('[role=option][data-value=full]').click();
+    await prompt.fill('@书房电脑/codex 测试权限请求');
+    assert.equal(await get('#permission').getAttribute('data-value'), 'ask');
+    await get('#permission').click();
+    await get('[role=option][data-value=full]').click();
+    await prompt.fill('@mac-a/codex 切换设备');
+    await prompt.fill('@书房电脑/codex 测试权限请求');
+    assert.equal(await get('#permission').getAttribute('data-value'), 'ask');
+    await submit.click();
+    await afterDispatch();
+    assert.equal(await get('#jobMeta button').first().getAttribute('title'), original);
+    assert.equal(await get('#permission').getAttribute('data-value'), 'full');
+    const approve = button('去审批');
+    await approve.waitFor();
+    await get('#fleetRail [data-device=mac-b] button[aria-label*="审批"]').waitFor();
+    await approve.click();
+    await get('#target[data-value=mac-b]').waitFor();
+    await button('拒绝', get('#approval')).click();
+    await get('#output').filter({ hasText: '已拒绝本次操作' }).waitFor();
+    await get('#fresh').click();
+    assert.equal(await prompt.inputValue(), '草稿 B');
+    await device('mac-a');
+    assert.equal(await get('#jobMeta button').first().getAttribute('title'), original);
+    await get('#handoff').click();
+    await button('编辑草稿', panel).click();
+    const task = panel.getByRole('textbox', { name: '快捷任务内容' });
+    await panel.locator('[data-quota-device="mac-b"][data-quota-agent="codex"]').waitFor();
+    assert.match(await task.inputValue(), /请让@书房电脑 验证/);
+    await button('附带发件箱文件', panel).click();
+    await panel.getByText('result.webp', { exact: true }).click();
+    await task.fill('接力检查');
+    await task.press('Enter');
+    await panel.waitFor({ state: 'hidden' });
+    assert.match((await lastB('接力检查')).output, /result.webp/);
+    await tab('files');
+    await get('#sendFile').setInputFiles(image('直转.webp'));
+    const temp = get('#temp .fileRow').filter({ hasText: '直转.webp' });
+    await button('转发到设备', temp).click();
+    await button('只转发到 书房电脑', panel).click();
+    await panel.waitFor({ state: 'hidden' });
+    const listing = await call('list_files', { device: 'mac-b' });
+    assert(listing.temp.some((f) => f.name === '直转.webp'));
+    assert.deepEqual(await call('list_library'), []);
+    await button('转发到设备', get('#outbox .fileRow').filter({ hasText: 'result.webp' })).click();
+    await button('发送到 书房电脑 并派单', panel).click();
+    await task.fill('转发并派发');
+    await task.press('Enter');
+    await panel.waitFor({ state: 'hidden' });
+    assert.match((await lastB('转发并派发')).output, /result.webp/);
+    await page.keyboard.press('Control+k');
+    await button('向 书房电脑 快捷派单', panel).click();
+    await panel.locator('#quick-permission').click();
+    await get('[role=option][data-value=full]').click();
+    await button('保存当前组合', panel).click();
+    await panel.getByLabel('快捷组合名称').fill('审阅');
+    await button('保存', panel).click();
+    await panel.getByText('审阅', { exact: true }).click();
+    assert.equal(await panel.locator('#quick-permission').getAttribute('data-value'), 'ask');
+    await task.fill('快捷派发');
+    await task.press('Enter');
+    await panel.waitFor({ state: 'hidden' });
+    const quick = await lastB('快捷派发');
+    assert.equal(quick.status.permission, 'ask');
+    assert.equal(quick.status.effort, 'high');
+    await get('[data-tab=files][aria-selected=true]').waitFor();
+    await page.keyboard.press('Meta+k');
+    const search = panel.getByPlaceholder(/搜索设备/);
+    await search.fill('mac-b verify');
+    await search.press('ArrowDown');
+    await search.press('Enter');
+    await panel.waitFor({ state: 'hidden' });
+    assert.equal((await listB()).filter((j) => j.title === 'verify').length, 2);
+    await tab('agent');
+    await page.setViewportSize({ width: 320, height: 600 });
+    await prompt.fill('@书房电脑 检查窄屏');
+    await get('#mentionBar[data-mode=direct]').waitFor();
+    assert.equal(await page.evaluate(() => document.body.scrollWidth), 320);
+    await page.keyboard.press('Control+k');
+    await panel.waitFor();
+    const bounds = await panel.boundingBox();
+    assert(bounds.x >= 0 && bounds.x + bounds.width <= 320 && bounds.y + bounds.height <= 600);
+    await button('向 书房电脑 快捷派单', panel).click();
+    const box = await button('派发任务', panel).boundingBox();
+    assert(box.x >= 0 && box.x + box.width <= 320 && box.y + box.height <= 600);
+    await page.keyboard.press('Escape');
+    await panel.waitFor({ state: 'hidden' });
+    await offline('mac-b');
+    await get('#mentionBar').filter({ hasText: '离线' }).waitFor();
+    assert(await submit.isDisabled());
+    assert.equal((await control.request('devices')).find((d) => d.name === 'mac-b').online, false);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

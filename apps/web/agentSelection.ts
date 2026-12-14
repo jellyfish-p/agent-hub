@@ -1,48 +1,11 @@
-import { agyVariant, effortLevels, initialPermission, isModelId } from '../../packages/protocol/jobs.js';
-import type { Catalog, Job } from './types';
-
-export type Selection = {
-  agent: string;
-  model: string;
-  effort: string;
-  permission?: string;
-  fromCatalog?: boolean;
-};
-
-export function preferredEffort(levels: string[]) {
-  return (
-    ['high', 'medium', 'low', 'on'].find((level) => levels.includes(level)) ??
-    levels.find((level) => !['none', 'off', 'persistent'].includes(level)) ??
-    levels[0] ??
-    ''
-  );
-}
-
-export function selectionFor(
-  catalog?: Catalog,
-  agent = Object.keys(catalog?.agents ?? {})[0] ?? '',
-  selected?: Pick<Job, 'model' | 'effort' | 'permission'>,
-): Selection {
-  const entry = catalog?.agents[agent];
-  const id = selected?.model || entry?.models.find(isModelId) || '';
-  const variant = agent === 'agy' ? agyVariant(id, entry?.model_efforts) : undefined;
-  const model = variant?.model ?? id;
-  const effort = variant?.effort ?? selected?.effort ?? '';
-  const modes = entry?.permission_modes ?? [];
-  const permission =
-    selected?.permission && modes.includes(selected.permission)
-      ? selected.permission
-      : initialPermission(modes);
-  if (!entry || !isModelId(model)) return { agent, model, effort, permission };
-  const levels = effortLevels(agent, entry, model);
-  return {
-    agent,
-    model,
-    permission,
-    effort: levels.includes(effort) ? effort : preferredEffort(levels),
-    fromCatalog: entry.models.includes(model),
-  };
-}
+import {
+  effortLevels,
+  isModelId,
+  selectionFor,
+  type Catalog,
+  type Selection,
+} from '../../packages/protocol/jobs.js';
+export { selectionFor, preferredEffort, type Selection } from '../../packages/protocol/jobs.js';
 
 // Refreshing the device catalog must keep any still-valid manual choices.
 export function refreshSelection(catalog: Catalog, current?: Selection) {
@@ -52,4 +15,57 @@ export function refreshSelection(catalog: Catalog, current?: Selection) {
   if (agent === 'codex' && fromCatalog && !catalog.agents[agent].models.includes(model))
     return selectionFor(catalog, agent, { permission: current.permission });
   return selectionFor(catalog, agent, current);
+}
+
+const sources: Record<string, string> = {
+  'app-server': 'Codex 可用模型',
+  installed: '本机已安装',
+  aliases: '模型别名',
+  environment: '本机设置',
+  catalog: '客户端目录',
+  acp: 'Antigravity · ACP',
+  unavailable: '未获取到模型目录',
+};
+
+export function selectionDetails(activeCatalog: Catalog | undefined, activeSelection: Selection) {
+  const { agent, permission } = activeSelection;
+  const model = activeSelection.model.trim();
+  const entry =
+    activeCatalog && Object.hasOwn(activeCatalog.agents, agent)
+      ? activeCatalog.agents[agent]
+      : undefined;
+  const modes = entry?.permission_modes ?? [];
+  const permissionReady = modes.length ? !!permission && modes.includes(permission) : agent !== 'codex';
+  const missingInstall = agent === 'ollama' && !entry?.models.includes(model);
+  const validModel = isModelId(model) && !missingInstall;
+  const values = entry && validModel ? effortLevels(agent, entry, model) : [];
+  const effort = values.includes(activeSelection.effort) ? activeSelection.effort : '';
+  const sourceLabel = sources[entry?.source || ''];
+  const warning =
+    model && !validModel
+      ? missingInstall
+        ? '请选择已安装的 Ollama 模型'
+        : '请填写具体的模型 ID'
+      : activeSelection.effort && !effort
+        ? '当前模型不支持此前的强度'
+        : '';
+  const notes = [entry?.supports_steer ? '支持运行中追加指令' : entry?.streaming && '支持实时流式输出']
+    .filter(Boolean)
+    .join(' · ');
+
+  return {
+    agent,
+    permission,
+    model,
+    entry,
+    modes,
+    permissionReady,
+    validModel,
+    values,
+    effort,
+    sourceLabel,
+    warning,
+    notes,
+    ready: !!entry && permissionReady && validModel && (!values.length || !!effort),
+  };
 }

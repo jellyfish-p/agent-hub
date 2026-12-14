@@ -12,6 +12,7 @@ import {
   type Steer,
 } from './runtime.js';
 import { Output } from './stream.js';
+import { AgentUsage } from './usage.js';
 import { review } from './nativePermissions.js';
 
 interface Pending {
@@ -32,6 +33,7 @@ export function claude(spec: AgentSpec, args: string[], hooks: AgentHooks) {
       const controls = new Map<string, AbortController>();
       const receipts = new Receipts(hooks);
       const out = new Output(hooks, '\n\n');
+      const usage = new AgentUsage(hooks);
       let results = 0,
         answer = '',
         idleDeadline = 0;
@@ -141,6 +143,7 @@ export function claude(spec: AgentSpec, args: string[], hooks: AgentHooks) {
           hooks.publish({ session });
         }
         if (sid && sid !== session) return;
+        usage.observe('claude', record);
         const lifecycle = record.type === 'command_lifecycle';
         if (lifecycle || (record.type === 'user' && record.isReplay)) {
           const pending = outstanding.get(lifecycle ? record.command_uuid : record.uuid);
@@ -189,10 +192,14 @@ export function claude(spec: AgentSpec, args: string[], hooks: AgentHooks) {
           receive(record.value);
         }
         proc.child.stdin.end();
-        // Drain any trailing lifecycle notifications before reaping the CLI.
+        // A rate limit notification may arrive after the final result.
         const drain = async () => {
-          while (!(await events.next()).done) {
-            /* already observed the final answer */
+          for await (const record of events) {
+            if (
+              record.type === 'rate_limit_event' &&
+              (!record.session_id || record.session_id === session)
+            )
+              usage.observe('claude', record);
           }
           return proc.closed;
         };

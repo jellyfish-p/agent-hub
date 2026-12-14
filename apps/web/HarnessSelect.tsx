@@ -28,6 +28,7 @@ function summaryFor(id: string, info?: Agent) {
 }
 
 type Props = {
+  triggerId?: string;
   agent: string;
   agents: string[];
   catalog?: Record<string, Agent>;
@@ -35,7 +36,7 @@ type Props = {
   onChange: (agent: string) => void;
 };
 
-export function HarnessSelect({ agent, agents, catalog, disabled, onChange }: Props) {
+export function HarnessSelect({ triggerId, agent, agents, catalog, disabled, onChange }: Props) {
   const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState(agent);
   const name = harnessName(agent) || '无可用代理';
@@ -82,7 +83,7 @@ export function HarnessSelect({ agent, agents, catalog, disabled, onChange }: Pr
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
-          id="agent"
+          id={triggerId ?? 'agent'}
           type="button"
           variant="ghost"
           disabled={disabled || !agents.length}

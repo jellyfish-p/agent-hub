@@ -1,4 +1,5 @@
 import { check, LIMIT, records, type AgentHooks, type Fields } from './runtime.js';
+import { AgentUsage } from './usage.js';
 
 // Keep the public log and final reply separate. Some protocols repeat the whole
 // response on completion. Only emit text beyond the already streamed prefix.
@@ -55,11 +56,13 @@ export class Output {
 
 export async function readStream(agent: string, source: AsyncIterable<Uint8Array>, hooks: AgentHooks) {
   const out = new Output(hooks);
+  const usage = new AgentUsage(hooks);
   let session: string | null = null,
     done = false,
     final: unknown;
   // Do not forward arbitrary event bodies, thoughts, subagent output or tool data.
   for await (const record of records(source)) {
+    usage.observe(agent, record);
     const kind = record.type;
     switch (agent) {
       case 'claude':

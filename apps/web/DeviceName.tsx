@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Pencil, RotateCcw } from 'lucide-react';
+import { Laptop, Pencil, RotateCcw } from 'lucide-react';
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -18,9 +18,12 @@ import {
   SelectContent,
   SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
 import { message, type Device } from './types';
 
 type Props = {
@@ -37,20 +40,37 @@ function system(device: Device) {
 
 export function DeviceName({ devices, selected, connected, choose, rename }: Props) {
   return (
-    <div className="flex min-w-0 items-center gap-1 sm:max-w-[23rem] sm:shrink-0">
+    <div
+      role="group"
+      aria-label="目标设备"
+      className="inline-flex h-9 min-w-0 max-w-full items-center rounded-lg border border-border bg-background transition-colors sm:max-w-[28rem] sm:shrink-0"
+    >
       <Select value={selected?.name ?? ''} disabled={!devices.length} onValueChange={choose}>
         <SelectTrigger
           id="target"
           aria-label="目标电脑"
           data-value={selected?.name ?? ''}
-          className="min-h-10 min-w-0 bg-muted py-1 text-left data-[size=default]:h-auto *:data-[slot=select-value]:block *:data-[slot=select-value]:min-w-0"
+          className={cn(
+            'h-full min-w-0 flex-1 border-0 bg-transparent px-2.5 py-0 text-left shadow-none hover:bg-muted/70 focus-visible:z-10 data-[size=default]:h-full *:data-[slot=select-value]:flex *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:items-center',
+            selected
+              ? 'rounded-l-[calc(var(--radius-lg)-1px)] rounded-r-none'
+              : 'rounded-[calc(var(--radius-lg)-1px)]',
+          )}
         >
           <SelectValue placeholder="选择电脑">
             {selected && (
-              <span className="flex min-w-0 flex-col text-left leading-4 min-[480px]:flex-row min-[480px]:items-center min-[480px]:gap-1.5">
-                <span className="truncate font-semibold">{selected.alias || selected.name}</span>
-                <span className="text-xs whitespace-normal wrap-anywhere text-muted-foreground min-[480px]:max-w-40 min-[480px]:shrink-0">
-                  <span className="hidden min-[480px]:inline">· </span>
+              <span className="flex min-w-0 items-center gap-1.5">
+                <Laptop
+                  aria-hidden="true"
+                  className="hidden size-4 shrink-0 text-muted-foreground min-[420px]:block"
+                />
+                <span className="max-w-[60%] shrink-0 truncate font-medium text-foreground min-[480px]:max-w-44">
+                  {selected.alias || selected.name}
+                </span>
+                <span aria-hidden="true" className="shrink-0 text-xs text-muted-foreground/60">
+                  ·
+                </span>
+                <span className="min-w-0 truncate text-xs text-muted-foreground">
                   {system(selected)}
                 </span>
               </span>
@@ -60,23 +80,36 @@ export function DeviceName({ devices, selected, connected, choose, rename }: Pro
         <SelectContent
           position="popper"
           align="start"
+          sideOffset={6}
           collisionPadding={10}
-          className="max-w-[min(24rem,calc(100vw-20px))]"
+          className="w-[min(22rem,calc(100vw-20px))] rounded-xl border border-border/80 p-1 shadow-lg"
         >
           <SelectGroup>
+            <SelectLabel className="px-2.5 py-1.5 text-xs font-medium text-muted-foreground">
+              切换目标设备
+            </SelectLabel>
             {devices.map((device) => (
               <SelectItem
                 key={device.name}
                 value={device.name}
                 data-value={device.name}
-                className="min-h-10 whitespace-normal wrap-anywhere"
+                className="min-h-10 rounded-lg px-2.5 py-2 whitespace-normal wrap-anywhere data-[state=checked]:bg-secondary/70"
               >
-                <span className="flex flex-col gap-0.5">
-                  <span>
-                    {device.alias || device.name} · {system(device)}
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'size-1.5 shrink-0 rounded-full bg-muted-foreground/45',
+                        device.online && 'bg-emerald-600',
+                      )}
+                    />
+                    <span className="truncate">{device.alias || device.name}</span>
                   </span>
                   <span className="text-xs text-muted-foreground">
-                    {device.alias && device.name + ' · '}
+                    {system(device)}
+                    {device.alias && ' · ' + device.name}
+                    {' · '}
                     {device.online ? '在线' : '离线'}
                   </span>
                 </span>
@@ -85,7 +118,12 @@ export function DeviceName({ devices, selected, connected, choose, rename }: Pro
           </SelectGroup>
         </SelectContent>
       </Select>
-      {selected && <RenameDevice device={selected} connected={connected} rename={rename} />}
+      {selected && (
+        <>
+          <span aria-hidden="true" className="w-px self-stretch bg-border" />
+          <RenameDevice device={selected} connected={connected} rename={rename} />
+        </>
+      )}
     </div>
   );
 }
@@ -131,19 +169,24 @@ function RenameDevice({
         setOpen(next);
       }}
     >
-      <AlertDialogTrigger asChild>
-        <Button
-          id="renameDevice"
-          variant="ghost"
-          size="icon-lg"
-          aria-label="重命名设备"
-          title="重命名设备"
-          disabled={!connected}
-          className="text-muted-foreground"
-        >
-          <Pencil />
-        </Button>
-      </AlertDialogTrigger>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <AlertDialogTrigger asChild>
+            <Button
+              id="renameDevice"
+              type="button"
+              variant="ghost"
+              aria-label="重命名设备"
+              disabled={!connected}
+              className="h-full shrink-0 gap-1 rounded-l-none rounded-r-[calc(var(--radius-lg)-1px)] px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:z-10 max-sm:w-9 max-sm:px-0"
+            >
+              <Pencil className="size-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">重命名</span>
+            </Button>
+          </AlertDialogTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">重命名设备</TooltipContent>
+      </Tooltip>
       <AlertDialogContent
         className="max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] overflow-y-auto"
         onOpenAutoFocus={(event) => {

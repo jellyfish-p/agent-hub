@@ -65,7 +65,44 @@ export type Catalog = {
   agents: Record<string, Agent>;
 };
 
+// Context is a current gauge. Token counts are cumulative for this task only.
+export type TokenUsage = {
+  context_used?: number;
+  context_limit?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cached_tokens?: number;
+  reasoning_tokens?: number;
+  total_tokens?: number;
+};
+export type QuotaWindow = {
+  label: string;
+  used_percent?: number;
+  remaining?: number;
+  limit?: number;
+  reset_at?: number;
+  unit?: string;
+};
+export type HarnessQuota = { windows: QuotaWindow[]; updated_at?: number; stale?: boolean };
+export type UsageDay = { day: string; tasks: number; measured: number; total_tokens?: number };
+export type UsageSummary = { days: UsageDay[]; recent: Job[] };
+export type UsagePeriod = { day: string; start: number; end: number };
+
+// Use the browser's calendar for every device, including 23/25-hour days.
+export function usagePeriods(today = new Date()): UsagePeriod[] {
+  const midnight = (delta: number) =>
+    new Date(today.getFullYear(), today.getMonth(), today.getDate() + delta);
+  return Array.from({ length: 7 }, (_, i) => {
+    const start = midnight(i - 6);
+    const day = [start.getFullYear(), start.getMonth() + 1, start.getDate()]
+      .map((part) => String(part).padStart(2, '0'))
+      .join('-');
+    return { day, start: start.getTime() / 1000, end: midnight(i - 5).getTime() / 1000 };
+  });
+}
+
 export type Job = {
+  usage?: TokenUsage;
   kind: TaskKind;
   id: string;
   title: string;
@@ -114,3 +151,100 @@ export type JobPage = {
   output: string;
   result: string | null;
 };
+
+export type FleetStatus = { project: string; jobs: Job[] };
+
+/** Resolve only at the controller. Routing and encryption always use the immutable name. */
+export function resolveDevice(devices: Device[], input: string): Device {
+  const name = input.trim();
+  const exact = devices.find((device) => device.name === name);
+  if (exact) return exact;
+  const matches = devices.filter(
+    (device) => device.alias && device.alias.toLowerCase() === name.toLowerCase(),
+  );
+  if (!matches.length) throw Error(`Unknown device / 未找到设备「${name}」`);
+  if (matches.length > 1)
+    throw Error(
+      `Ambiguous device / 设备重名「${name}」，请使用 ID：${matches.map((d) => d.name).join(', ')}`,
+    );
+  return matches[0];
+}
+
+function firstAgent(catalog?: Catalog) {
+  const agents = catalog?.agents ?? {};
+  const names = Object.keys(agents);
+  return names.find((key) => agents[key].models.some(isModelId)) ?? names[0] ?? '';
+}
+
+export type Selection = {
+  agent: string;
+  model: string;
+  effort: string;
+  permission?: string;
+  fromCatalog?: boolean;
+};
+
+export function preferredEffort(levels: string[]) {
+  return (
+    ['high', 'medium', 'low', 'on'].find((level) => levels.includes(level)) ??
+    levels.find((level) => !['none', 'off', 'persistent'].includes(level)) ??
+    levels[0] ??
+    ''
+  );
+}
+
+export function selectionFor(
+  catalog?: Catalog,
+  agent = firstAgent(catalog),
+  selected?: Pick<Job, 'model' | 'effort' | 'permission'>,
+): Selection {
+  const entry = catalog && Object.hasOwn(catalog.agents, agent) ? catalog.agents[agent] : undefined;
+  const id = selected?.model || entry?.models.find(isModelId) || '';
+  const variant = agent === 'agy' ? agyVariant(id, entry?.model_efforts) : undefined;
+  const model = variant?.model ?? id;
+  const effort = variant?.effort ?? selected?.effort ?? '';
+  const modes = entry?.permission_modes ?? [];
+  const permission =
+    selected?.permission && modes.includes(selected.permission)
+      ? selected.permission
+      : initialPermission(modes);
+  if (!entry || !isModelId(model)) return { agent, model, effort, permission };
+  const levels = effortLevels(agent, entry, model);
+  return {
+    agent,
+    model,
+    permission,
+    effort: levels.includes(effort) ? effort : preferredEffort(levels),
+    fromCatalog: entry.models.includes(model),
+  };
+}
+
+// Defaults are for missing fields only. Never replace an explicit unsupported choice.
+export function quickSelection(
+  catalog: Catalog,
+  options: Pick<Partial<Selection>, 'agent' | 'model' | 'effort'> = {},
+): Selection {
+  const { model, effort } = options;
+  if (model != null && !isModelId(model)) throw Error('Invalid model ID');
+  const agent =
+    options.agent ??
+    (model
+      ? Object.keys(catalog.agents).find((name) => {
+          const entry = catalog.agents[name];
+          return (
+            entry.models.includes(model) || (name === 'agy' && !!agyVariant(model, entry.model_efforts))
+          );
+        })
+      : firstAgent(catalog));
+  if (!agent || !Object.hasOwn(catalog.agents, agent)) {
+    if (!options.agent && model)
+      throw Error('Model not found in catalog. Specify an agent for a custom model ID');
+    throw Error('Agent not installed: ' + (agent || 'no available agent'));
+  }
+  const selected = selectionFor(catalog, agent, { model, effort });
+  if (!isModelId(selected.model)) throw Error('No available model for ' + agent);
+  if (agent === 'ollama' && !selected.fromCatalog) throw Error('Choose an installed Ollama model');
+  if (effort != null && effort !== selected.effort)
+    throw Error(`Unsupported effort '${effort}' for ${agent}/${selected.model}`);
+  return selected;
+}
