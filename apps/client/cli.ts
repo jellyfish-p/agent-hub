@@ -1,0 +1,113 @@
+#!/usr/bin/env node
+import { join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { existsSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import { initialize, profile } from '../../packages/transport/profile.js';
+import { atomic, check, directory, errorText, load } from '../../packages/storage/common.js';
+
+const help = `Agent Hub
+  agent-hub init wss://HOST/ws [--out vault-v2] [--self-signed] [--computers tz mac-a mac-b] [--remotes web]
+  agent-hub probe
+  agent-hub client PROFILE PROJECT [--state DIR]
+  agent-hub register [--state DIR] PROFILE NAME -- PROGRAM [ARG ...]
+  agent-hub mcp PROFILE
+  agent-hub query PROFILE [devices | ACTION DEVICE [JSON]]
+  agent-hub-server PROFILE [--bind HOST] [--port PORT] [--library DIR]`;
+
+function print(value: unknown) {
+  console.log(JSON.stringify(value, null, 2));
+}
+
+async function main(command: string, args: string[]) {
+  if (!command || ['-h', '--help', 'help'].includes(command)) {
+    console.log(help);
+    return;
+  }
+  if (command === 'init') {
+    const url = args.shift();
+    check(url, help);
+    let out = 'vault-v2',
+      computers = ['tz', 'mac-a', 'mac-b'],
+      remotes = ['web'],
+      selfSigned = false;
+    while (args.length) {
+      const opt = args.shift();
+      if (opt === '--out') {
+        check(args[0], help);
+        out = args.shift()!;
+      } else if (opt === '--self-signed') selfSigned = true;
+      else if (opt === '--computers' || opt === '--remotes') {
+        const names: string[] = [];
+        while (args.length && !args[0].startsWith('--')) names.push(args.shift()!);
+        check(names.length, help);
+        if (opt === '--computers') computers = names;
+        else remotes = names;
+      } else throw Error(help);
+    }
+    await initialize(resolve(out), url, computers, remotes, selfSigned);
+    console.log('Created one private profile per device in', out);
+    return;
+  }
+  if (command === 'probe') {
+    const { discover } = await import('../../packages/agents/index.js');
+    return print(await discover());
+  }
+  const {
+    positionals: [file, ...rest],
+    values,
+  } = parseArgs({
+    args,
+    options: { state: { type: 'string' } },
+    allowPositionals: true,
+  });
+  check(file && ['client', 'register', 'query', 'mcp'].includes(command), help);
+  const cfg = profile(file);
+  const state = resolve(values.state ?? join(homedir(), '.agent-hub', 'v2', 'state', cfg.name));
+  if (command === 'client') {
+    check(rest.length === 1, help);
+    const { work } = await import('./worker.js');
+    return work(cfg, resolve(rest[0]), state);
+  }
+  if (command === 'register') {
+    check(cfg.kind === 'computer', 'Choose the local computer profile');
+    const [alias, ...argv] = rest;
+    check(
+      alias &&
+        /^[\p{L}\p{N}_.-]{1,64}$/u.test(alias) &&
+        alias !== '__proto__' &&
+        argv.length &&
+        argv.every(Boolean),
+      help,
+    );
+    const { defaults } = await import('./workstation.js');
+    const path = join(directory(state), 'commands.json');
+    const entries = existsSync(path) ? load(path) : defaults();
+    entries[alias] = argv;
+    atomic(path, entries);
+    console.log('Registered', alias, 'in', path);
+    return;
+  }
+  if (command === 'mcp') {
+    const { mcp } = await import('../mcp/index.js');
+    return mcp(cfg);
+  }
+  const { Controller } = await import('../../packages/transport/socket.js');
+  const conn = new Controller(cfg);
+  const [action = 'devices', device, params = '{}'] = rest;
+  try {
+    if (action === 'devices') print(await conn.request(action));
+    else {
+      check(device, help);
+      print(await conn.remote.peer(device, action, JSON.parse(params)));
+    }
+  } finally {
+    conn.close();
+  }
+}
+
+process.umask(0o077);
+main(process.argv[2], process.argv.slice(3)).catch((err) => {
+  console.error(errorText(err));
+  process.exitCode = 1;
+});

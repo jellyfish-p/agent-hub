@@ -1,0 +1,1 @@
+Go unit tests work from a clean checkout. Run pnpm build:server from the project root to bundle the React app.

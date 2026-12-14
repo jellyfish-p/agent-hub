@@ -1,0 +1,137 @@
+import { randomBytes } from 'node:crypto';
+import {
+  check,
+  image,
+  LIMIT,
+  Receipts,
+  Rpc,
+  runChild,
+  type AgentHooks,
+  type AgentSpec,
+  type Fields,
+} from './runtime.js';
+
+function option(options: Fields[], category: string) {
+  return options.find((opt) => (opt.category ?? opt.id) === category);
+}
+function offers(entry: Fields, value: string): boolean {
+  return entry.options?.some((o: Fields) => (o.options ? offers(o, value) : o.value === value));
+}
+
+export function agy(spec: AgentSpec, hooks: AgentHooks) {
+  const args = ['acp', '--stdio'];
+  if (spec.full_access) args.push('--dangerously-skip-permissions');
+  return runChild(spec, args, hooks, async (proc) => {
+    let answer = '',
+      size = 0;
+    const turn = randomBytes(16).toString('hex');
+    const active = new Map<number, string | undefined>();
+    const receipts = new Receipts(hooks);
+    let sessionId: string | undefined;
+    const rpc = new Rpc(proc, 'agy', (method, params, id) => {
+      if (id !== undefined && method === 'session/request_permission') {
+        rpc.send({ id, result: { outcome: { outcome: 'cancelled' } } });
+        hooks.publish({ permission_denied: true });
+        hooks.emit('\n[agy 需要本机授权，已取消此次工具请求]\n');
+        return;
+      }
+      // session/load may replay history while the active map is empty.
+      if (!active.size || method !== 'session/update' || params.sessionId !== sessionId) return;
+      const update = params.update;
+      if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
+        const text = update.content.text;
+        size += Buffer.byteLength(text);
+        check(size <= LIMIT, 'Agent output exceeded 16 MiB');
+        answer += text;
+        hooks.emit(text);
+      }
+    });
+    proc.interrupt = () => {
+      if (sessionId && active.size) rpc.send({ method: 'session/cancel', params: { sessionId } });
+    };
+    const init = await rpc.call('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: {},
+      clientInfo: { name: 'agent-hub', version: '2.0' },
+    });
+    check(init.protocolVersion === 1, 'Unsupported ACP protocol');
+    const caps = init.agentCapabilities ?? {};
+    const resume = Object.hasOwn(caps.sessionCapabilities ?? {}, 'resume');
+    const prior = spec.session;
+    check(!prior || resume || caps.loadSession, 'agy does not support session recovery');
+    const method = prior ? (resume ? 'session/resume' : 'session/load') : 'session/new';
+    const session = await rpc.call(method, {
+      cwd: spec.cwd,
+      mcpServers: [],
+      ...(prior ? { sessionId: prior } : {}),
+    });
+    sessionId = session.sessionId ?? prior;
+    check(
+      typeof sessionId === 'string' && sessionId && (!prior || prior === sessionId),
+      'Unexpected agy session',
+    );
+    // Re-read the selectors after applying the model. It changes the available thought levels.
+    let options: Fields[] = session.configOptions ?? [];
+    for (const [category, value] of [
+      ['model', spec.model],
+      ['thought_level', spec.effort],
+    ] as const) {
+      if (!value) continue;
+      const current = option(options, category);
+      check(current && offers(current, value), `agy does not offer ${category}=${value}`);
+      if (current.currentValue === value) continue;
+      const update = await rpc.call('session/set_config_option', {
+        sessionId,
+        configId: current.id,
+        value,
+      });
+      options = update.configOptions ?? [];
+      check(option(options, category)?.currentValue === value, `agy rejected ${category}=${value}`);
+    }
+    function submit(text: string, paths: string[], key?: string) {
+      hooks.signal.throwIfAborted();
+      const files = caps.promptCapabilities?.image
+        ? paths.map((path) => ({ type: 'image', ...image(path) }))
+        : [];
+      const id = rpc.request('session/prompt', {
+        sessionId,
+        prompt: [{ type: 'text', text }, ...files],
+      });
+      active.set(id, key);
+    }
+    try {
+      submit(spec.prompt, spec.images);
+      hooks.onSteer(async (req) => {
+        check(spec.supports_steer && active.size && req.turn === turn, 'No matching active agy turn');
+        check(active.size < 16, 'Too many outstanding agy prompts');
+        submit(req.prompt, req.images, req.key);
+        return receipts.register(req);
+      });
+      hooks.publish({
+        session: sessionId,
+        turn_id: turn,
+        can_steer: !!spec.supports_steer,
+        active_model: option(options, 'model')?.currentValue ?? null,
+        active_effort: option(options, 'thought_level')?.currentValue ?? null,
+      });
+      while (active.size) {
+        const obj = await rpc.next();
+        if (!obj || !active.has(obj.id)) continue;
+        const key = active.get(obj.id);
+        active.delete(obj.id);
+        try {
+          const { stopReason } = rpc.result(obj, 'session/prompt');
+          check(stopReason === 'end_turn', 'agy ended with ' + stopReason);
+          if (key) receipts.finish(key);
+        } catch (err) {
+          if (!key) throw err;
+          receipts.finish(key, err as Error);
+        }
+      }
+      return { answer, session: sessionId };
+    } finally {
+      hooks.publish({ can_steer: false });
+      receipts.close();
+    }
+  });
+}

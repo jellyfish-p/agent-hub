@@ -1,0 +1,368 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { resolve, runAgent } from '../dist/packages/agents/index.js';
+import {
+  agyOptions,
+  claudeOptions,
+  codexOptions,
+  openCodeOptions,
+} from '../dist/packages/agents/catalog.js';
+
+function fixture(t, agent, script) {
+  const cwd = mkdtempSync(join(tmpdir(), 'hub-adapter-'));
+  t.after(() => rmSync(cwd, { force: true, recursive: true }));
+  const executable = join(cwd, agent);
+  writeFileSync(
+    executable,
+    script === undefined
+      ? readFileSync(new URL(`./fixtures/${agent}.cjs`, import.meta.url))
+      : `#!/usr/bin/env node
+    const assert = require('node:assert/strict')
+    const fs = require('node:fs')
+    const args = process.argv.slice(2)
+    const flag = name => args[args.indexOf(name) + 1]
+    const send = event => console.log(JSON.stringify(event))
+    ${script}
+  `,
+    { mode: 0o700 },
+  );
+  const abort = new AbortController();
+  const status = {},
+    parts = [];
+  const hooks = {
+    signal: abort.signal,
+    emit: (text) => parts.push(text),
+    started: (pid) => (status.pid = pid),
+    publish: (fields) => Object.assign(status, fields),
+    onSteer: (handler) => {
+      status.steer = handler;
+    },
+  };
+  return {
+    spec: {
+      agent,
+      executable,
+      cwd,
+      images: [],
+      prompt: 'hello',
+      model: 'sample',
+      effort: '',
+      session: 'previous',
+      streaming: true,
+    },
+    abort,
+    hooks,
+    status,
+    parts,
+  };
+}
+
+test('per-model effort, explicit resets and client presets', () => {
+  const entry = codexOptions({
+    models: [
+      { slug: 'hidden', visibility: 'hide' },
+      {
+        slug: 'a',
+        supported_reasoning_levels: [{ effort: 'low' }, 'high'],
+        default_reasoning_level: 'low',
+      },
+      { slug: 'b', supported_reasoning_levels: [] },
+    ],
+  });
+  assert.deepEqual(entry.models, ['a', 'b']);
+  assert.deepEqual(entry.model_defaults, { a: 'low' });
+  const prior = { model: 'a', effort: 'high' };
+  assert.deepEqual(resolve('codex', entry, {}, prior), ['a', 'high']);
+  assert.deepEqual(resolve('codex', entry, { model: 'b' }, prior), ['b', '']);
+  assert.deepEqual(resolve('codex', entry, { effort: '' }, prior), ['a', '']);
+  for (const bad of [
+    { effort: ['low'] },
+    { model: '--help' },
+    { effort: 'high\n' },
+    { model: 'b', effort: 'high' },
+  ])
+    assert.throws(() => resolve('codex', entry, bad));
+  const claude = claudeOptions(
+    '--effort (low, high, xhigh, max)',
+    ['opus', 'claude-haiku-4-5'],
+    '2.1.300',
+  );
+  assert.deepEqual(claude.model_efforts['claude-haiku-4-5'], []);
+  assert.throws(() => resolve('claude', claude, { model: 'claude-sonnet-4-6', effort: 'xhigh' }));
+  const agy = agyOptions('m-high\tHigh\nm-low\tLow\nn\tNormal');
+  assert.deepEqual(agy.model_efforts, { m: ['low', 'high'], n: [] });
+  assert.deepEqual(resolve('agy', agy, { model: 'm-high' }), ['m', 'high']);
+  assert.throws(() => resolve('agy', agy, { model: 'm-high', effort: 'low' }));
+});
+
+test('Gemini emits assistant messages only and rejects a truncated stream', async (t) => {
+  const { spec, hooks, parts, status } = fixture(
+    t,
+    'gemini',
+    `
+    assert.equal(flag('--output-format'), 'stream-json')
+    assert.equal(flag('--resume'), 'previous')
+    assert.equal(flag('--model'), 'sample')
+    assert.equal(fs.readFileSync(0, 'utf8'), 'hello')
+    send({type:'init', session_id:'session'})
+    send({type:'tool_use', content:'private'})
+    send({type:'message', role:'user', content:'private'})
+    send({type:'message', role:'assistant', content:'你好'})
+    if (!fs.existsSync('truncate')) send({type:'result',status:'success'})
+  `,
+  );
+  assert.deepEqual(await runAgent(spec, hooks), { answer: '你好', session: 'session' });
+  assert.deepEqual(parts, ['你好']);
+  assert.equal(status.exit_code, 0);
+  writeFileSync(join(spec.cwd, 'truncate'), '');
+  await assert.rejects(runAgent(spec, hooks), /before its final event/);
+});
+
+test('OpenCode maps flag and suffix variants and hides ignored text', async (t) => {
+  const { spec, hooks, parts } = fixture(
+    t,
+    'opencode',
+    `
+    assert.equal(flag('--format'), 'json')
+    assert.equal(flag('--session'), 'previous')
+    assert.equal(flag('--model'), args.includes('--variant') ? 'p/m' : 'p/m#deep')
+    if (args.includes('--variant')) assert.equal(flag('--variant'), 'deep')
+    assert.equal(fs.readFileSync(0, 'utf8'), 'hello')
+    send({type:'reasoning', part:{text:'private'}})
+    send({type:'text', part:{ignored:true,text:'private'}})
+    send({type:'text', sessionID:'session', part:{type:'text',text:'你好'}})
+    send({type:'text', part:{type:'text',text:'结束'}})
+  `,
+  );
+  for (const help of ['--variant', '']) {
+    const entry = openCodeOptions('p/m#fast\np/m#deep', help);
+    const [model, effort] = resolve('opencode', entry, { model: 'p/m', effort: 'deep' });
+    const result = await runAgent({ ...spec, model, effort, variant_mode: entry.variant_mode }, hooks);
+    assert.deepEqual(result, { answer: '你好\n结束', session: 'session' });
+  }
+  assert.equal(parts.join(''), '你好\n结束你好\n结束');
+});
+
+test('older Codex and Claude fallbacks preserve sessions and prompts', async (t) => {
+  const codex = fixture(
+    t,
+    'codex',
+    `
+    assert(args.includes('exec'))
+    assert.equal(flag('resume'), 'previous')
+    assert.equal(flag('-c'), 'model_reasoning_effort="high"')
+    assert.equal(fs.readFileSync(0, 'utf8'), 'hello')
+    send({type:'thread.started', thread_id:'session'})
+    send({type:'item.completed',item:{type:'reasoning', text:'private'}})
+    send({type:'item.completed',item:{type:'agent_message',text:'answer'}})
+  `,
+  );
+  assert.deepEqual(await runAgent({ ...codex.spec, streaming: false, effort: 'high' }, codex.hooks), {
+    answer: 'answer',
+    session: 'session',
+  });
+  const claude = fixture(
+    t,
+    'claude',
+    `
+    assert.equal(flag('--effort'), 'high')
+    assert.equal(process.env.CLAUDE_CODE_EFFORT_LEVEL, 'high')
+    assert.equal(flag('--resume'), 'previous')
+    assert.equal(fs.readFileSync(0, 'utf8'), 'hello')
+    if (flag('--output-format') === 'json') send({result:'ok',session_id:'previous'})
+    else {
+      assert(args.includes('--include-partial-messages'))
+      send({type:'stream_event', event:{type:'content_block_delta',delta:{type:'thinking_delta',text:'private'}}})
+      send({type:'stream_event', event:{type:'content_block_delta',delta:{type:'text_delta',text:'ok'}}})
+      send({type:'result', result:'ok', session_id:'previous'})
+    }
+  `,
+  );
+  const original = process.env.CLAUDE_CODE_EFFORT_LEVEL;
+  for (const streaming of [true, false]) {
+    assert.deepEqual(await runAgent({ ...claude.spec, streaming, effort: 'high' }, claude.hooks), {
+      answer: 'ok',
+      session: 'previous',
+    });
+  }
+  assert.equal(process.env.CLAUDE_CODE_EFFORT_LEVEL, original);
+  assert.deepEqual(claude.parts, ['ok']);
+});
+
+test('stopping a blocked streaming CLI reaps its process', { timeout: 8000 }, async (t) => {
+  const { spec, hooks, abort, status } = fixture(
+    t,
+    'gemini',
+    `
+    fs.readFileSync(0,'utf8')
+    send({type:'message',role:'assistant',content:'first'})
+    setInterval(()=>{}, 1000)
+  `,
+  );
+  hooks.emit = () => abort.abort();
+  await assert.rejects(runAgent(spec, hooks), { name: 'AbortError' });
+  assert.throws(() => process.kill(status.pid, 0), { code: 'ESRCH' });
+});
+
+test('Ollama preserves false, decodes split UTF-8 and skips thinking', async (t) => {
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push(JSON.parse(Buffer.concat(chunks)));
+    const body = Buffer.from(
+      JSON.stringify({ message: { thinking: 'private', content: '你好' }, done: false }) + '\n',
+    );
+    const cut = body.indexOf('你') + 1;
+    res.write(body.subarray(0, cut));
+    setTimeout(() => {
+      res.write(body.subarray(cut));
+      res.end('{"message":{"content":"!"},"done":true}\n');
+    }, 10);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const realFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    assert.equal(url, 'http://127.0.0.1:11434/api/chat');
+    return realFetch('http://127.0.0.1:' + server.address().port + '/api/chat', init);
+  });
+  const { spec, hooks, parts } = fixture(t, 'ollama', '');
+  const result = await runAgent({ ...spec, think: false }, hooks);
+  assert.deepEqual(result, { answer: '你好!', session: null });
+  assert.deepEqual(parts, ['你好', '!']);
+  assert.deepEqual(requests, [
+    {
+      model: 'sample',
+      messages: [{ role: 'user', content: 'hello', images: [] }],
+      stream: true,
+      think: false,
+    },
+  ]);
+});
+
+const picture = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');
+
+async function liveFixture(t, agent, flags = []) {
+  const { spec, hooks, parts, abort, status } = fixture(t, agent);
+  for (const flag of flags) writeFileSync(join(spec.cwd, flag), '');
+  Object.assign(spec, {
+    session: null,
+    supports_steer: true,
+    prompt: '等待追加，先检查文件',
+    effort: 'high',
+    model: agent === 'claude' ? 'sonnet' : 'fixture-model',
+    steer_priorities: ['next', 'now', 'later'],
+  });
+  const first = Promise.withResolvers();
+  hooks.emit = (part) => {
+    parts.push(part);
+    first.resolve();
+  };
+  const run = runAgent(spec, hooks);
+  t.after(async () => {
+    abort.abort();
+    await run.catch(() => {});
+  });
+  await Promise.race([first.promise, run]);
+  assert(status.can_steer && status.turn_id);
+  const path = join(spec.cwd, '追加.webp');
+  writeFileSync(path, picture);
+  const steer = (key, prompt, priority, images = []) =>
+    status.steer({
+      key,
+      turn: status.turn_id,
+      prompt,
+      summary: prompt,
+      priority,
+      images,
+    });
+  return { run, abort, spec, status, parts, path, steer };
+}
+
+test(
+  'Codex checks turn acknowledgements, preserves streamed text and resumes the thread',
+  { timeout: 8000 },
+  async (t) => {
+    const { run, status, parts, steer, path, spec } = await liveFixture(t, 'codex');
+    await assert.rejects(steer('reject', '模拟拒绝'), /rejected by fixture/);
+    assert.equal((await steer('first', '再看布局')).delivery, 'confirmed');
+    assert.equal((await steer('second', '检查 ' + path, undefined, [path])).delivery, 'confirmed');
+    const { answer, session } = await run;
+    assert.equal(status.steer_count, 2);
+    assert.equal(status.can_steer, false);
+    assert(answer.includes('[CLI model=fixture-model effort=high]'));
+    assert(answer.includes('执行追加指令：检查 ' + path));
+    assert.equal(parts.join(''), '已收到任务，正在检查文件。\n\n正在检查页面布局。\n\n' + answer);
+    const second = fixture(t, 'codex');
+    const resumed = await runAgent({ ...spec, session, prompt: '继续', effort: 'low' }, second.hooks);
+    assert.equal(resumed.session, session);
+    assert.notEqual(second.status.turn_id, status.turn_id);
+    assert.equal(resumed.answer, '继续\n[CLI model=fixture-model effort=low]');
+  },
+);
+
+for (const priority of ['next', 'now', 'later']) {
+  test(
+    'Claude follows ' + priority + ' priority and handles batched or early input echoes',
+    { timeout: 8000 },
+    async (t) => {
+      const flags =
+        priority === 'next' ? ['claude-batch'] : priority === 'later' ? ['early-replay'] : [];
+      const { run, status, parts, steer, path, spec } = await liveFixture(t, 'claude', flags);
+      const ack = await steer('redirect', '检查图片', priority, [path]);
+      assert.equal(ack.priority, priority);
+      const { answer } = await run;
+      assert.equal(answer, `已收到 ${priority} 指令：检查图片`);
+      assert.equal(parts.join('').replaceAll('\n', ''), '正在检查页面。' + answer);
+      assert.equal(status.last_steer_delivery, 'confirmed');
+      assert.equal(status.steer_count, 1);
+      assert.equal(status.can_steer, false);
+      const records = readFileSync(join(spec.cwd, 'claude-input'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      assert.notEqual(records[0].uuid, records[1].uuid);
+      const { source } = records[1].message.content[1];
+      assert.equal(source.media_type, 'image/webp');
+      assert.equal(source.data, picture.toString('base64'));
+    },
+  );
+}
+
+test(
+  'agy preserves active ACP prompts while a deferred receipt becomes confirmed',
+  { timeout: 8000 },
+  async (t) => {
+    const { run, status, parts, steer, path, spec } = await liveFixture(t, 'agy', [
+      'steer',
+      'deferred',
+      'hold',
+    ]);
+    assert.equal(status.active_model, 'fixture-model');
+    assert.equal(status.active_effort, 'high');
+    const ack = await steer('redirect', '检查图片', undefined, [path]);
+    assert.equal(ack.delivery, 'sent');
+    assert.equal(status.last_steer_delivery, 'sent');
+    rmSync(join(spec.cwd, 'hold'));
+    const { answer, session } = await run;
+    assert.equal(session, 'fixture-acp-session');
+    assert.equal(answer, '进行中🌱，已收到补充，完成');
+    assert.equal(parts.join(''), answer);
+    assert.equal(status.steer_count, 1);
+    assert.equal(status.last_steer_delivery, 'confirmed');
+    const requests = readFileSync(join(spec.cwd, 'requests'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    const prompts = requests.filter((r) => r.method === 'session/prompt');
+    assert.equal(prompts.length, 2);
+    assert.equal(prompts[1].params.prompt[1].data, picture.toString('base64'));
+  },
+);

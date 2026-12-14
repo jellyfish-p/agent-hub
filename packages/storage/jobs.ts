@@ -1,0 +1,160 @@
+import { DatabaseSync } from 'node:sqlite';
+import { existsSync, openSync, readSync, closeSync, fstatSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { id } from '../protocol/index.js';
+import { check, directory, validId } from './common.js';
+
+import { active as live, type Job as Status, type JobPage } from '../protocol/jobs.js';
+export { live, type Status };
+export const now = () => Date.now() / 1000;
+export const safeSession = (v: unknown): v is string =>
+  typeof v === 'string' && /^[\p{L}\p{N}_-]+$/u.test(v);
+
+export class Jobs {
+  private db: DatabaseSync;
+  readonly root: string;
+
+  constructor(state: string) {
+    this.root = directory(join(state, 'logs'));
+    this.db = new DatabaseSync(join(state, 'jobs.sqlite'));
+    this.db.exec(`PRAGMA busy_timeout = 5000;
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS jobs (
+        id TEXT PRIMARY KEY, status TEXT NOT NULL, spec TEXT NOT NULL, result TEXT, socket TEXT, stop INTEGER DEFAULT 0,
+        state TEXT GENERATED ALWAYS AS (json_extract(status,'$.state')) VIRTUAL,
+        started REAL GENERATED ALWAYS AS (json_extract(status,'$.started')) VIRTUAL,
+        kind TEXT GENERATED ALWAYS AS (json_extract(status,'$.kind')) VIRTUAL
+      );
+      CREATE INDEX IF NOT EXISTS by_date ON jobs(started DESC);
+      CREATE INDEX IF NOT EXISTS by_state ON jobs(state);
+      CREATE TABLE IF NOT EXISTS received (id TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS by_expiry ON received(expires);`);
+  }
+
+  claim(rid: string, time: number) {
+    // Keep ids through the complete allowed clock-skew window, including restarts.
+    validId(rid);
+    this.db.prepare('DELETE FROM received WHERE expires < ?').run(now());
+    check(
+      this.db.prepare('INSERT OR IGNORE INTO received VALUES (?,?)').run(rid, Math.ceil(time + 120))
+        .changes === 1,
+      'Duplicate request',
+    );
+  }
+
+  log(jid: string) {
+    return join(this.root, validId(jid) + '.log');
+  }
+  spec(jid: string) {
+    const row = this.db.prepare('SELECT spec FROM jobs WHERE id=?').get(validId(jid));
+    check(row, 'Unknown job ID');
+    return JSON.parse(row.spec as string);
+  }
+  result(jid: string) {
+    return this.db.prepare('SELECT result FROM jobs WHERE id=?').get(validId(jid))?.result as
+      string | null;
+  }
+  create(status: Status, spec: object) {
+    writeFileSync(this.log(status.id), '', { flag: 'wx', mode: 0o600 });
+    this.db
+      .prepare('INSERT INTO jobs (id,status,spec) VALUES (?,?,?)')
+      .run(status.id, JSON.stringify(status), JSON.stringify(spec));
+  }
+
+  save(status: Status, socket?: string, result?: string) {
+    status.version = id();
+    this.db
+      .prepare('UPDATE jobs SET status=?,socket=coalesce(?,socket),result=coalesce(?,result) WHERE id=?')
+      .run(JSON.stringify(status), socket ?? null, result ?? null, status.id);
+  }
+  socket(jid: string) {
+    return this.db.prepare('SELECT socket FROM jobs WHERE id=?').get(validId(jid))?.socket as
+      string | null;
+  }
+  requestStop(jid: string) {
+    this.db.prepare('UPDATE jobs SET stop=1 WHERE id=?').run(validId(jid));
+  }
+  stopRequested(jid: string) {
+    return !!this.db.prepare('SELECT stop FROM jobs WHERE id=?').get(validId(jid))?.stop;
+  }
+
+  private current(row: { [key: string]: unknown }): Status {
+    const s: Status = JSON.parse(row.status as string);
+    if (!live(s.state)) return s;
+    let alive = false;
+    if (s.supervisor && existsSync(this.socket(s.id) ?? '')) {
+      try {
+        process.kill(s.supervisor, 0);
+        alive = true;
+      } catch {}
+    }
+    if (!alive && now() - s.started > 5) {
+      s.state = 'interrupted';
+      s.can_steer = false;
+      s.error = 'Local runner exited. Check output before restarting.';
+      // Do not clobber a concurrently committed result.
+      const saved = this.db
+        .prepare('UPDATE jobs SET status=? WHERE id=? AND status=?')
+        .run(JSON.stringify(s), s.id, row.status as string);
+      if (!saved.changes) return this.status(s.id);
+    }
+    if (row.stop) s.can_steer = false;
+    return s;
+  }
+
+  status(jid: string) {
+    const row = this.db.prepare('SELECT status,stop FROM jobs WHERE id=?').get(validId(jid));
+    check(row, 'Unknown job ID');
+    return this.current(row);
+  }
+  active() {
+    return this.db
+      .prepare("SELECT status,stop FROM jobs WHERE state IN ('queued','running','stopping')")
+      .all()
+      .map((r) => this.current(r))
+      .filter((s) => live(s.state));
+  }
+  list(agentsOnly: boolean) {
+    return this.db
+      .prepare(
+        'SELECT status,stop FROM jobs ' +
+          (agentsOnly ? "WHERE kind='agent' " : '') +
+          'ORDER BY started DESC LIMIT 100',
+      )
+      .all()
+      .map((r) => {
+        const { files, ...status } = this.current(r);
+        return status;
+      });
+  }
+  read(jid: string, offset = 0): JobPage {
+    check(Number.isSafeInteger(offset) && offset >= 0, 'Invalid log offset');
+    const status = this.status(jid);
+    const fd = openSync(this.log(jid), 'r');
+    try {
+      const buf = Buffer.allocUnsafe(96000);
+      let n = readSync(fd, buf, 0, buf.length, offset);
+      const more = offset + n < fstatSync(fd).size;
+      // Keep a partial UTF-8 sequence on the next page. Offsets count bytes, not UTF-16 units.
+      if (n && (more || live(status.state))) {
+        let start = n - 1;
+        while (start > 0 && (buf[start] & 0xc0) === 0x80) start--;
+        const head = buf[start];
+        const width = head >= 0xf0 ? 4 : head >= 0xe0 ? 3 : head >= 0xc0 ? 2 : 1;
+        if (n - start < width) n = start;
+      }
+      return {
+        status,
+        output: buf.toString('utf8', 0, n),
+        offset: offset + n,
+        more,
+        result: status.state === 'done' ? this.result(jid) : null,
+      };
+    } finally {
+      closeSync(fd);
+    }
+  }
+  close() {
+    this.db.close();
+  }
+}

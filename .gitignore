@@ -1,26 +1,57 @@
-__pycache__/
-*.py[cod]
-.venv/
-.pytest_cache/
-.ruff_cache/
+# Node, pnpm, TypeScript and Vite
+node_modules/
+.pnpm-store/
+dist/
+.vite/
+*.tsbuildinfo
 
-# Device credentials and local certificates
+# Go executables and generated files embedded in the server
+/bin/
+/server/server
+/server/web/*
+!/server/web/placeholder
+*.test
+*.out
+
+# Pairing files, local settings and credentials
 *.secret.json
 vault/
+vault-v2/
+pair/
 *.pem
 *.key
 *.p12
 *.pfx
 .env
 .env.*
-
-# Local runtime data, job output and test screenshots
-state/
-library/
-.agent-hub/
-.agent-outbox/
+!.env.example
 agent-defaults.json
 commands.json
-previews/
+
+# Local jobs, uploads and encrypted shared data
+.agent-hub/
+.agent-outbox/
+state/
+library/
+library-v2/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
 *.log
+*.sock
+
+# Reports, previews and release archives
+coverage/
+test-results/
+playwright-report/
+previews/
+*.zip
+*.tar.gz
+*.tgz
+
+# Local tools
 .DS_Store
+.idea/
+.vscode/
+*.swp
