@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#173b33" />
+    <title>Agent Hub · 设备遥控</title>
+    <link rel="icon" href="/icon.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/ui.js"></script>
+  </head>
+  <body>
+    <main id="login">
+      <section class="pair">
+        <div class="art">
+          <div class="brand"><img src="/icon.svg" alt="" />Agent Hub</div>
+          <svg viewBox="0 0 450 330" aria-hidden="true">
+            <defs>
+              <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+                <circle r="1" cx="2" cy="2" fill="#9ec7af" opacity=".35" />
+              </pattern>
+            </defs>
+            <rect width="450" height="330" fill="url(#dots)" />
+            <g stroke="#90c5ae" fill="#143e34" stroke-width="2">
+              <rect x="162" y="122" width="126" height="94" rx="14" />
+              <path d="M183 146h84M183 170h84M183 194h84" />
+              <path
+                d="M81 124v22q0 23 23 23h58m126 0h61q21 0 21-21v-25M225 216v31q0 21 21 21h80"
+                fill="none"
+                stroke-dasharray="4 5"
+              />
+              <rect x="36" y="52" width="94" height="65" rx="7" />
+              <path d="M23 116h119l-9 8H32z" />
+              <rect x="321" y="52" width="94" height="65" rx="7" />
+              <path d="M309 116h119l-9 8h-101z" />
+              <rect x="326" y="225" width="49" height="86" rx="9" />
+            </g>
+            <g stroke="#dcfb78" fill="none" stroke-linejoin="round" stroke-width="3">
+              <path d="m56 75 10 10-10 10m19 0h28m241-22h45m-45 11h32m-32 11h18m-21 202h18" />
+              <circle cx="350" cy="262" r="9" />
+            </g>
+            <g fill="#dcfb78">
+              <circle cx="114" cy="169" r="5" />
+              <circle cx="344" cy="169" r="5" />
+              <circle cx="288" cy="268" r="5" />
+              <circle cx="192" cy="146" r="4" />
+              <circle cx="192" cy="170" r="4" />
+              <circle cx="192" cy="194" r="4" />
+            </g>
+          </svg>
+        </div>
+        <div class="pairform">
+          <h1>连接你的设备</h1>
+          <p>选择这台手机或浏览器的配对文件，即可向已授权的电脑派发任务、查看终端和传送文件。</p>
+          <label class="button primary"
+            >选择配对文件<input id="profile" type="file" accept=".json,application/json"
+          /></label>
+          <small>使用 phone.secret.json 或 web.secret.json。刷新页面后需重新选择。</small>
+          <div id="loginError" role="alert"></div>
+        </div>
+      </section>
+    </main>
+    <main id="work" hidden>
+      <aside id="rail">
+        <div class="brand">
+          <img src="/icon.svg" alt="" />Agent Hub<button id="hideRail" class="mobile">收起</button>
+        </div>
+        <div class="railHead">任务历史<button id="refresh" title="刷新设备和历史">刷新</button></div>
+        <form id="lookup">
+          <input
+            id="jobID"
+            aria-label="任务 ID"
+            placeholder="粘贴完整任务 ID"
+            maxlength="32"
+            required
+          /><button>查找</button>
+        </form>
+        <div id="history"></div>
+        <div class="identity"><span id="identity"></span><button id="logout">断开</button></div>
+      </aside>
+      <button id="veil" hidden aria-label="关闭任务历史"></button>
+      <section class="workspace">
+        <header>
+          <button class="mobile" id="historyButton">历史</button>
+          <div class="targetBox">
+            <span id="dot"></span
+            ><select id="target" aria-label="目标电脑"></select>
+          </div>
+          <span id="connection"></span>
+          <code id="project"></code>
+        </header>
+        <nav>
+          <button data-tab="agent">子代理</button><button data-tab="terminal">终端</button
+          ><button data-tab="files">文件</button>
+        </nav>
+        <div class="body">
+          <section id="jobsView">
+            <div class="titleRow">
+              <h2 id="jobTitle"></h2>
+              <button id="stop" class="danger" hidden>停止</button><button id="fresh">新任务</button>
+            </div>
+            <div id="jobMeta"></div>
+            <div id="stream" hidden>
+              <pre id="output" role="log" aria-label="任务输出" tabindex="0"></pre>
+              <button id="tail" type="button" hidden>回到最新 ↓</button>
+            </div>
+            <div id="blank">
+              <div class="mark" aria-hidden="true">⌁</div>
+              <h2 id="blankTitle"></h2>
+              <p id="hint"></p>
+            </div>
+            <form id="agentForm">
+              <div class="options" id="settings">
+                <label>客户端<select id="agent" aria-label="客户端"></select></label>
+                <label>模型<select id="model" aria-label="模型"></select></label>
+                <label>思考强度<select id="effort" aria-label="思考强度"></select></label>
+                <input
+                  id="customModel"
+                  aria-label="自定义模型 ID"
+                  placeholder="输入模型 ID"
+                  maxlength="128"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  hidden
+                  disabled
+                />
+                <small id="source" aria-live="polite"></small>
+              </div>
+              <div id="steerNote" role="status" hidden></div>
+              <div id="priorityRow" hidden>
+                <label for="priority">优先级</label>
+                <select id="priority" aria-describedby="priorityHint" disabled></select>
+                <small id="priorityHint" aria-live="polite"></small>
+              </div>
+              <div class="editor">
+                <div id="chips"></div>
+                <textarea
+                  id="prompt"
+                  rows="3"
+                  aria-label="任务内容"
+                  placeholder="描述任务，或粘贴一张截图…"
+                  required
+                ></textarea>
+                <div class="sendLine">
+                  <label class="button">＋ 附件<input type="file" id="attachments" multiple /></label>
+                  <span id="attachState"></span><button class="primary" id="delegate">派发任务</button>
+                </div>
+              </div>
+            </form>
+            <form id="terminalForm" hidden>
+              <select aria-label="本机授权命令" id="command"></select>
+              <button class="primary" id="launch">后台运行</button>
+            </form>
+          </section>
+          <section id="filesView" hidden>
+            <div class="titleRow">
+              <h2>文件传输</h2>
+              <button id="refreshFiles">刷新</button>
+            </div>
+            <p id="transferState"></p>
+            <div class="fileHead">
+              <h3>共享库</h3>
+              <label class="button">加入共享库<input type="file" id="share" multiple /></label>
+            </div>
+            <div id="shared"></div>
+            <div class="fileHead">
+              <h3>电脑临时目录</h3>
+              <label class="button">发送到电脑<input type="file" id="sendFile" multiple /></label>
+            </div>
+            <div id="temp"></div>
+            <div class="fileHead"><h3>电脑发件箱</h3></div>
+            <small id="outpath"></small>
+            <div id="outbox"></div>
+          </section>
+        </div>
+      </section>
+    </main>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

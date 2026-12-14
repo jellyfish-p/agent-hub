@@ -1,0 +1,26 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Device credentials and local certificates
+*.secret.json
+vault/
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.*
+
+# Local runtime data, job output and test screenshots
+state/
+library/
+.agent-hub/
+.agent-outbox/
+agent-defaults.json
+commands.json
+previews/
+*.log
+.DS_Store
