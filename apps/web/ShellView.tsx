@@ -39,17 +39,20 @@ type Props = {
   shell?: Job;
   onChange: (job: Job) => void;
   onOpen: (job: Job) => void;
+  guard: () => () => boolean;
 };
 
-export function ShellView({ session, displayName, shell, onChange, onOpen }: Props) {
+export function ShellView({ session, displayName, shell, onChange, onOpen, guard }: Props) {
   const { remote, target, available, toast } = session;
   const [opening, setOpening] = useState(false);
   const [closing, setClosing] = useState(false);
   async function open() {
     if (!available || opening) return;
+    const current = guard();
     setOpening(true);
     try {
-      onOpen(await remote.peer<Job>(target, 'shell.open', { cols: 80, rows: 24 }));
+      const opened = await remote.peer<Job>(target, 'shell.open', { cols: 80, rows: 24 });
+      if (current()) onOpen(opened);
     } catch (error) {
       toast(message(error));
     } finally {

@@ -16,16 +16,10 @@ export type WorkspaceMemory = Map<string, Notebook>;
 
 // Owned by a single login. Unmounting an inactive device stops log reads and
 // invalidates uploads without persisting a message or a File to browser storage.
-export function useDrafts(
-  memory: WorkspaceMemory,
-  target: string,
-  opened: Job | undefined,
-  catalog?: Catalog,
-) {
+export function useDrafts(memory: WorkspaceMemory, target: string, tab: Tab, catalog?: Catalog) {
   const [book] = useState<Notebook>(() => memory.get(target) ?? { tab: 'agent', drafts: new Map() });
-  const [tab, setTab] = useState<Tab>(opened ? 'agent' : book.tab);
   const [shell, setShell] = useState(book.shell);
-  const [job, setJob] = useState(opened ?? book.job);
+  const [job, setJob] = useState(book.job);
   const key = job?.id ?? '';
   const saved = book.drafts.get(key);
   const [prompt, setPrompt] = useState(saved?.prompt ?? '');
@@ -90,13 +84,14 @@ export function useDrafts(
     setAttachments(draft?.attachments ?? []);
     setMentionMode(draft?.mentionMode ?? 'auto');
     setDirectPick(draft?.directPick);
-    if (draft?.selection && catalog) setSelection(refreshSelection(catalog, draft.selection));
+    // A deep link can resolve before the catalog. Wait for its permission
+    // modes before restoring the selection from the task.
+    if (!catalog) setSelection(draft?.selection);
+    else if (draft?.selection) setSelection(refreshSelection(catalog, draft.selection));
     else if (next) setSelection(selectionFor(catalog, next.agent, next));
     else setSelection(selectionFor(catalog, selection?.agent, { ...selection, permission: undefined }));
   }
   return {
-    tab,
-    setTab,
     shell,
     setShell,
     job,

@@ -328,6 +328,15 @@ export class Workstation {
     if (action === 'agent.get' || action === 'agent.stop')
       check(this.jobs.status(args.id).kind === 'agent', 'Not an agent job');
     switch (action) {
+      case 'workspace.item': {
+        // Resolve a deep link without fetching the first log page twice or
+        // depending on the 100 most recent entries in the history list.
+        check(web, 'Web login required');
+        const job = this.jobs.lookup(args.id);
+        if (!job || !!job.interactive !== (args.tab === 'terminal')) return null;
+        if (job.interactive && job.owner !== actor) return null;
+        return job;
+      }
       case 'usage.summary':
         check(web, 'Web login required');
         return {

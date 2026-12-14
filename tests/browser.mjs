@@ -299,8 +299,8 @@ export async function browserChecks(url, key, root, system, rotate) {
     assert.equal(temporary.expires, -1);
     assert.deepEqual(await storedKeys(), [true]);
     await page.reload();
-    await openWorkspace(page);
     await get('#target[data-value="mac-a"]').waitFor();
+    assert.equal(page.url(), url + '/devices/mac-a');
     await select('#target', 'mac-a');
     assert.equal(await get('#identity').innerText(), '账号 · web');
     assert((await get('#target').innerText()).includes(system));
@@ -313,6 +313,7 @@ export async function browserChecks(url, key, root, system, rotate) {
     await get('#deviceAlias').fill('书房电脑');
     await get('#saveDeviceAlias').click();
     await get('#target').filter({ hasText: '书房电脑' }).waitFor();
+    assert.equal(page.url(), url + '/devices/mac-a');
     assert.equal(await get('#prompt').inputValue(), '保留草稿');
     assert.equal(await valueOf('#target'), 'mac-a');
     assert((await get('#target').innerText()).includes(system));
@@ -381,6 +382,8 @@ export async function browserChecks(url, key, root, system, rotate) {
     const original = await taskId();
     assert.match(await get('#jobMeta').innerText(), /替我审批/);
     await resize(320, 568);
+    // Wait for the desktop rail to unmount after its media query changes.
+    await get('#rail').waitFor({ state: 'hidden' });
     const assertQuotaFits = async (strip) => {
       const clipped = await strip.evaluate((root) =>
         [...root.querySelectorAll('span, div, button')]
@@ -510,6 +513,7 @@ export async function browserChecks(url, key, root, system, rotate) {
     assert.equal(await finished(), first);
 
     await tab('terminal');
+    await page.waitForURL(url + '/devices/mac-a/terminal');
     await resize(320, 568);
     await get('#rail').waitFor({ state: 'hidden' });
     await fits('#newShell', '#target', '#renameDevice');
@@ -532,6 +536,7 @@ export async function browserChecks(url, key, root, system, rotate) {
       assert.match(id, /^[a-f0-9]{32}$/);
       opened.add(id);
       await screen(id, true).waitFor();
+      assert.equal(page.url(), url + '/devices/mac-a/terminal/' + id);
       return id;
     };
     const enter = async (line) => {
@@ -558,10 +563,9 @@ export async function browserChecks(url, key, root, system, rotate) {
       await fillsHeight('#shellView');
       await capture('terminal');
       await page.reload();
-      await openWorkspace(page);
       await get('#target[data-value="mac-a"]').waitFor();
-      await tab('terminal');
       await screen(a, true).waitFor();
+      assert.equal(page.url(), url + '/devices/mac-a/terminal/' + a);
       await printed('first-ok');
       await enter('echo "$tag-reload"');
       await printed('first-reload');
@@ -574,8 +578,15 @@ export async function browserChecks(url, key, root, system, rotate) {
       await shellRow(b).waitFor();
       assert.equal(await get('#history button').count(), 2);
       await capture('terminal-desktop');
+      await page.goBack();
+      await screen(a, true).waitFor();
+      await printed('first-reload');
+      await page.goForward();
+      await screen(b, true).waitFor();
+      await printed('second-live');
       await shellRow(a).click();
       await screen(a, true).waitFor();
+      assert.equal(page.url(), url + '/devices/mac-a/terminal/' + a);
       await printed('first-ok');
       await enter('echo "$tag-back"');
       await printed('first-back');
@@ -587,6 +598,7 @@ export async function browserChecks(url, key, root, system, rotate) {
       await get('#jobID').fill(b);
       await get('#lookup button').click();
       await screen(b, true).waitFor();
+      assert.equal(page.url(), url + '/devices/mac-a/terminal/' + b);
       await printed('second-live');
       await enter('exit');
       await screen(b, false).waitFor();
@@ -595,6 +607,11 @@ export async function browserChecks(url, key, root, system, rotate) {
       await get('#lookup button').click();
       await screen(a, false).waitFor();
       await printed('first-back');
+      await page.reload();
+      await screen(a, false).waitFor();
+      await printed('first-back');
+      await shellRow(b).waitFor();
+      assert.equal(await get('#history button').count(), 2);
       assert(await get('#shellScreen .xterm-helper-textarea').evaluate((el) => el.readOnly));
       assert.equal(await get('#closeShell').count(), 0);
       assert.doesNotMatch(await get('#shellScreen .xterm-rows').innerText(), /second-live/);
@@ -737,13 +754,15 @@ export async function browserChecks(url, key, root, system, rotate) {
     assert((await finished()).includes('已收到 later 指令'));
     assert(!(await get('#priority').isVisible()));
     // Restarting with a rotated key must reject the old session on reconnect.
+    const lastTask = await taskId();
     const rotated = await rotate();
     await get('#loginError').filter({ hasText: '登录已失效，请重新登录' }).waitFor();
     await get('#work').waitFor({ state: 'detached' });
     await get('#rememberMe').check();
     await signIn(rotated);
-    await openWorkspace(page);
     await get('#connection').filter({ hasText: '在线' }).waitFor();
+    assert.equal(await taskId(), lastTask);
+    assert.equal(page.url(), url + '/devices/mac-b/tasks/' + lastTask);
     const persistent = await sessionCookie();
     assert(persistent?.httpOnly && persistent.secure && persistent.sameSite === 'Strict');
     assert(Math.abs(persistent.expires - Date.now() / 1000 - 30 * 86400) < 60);
@@ -759,11 +778,97 @@ export async function browserChecks(url, key, root, system, rotate) {
     await second.locator('#accessKey').waitFor();
     await second.close();
     await get('#loginButton:enabled').waitFor();
+    await page.waitForURL(url + '/');
     assert(!(await sessionCookie()));
     assert.deepEqual(await storedKeys(), []);
     await page.reload();
     await get('#accessKey').waitFor();
     assert.equal(await get('#accessKey').inputValue(), '');
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+}
+
+// Start from a real, previously unseen link so this cannot pass by relying on
+// React state, a cached history list, or a job passed via history.state.
+export async function routeChecks({ url, loginKey, call }) {
+  const device = 'mac-b';
+  const base = url + '/devices/' + device;
+  const first = await call('quick_dispatch', {
+    device,
+    agent: 'codex',
+    prompt: '测试任务直达',
+    wait_seconds: 10,
+  });
+  assert.equal(first.state, 'done');
+  const firstLink = base + '/tasks/' + first.job_id;
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ ignoreHTTPSErrors: true });
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    const get = (selector) => page.locator(selector);
+    const at = async (address, selector) => {
+      await page.waitForURL(address);
+      await get(selector).waitFor();
+    };
+    const checkTask = async (id, text) => {
+      await at(base + '/tasks/' + id, `#jobMeta button[title="${id}"]`);
+      await get('#output').filter({ hasText: text }).waitFor();
+      assert.equal(await get('#target').getAttribute('data-value'), device);
+    };
+    const response = await page.goto(firstLink);
+    assert.equal(response.status(), 200);
+    await get('#accessKey').fill(loginKey());
+    await get('#loginButton').click();
+    await checkTask(first.job_id, '测试任务直达');
+
+    await get('#fresh').click();
+    await at(base, '#blank');
+    await get('#prompt').fill('测试新任务');
+    await page.goBack();
+    await checkTask(first.job_id, '测试任务直达');
+    await page.goForward();
+    await at(base, '#blank');
+    assert.equal(await get('#prompt').inputValue(), '测试新任务');
+    await get('#delegate').click();
+    await get('#delegate[aria-label="继续对话"]').waitFor();
+    const second = await get('#jobMeta button').getAttribute('title');
+    assert.match(second, /^[a-f0-9]{32}$/);
+    assert.notEqual(second, first.job_id);
+    await checkTask(second, '测试新任务');
+    await page.reload();
+    await checkTask(second, '测试新任务');
+    await get(`#history button[data-id="${first.job_id}"]`).click();
+    await checkTask(first.job_id, '测试任务直达');
+    await get('[data-tab="files"]').click();
+    await at(base + '/files', '#refreshFiles');
+    await page.reload();
+    await at(base + '/files', '#refreshFiles');
+    await get('#showOverview').click();
+    await at(url + '/', '#overview');
+    await page.goBack();
+    await at(base + '/files', '#refreshFiles');
+    await page.goBack();
+    await checkTask(first.job_id, '测试任务直达');
+    await page.goBack();
+    await checkTask(second, '测试新任务');
+    await page.goForward();
+    await checkTask(first.job_id, '测试任务直达');
+    await page.goForward();
+    await at(base + '/files', '#refreshFiles');
+
+    const missing = '0'.repeat(32);
+    await page.goto(base + '/tasks/' + missing);
+    await at(base, '#blank');
+    await page.goto(base + '/terminal/' + missing);
+    await at(base + '/terminal', '#newShell:enabled');
+    assert.equal(await get('#shellScreen').count(), 0);
+    await page.goto(url + '/devices/unpaired/files');
+    await at(url + '/', '#overview');
+    assert.equal((await call('list_jobs', { device })).length, 2);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

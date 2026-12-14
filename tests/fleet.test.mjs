@@ -70,6 +70,38 @@ test('fleet summaries expose active jobs and approval indicators without private
   );
 });
 
+test('deep links resolve by ID outside the history page and preserve shell ownership', async (t) => {
+  const host = workstation(t, 'desk');
+  const read = (id, tab, actor = 'web') => host.route(actor, 'workspace.item', { id, tab }, true);
+  const create = (started, fields = {}) => {
+    const job = {
+      device: host.name,
+      owner: 'web',
+      id: id(),
+      version: id(),
+      pid: null,
+      title: 'test',
+      kind: 'agent',
+      state: 'done',
+      started,
+      ...fields,
+    };
+    host.jobs.create(job, { prompt: 'private' });
+    return job.id;
+  };
+  const job = create(1);
+  const shell = create(2, { kind: 'terminal', interactive: true });
+  for (let i = 0; i < 101; i++) create(3 + i);
+  assert(!host.jobs.list(false).some((row) => row.id === job));
+  assert.equal((await read(job, 'agent')).id, job);
+  assert.equal((await read(shell, 'terminal')).id, shell);
+  assert.equal(await read(shell, 'agent'), null);
+  assert.equal(await read(job, 'terminal'), null);
+  assert.equal(await read(shell, 'terminal', 'other'), null);
+  assert.equal(await read(id(), 'agent'), null);
+  await assert.rejects(host.route('web', 'workspace.item', { id: job, tab: 'agent' }), /Web login/);
+});
+
 test('Web forwards temp receipts in verified chunks between two independent device keys', async (t) => {
   const hosts = { desk: workstation(t, 'desk'), laptop: workstation(t, 'laptop') };
   const peers = Object.fromEntries(

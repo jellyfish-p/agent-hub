@@ -552,3 +552,13 @@ test('Web cross-device workflow', { skip: !process.env.HUB_BROWSER, timeout: 900
   const { crossDeviceChecks } = await import('./browser.mjs');
   await crossDeviceChecks(fixture);
 });
+
+test(
+  'Web deep links, reload and history',
+  { skip: !process.env.HUB_BROWSER, timeout: 60000 },
+  async (t) => {
+    const fixture = await stack(t);
+    const { routeChecks } = await import('./browser.mjs');
+    await routeChecks(fixture);
+  },
+);

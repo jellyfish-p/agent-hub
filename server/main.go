@@ -91,6 +91,28 @@ func (p *profile) validate() (int, error) {
 	return 8765, nil
 }
 
+// Direct links boot the same Web app as /. Match only known page shapes so
+// missing assets and API endpoints still return a real 404.
+func isWorkspacePath(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/devices/")
+	if !ok {
+		return false
+	}
+	parts := strings.SplitN(strings.TrimSuffix(rest, "/"), "/", 4)
+	if !deviceName.MatchString(parts[0]) {
+		return false
+	}
+	switch len(parts) {
+	case 1:
+		return true
+	case 2:
+		return parts[1] == "terminal" || parts[1] == "files"
+	case 3:
+		return (parts[1] == "tasks" || parts[1] == "terminal") && validID.MatchString(parts[2])
+	}
+	return false
+}
+
 func (h *hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/session" {
 		h.webSession(w, r)
@@ -106,7 +128,7 @@ func (h *hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// No directory listings, local filesystem access or HTML fallbacks for missing scripts.
 	name := strings.TrimPrefix(r.URL.Path, "/")
-	if name == "" {
+	if name == "" || isWorkspacePath(r.URL.EscapedPath()) {
 		name = "index.html"
 	}
 	if !fs.ValidPath(name) || !(name == "index.html" || name == "icon.svg" || strings.HasPrefix(name, "assets/")) {

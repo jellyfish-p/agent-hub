@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router';
+import { usePageNavigation, workspacePath } from './routes';
 import { type Receipt, type Remote } from '../../packages/protocol/remote.js';
 import { JobDisplay } from './JobDisplay';
 import { AgentForm } from './AgentForm';
@@ -6,17 +8,7 @@ import { useDrafts, type WorkspaceMemory } from './drafts';
 import { Files } from './Files';
 import { FleetRail } from './FleetRail';
 import { useFleet } from './fleet';
-import {
-  labels,
-  live,
-  settingsText,
-  message,
-  type Catalog,
-  type Device,
-  type Job,
-  type JobPage,
-  type Tab,
-} from './types';
+import { labels, settingsText, message, type Catalog, type Device, type Job, type Tab } from './types';
 import { watch } from './watch';
 import { ShellView, shellState, shellTime } from './ShellView';
 import { DeviceName } from './DeviceName';
@@ -56,7 +48,8 @@ const wideScreen = window.matchMedia('(min-width: 900px)');
 
 type Props = {
   memory: WorkspaceMemory;
-  opened?: Job;
+  tab: Tab;
+  itemId?: string;
   target: string;
   devices: Device[];
   connected: boolean;
@@ -70,7 +63,8 @@ type Props = {
 
 export function Workspace({
   memory,
-  opened,
+  tab,
+  itemId,
   target,
   online,
   connected,
@@ -81,6 +75,8 @@ export function Workspace({
   refreshDevices,
   logout,
 }: Props) {
+  const navigate = usePageNavigation();
+  const { pathname } = useLocation();
   const [drawer, setDrawer] = useState(false);
   const [wide, setWide] = useState(wideScreen.matches);
   useEffect(() => {
@@ -96,8 +92,6 @@ export function Workspace({
   const catalog = fleet.catalog(target);
   const available = online && !!catalog;
   const {
-    tab,
-    setTab,
     shell,
     setShell,
     job,
@@ -114,7 +108,7 @@ export function Workspace({
     setSelection,
     clearDraft,
     openJob,
-  } = useDrafts(memory, target, opened, catalog);
+  } = useDrafts(memory, target, tab, catalog);
   const session = { remote, target, available, toast };
   const hasApproval = fleet.devices.some(
     (device) =>
@@ -131,7 +125,7 @@ export function Workspace({
   const terminal = tab === 'terminal';
   const historyName = terminal ? '终端窗口' : '任务历史';
   const [lookup, setLookup] = useState('');
-  const generation = useRef(0);
+  const activePage = useRef<() => boolean>(() => false);
   const updateJob = useCallback(
     (latest: Job) => {
       setJob((active) => (active?.id === latest.id ? latest : active));
@@ -152,56 +146,81 @@ export function Workspace({
     currentJob?.id === row.id ? currentJob : row,
   );
 
-  // Async form actions must still belong to the same device and task after uploads.
-  useEffect(
-    () => () => {
-      generation.current++;
-    },
-    [],
-  );
+  // POP navigation must also invalidate pending lookups, uploads and shell opens.
+  useLayoutEffect(() => {
+    setLookup('');
+    setDrawer(false);
+    let active = true;
+    activePage.current = () => active;
+    return () => {
+      active = false;
+    };
+  }, [pathname]);
   function guard() {
-    const version = generation.current;
-    return () => generation.current === version;
+    return activePage.current;
   }
+
+  const resolving = tab !== 'files' && itemId !== currentJob?.id;
+  const restoreItem = useEffectEvent((item?: Job) => {
+    if (terminal) setShell(item);
+    else openJob(item);
+  });
+  // Normally a click already supplied the row. On reload, Back/Forward, or a
+  // jump from another device, resolve the URL against the owning workstation.
+  useLayoutEffect(() => {
+    if (!resolving) return;
+    if (!itemId) {
+      restoreItem();
+      return;
+    }
+    if (!online) return;
+    return watch(async (signal) => {
+      const item = await remote.peer<Job | null>(target, 'workspace.item', { id: itemId, tab });
+      if (signal.aborted) return;
+      if (item) restoreItem(item);
+      else {
+        toast(tab === 'terminal' ? '当前设备未找到这个窗口' : '当前设备未找到这个任务');
+        navigate(workspacePath(target, tab), { replace: true });
+      }
+    }, toast);
+  }, [resolving, itemId, online, remote, target, tab, navigate, toast]);
 
   useEffect(() => {
     if (!available) return;
     return watch(async (signal) => {
       const items = await remote.peer<Job[]>(target, terminal ? 'shell.list' : 'job.list');
       if (signal.aborted) return;
-      if (terminal) {
-        setWindows(items);
-        setShell((active) => active ?? items.find(live));
-      } else setRows(items);
+      if (terminal) setWindows(items);
+      else setRows(items);
       return 2400;
     }, toast);
-  }, [available, remote, target, terminal, refresh, toast, setShell]);
+  }, [available, remote, target, terminal, refresh, toast]);
 
+  function visit(next: Tab, id?: string) {
+    const path = workspacePath(target, next, id);
+    navigate(path);
+  }
   function select(next?: Job) {
-    generation.current++;
     setDrawer(false);
     if (next?.interactive) {
-      setTab('terminal');
       setShell(next);
       setWindows((items) => (items.some((item) => item.id === next.id) ? items : [next, ...items]));
-      setRefresh((n) => n + 1);
-      return;
+      visit('terminal', next.id);
+    } else {
+      openJob(next);
+      visit('agent', next?.id);
     }
-    openJob(next);
-    setTab('agent');
     setRefresh((n) => n + 1);
   }
   function switchTab(next: Tab) {
-    setLookup('');
-    setDrawer(false);
-    setTab(next);
+    visit(next, next === 'terminal' ? shell?.id : job?.id);
   }
   function attach(receipt: Receipt) {
     const files =
       job?.kind === 'terminal' ? (memory.get(target)?.drafts.get('')?.attachments ?? []) : attachments;
     if (files.length >= 8) return toast('每次最多 8 个附件');
     if (job?.kind === 'terminal') select();
-    switchTab('agent');
+    else switchTab('agent');
     setAttachments([...files, receipt]);
   }
   async function find() {
@@ -216,16 +235,13 @@ export function Workspace({
     if (!/^[a-f0-9]{32}$/.test(id)) return toast(terminal ? '窗口 ID 无效' : '需要 32 位完整任务 ID');
     const current = guard();
     try {
-      const page = await remote.peer<JobPage>(target, terminal ? 'shell.read' : 'job.read', {
-        id,
-        offset: 0,
-      });
-      if (current()) {
-        setLookup('');
-        select(page.status);
-      }
-    } catch {
-      toast(terminal ? '当前设备未找到这个窗口' : '当前设备未找到这个任务');
+      const item = await remote.peer<Job | null>(target, 'workspace.item', { id, tab });
+      if (!current()) return;
+      if (!item) return toast(terminal ? '当前设备未找到这个窗口' : '当前设备未找到这个任务');
+      setLookup('');
+      select(item);
+    } catch (error) {
+      if (current()) toast(message(error));
     }
   }
   async function refreshAll() {
@@ -257,7 +273,7 @@ export function Workspace({
           Agent Hub
         </button>
       </div>
-      <FleetRail onNavigate={() => setDrawer(false)} onSelectJob={select} />
+      <FleetRail onNavigate={() => setDrawer(false)} />
       <Separator />
       <div className="flex items-center justify-between px-4 pt-2 pb-1">
         <h2 className="text-sm font-medium">{historyName}</h2>
@@ -503,63 +519,72 @@ export function Workspace({
           </TabsList>
         </header>
         <div className="body min-h-0 flex-1 overflow-auto overscroll-contain">
-          {/* Keep the same log node and byte offset while browsing files. */}
-          <TabsContent value="agent" forceMount hidden={tab !== 'agent'} className="flex min-h-full">
-            <section
-              id="jobsView"
-              className="mx-auto flex min-w-0 w-full max-w-5xl flex-col gap-2 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:gap-3 sm:px-8 sm:pt-6 sm:pb-6"
-            >
-              <JobDisplay
-                key={job?.id ?? ''}
-                session={session}
-                job={job}
-                displayName={displayName}
-                tab={tab}
-                onChange={updateJob}
-                fresh={() => select()}
-              />
-              {job?.kind !== 'terminal' && (
-                <AgentForm
-                  key={'form-' + (job?.id ?? '')}
+          {resolving ? (
+            <div role="status" className="grid h-full place-items-center text-sm text-muted-foreground">
+              {online ? (terminal ? '正在读取终端窗口…' : '正在读取任务…') : '设备离线，等待重新连接…'}
+            </div>
+          ) : (
+            <>
+              {/* Keep the same log node and byte offset while browsing files. */}
+              <TabsContent value="agent" forceMount hidden={tab !== 'agent'} className="flex min-h-full">
+                <section
+                  id="jobsView"
+                  className="mx-auto flex min-w-0 w-full max-w-5xl flex-col gap-2 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:gap-3 sm:px-8 sm:pt-6 sm:pb-6"
+                >
+                  <JobDisplay
+                    key={job?.id ?? ''}
+                    session={session}
+                    job={job}
+                    displayName={displayName}
+                    tab={tab}
+                    onChange={updateJob}
+                    fresh={() => select()}
+                  />
+                  {job?.kind !== 'terminal' && (
+                    <AgentForm
+                      key={'form-' + (job?.id ?? '')}
+                      session={session}
+                      hidden={tab !== 'agent'}
+                      catalog={catalog}
+                      job={job}
+                      selection={selection}
+                      setSelection={(s) => {
+                        if (job && job.agent !== s.agent) select();
+                        setSelection(s);
+                      }}
+                      attachments={attachments}
+                      setAttachments={setAttachments}
+                      prompt={prompt}
+                      setPrompt={setPrompt}
+                      guard={guard}
+                      select={select}
+                      directPick={directPick}
+                      setDirectPick={setDirectPick}
+                      mentionMode={mentionMode}
+                      setMentionMode={setMentionMode}
+                      clearDraft={clearDraft}
+                    />
+                  )}
+                </section>
+              </TabsContent>
+              <TabsContent value="terminal" className="h-full min-h-56">
+                <ShellView
                   session={session}
-                  hidden={tab !== 'agent'}
-                  catalog={catalog}
-                  job={job}
-                  selection={selection}
-                  setSelection={(s) => {
-                    if (job && job.agent !== s.agent) select();
-                    setSelection(s);
-                  }}
-                  attachments={attachments}
-                  setAttachments={setAttachments}
-                  prompt={prompt}
-                  setPrompt={setPrompt}
+                  displayName={displayName}
+                  shell={shell}
+                  onChange={updateShell}
                   guard={guard}
-                  select={select}
-                  directPick={directPick}
-                  setDirectPick={setDirectPick}
-                  mentionMode={mentionMode}
-                  setMentionMode={setMentionMode}
-                  clearDraft={clearDraft}
+                  onOpen={select}
                 />
-              )}
-            </section>
-          </TabsContent>
-          <TabsContent value="terminal" className="h-full min-h-56">
-            <ShellView
-              session={session}
-              displayName={displayName}
-              shell={shell}
-              onChange={updateShell}
-              onOpen={select}
-            />
-          </TabsContent>
-          <TabsContent
-            value="files"
-            className="mx-auto w-full max-w-4xl p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-8 sm:py-6"
-          >
-            <Files session={session} displayName={displayName} attach={attach} />
-          </TabsContent>
+              </TabsContent>
+              <TabsContent
+                value="files"
+                className="mx-auto w-full max-w-4xl p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-8 sm:py-6"
+              >
+                <Files session={session} displayName={displayName} attach={attach} />
+              </TabsContent>
+            </>
+          )}
         </div>
       </Tabs>
     </main>

@@ -3,11 +3,10 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { useFleet } from './fleet';
-import { live, type Job } from './types';
+import { live } from './types';
 
 type Props = {
   onNavigate?: () => void;
-  onSelectJob?: (job: Job) => void;
 };
 
 const shortcutHint =
@@ -22,7 +21,7 @@ function projectName(path?: string) {
   return trimmed ? trimmed.split(/[\\/]/).pop() || trimmed : path;
 }
 
-export function FleetRail({ onNavigate, onSelectJob }: Props) {
+export function FleetRail({ onNavigate }: Props) {
   const { devices, target, remote, catalog, status, choose, openPanel } = useFleet();
   const onlineCount = devices.filter((device) => device.online).length;
 
@@ -137,7 +136,6 @@ export function FleetRail({ onNavigate, onSelectJob }: Props) {
                           aria-label={`处理 ${label} 的待审批任务${approvals.length > 1 ? `（共 ${approvals.length} 项）` : ''}`}
                           onClick={() => {
                             onNavigate?.();
-                            if (active) onSelectJob?.(approvals[0]);
                             choose(device.name, approvals[0]);
                           }}
                           className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-amber-600/25 bg-amber-500/15 px-1.5 text-[11px] font-medium text-amber-800 transition-colors outline-none hover:bg-amber-500/25 focus-visible:ring-2 focus-visible:ring-ring tabular-nums"

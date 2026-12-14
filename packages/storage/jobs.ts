@@ -118,10 +118,14 @@ export class Jobs {
     return s;
   }
 
-  status(jid: string) {
+  lookup(jid: string) {
     const row = this.db.prepare('SELECT status,stop FROM jobs WHERE id=?').get(validId(jid));
-    check(row, 'Unknown job ID');
-    return this.current(row);
+    return row ? this.current(row) : null;
+  }
+  status(jid: string): Status {
+    const status = this.lookup(jid);
+    check(status, 'Unknown job ID');
+    return status;
   }
   active() {
     return this.db

@@ -1,9 +1,11 @@
-import { useCallback, lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { BrowserRouter, Navigate, Route, Routes, useNavigate, useParams } from 'react-router';
+import { paths } from './routes';
 import { Connection } from './connection';
 import { forget, restore, signIn, signOut, type BrowserSession } from './session';
 import { Login } from './Login';
-import { message, type Job, type Device } from './types';
+import { message, type Tab, type Device } from './types';
 import { watch } from './watch';
 import { FleetContext, useFleetController } from './fleet';
 import type { WorkspaceMemory } from './drafts';
@@ -30,6 +32,7 @@ function Loading({ children }: { children: string }) {
 }
 
 function App() {
+  const navigate = useNavigate();
   const current = useRef<Connection | null>(null);
   const [restoring, setRestoring] = useState(true);
   const [pending, setPending] = useState(false);
@@ -91,6 +94,7 @@ function App() {
     if (!link) return;
     current.current = null;
     link.close();
+    void navigate(paths.overview, { replace: true });
     setConnection(undefined);
     setConnected(false);
     setError('');
@@ -106,10 +110,21 @@ function App() {
 
   if (restoring) return <Loading>正在恢复登录…</Loading>;
   if (!connection) return <Login error={error} pending={pending} onLogin={login} />;
+  const page = (tab?: Tab) => (
+    <Devices connection={connection} connected={connected} tab={tab} logout={logout} />
+  );
   return (
     <TooltipProvider delayDuration={350}>
       <Suspense fallback={<Loading>正在打开控制台…</Loading>}>
-        <Devices connection={connection} connected={connected} toast={toast} logout={logout} />
+        <Routes>
+          <Route path={paths.overview} element={page()} />
+          <Route path={paths.device} element={page('agent')} />
+          <Route path={paths.task} element={page('agent')} />
+          <Route path={paths.terminal} element={page('terminal')} />
+          <Route path={paths.window} element={page('terminal')} />
+          <Route path={paths.files} element={page('files')} />
+          <Route path="*" element={<Navigate replace to={paths.overview} />} />
+        </Routes>
       </Suspense>
       <Toaster position="top-center" duration={3200} />
     </TooltipProvider>
@@ -119,28 +134,19 @@ function App() {
 function Devices({
   connection,
   connected,
-  toast,
+  tab,
   logout,
 }: {
   connection: Connection;
   connected: boolean;
-  toast: (value: string) => void;
+  tab?: Tab;
   logout: () => void;
 }) {
-  const [devices, setDevices] = useState<Device[]>([]);
+  const { device, id } = useParams();
+  const [devices, setDevices] = useState<Device[]>();
   const [memory] = useState<WorkspaceMemory>(() => new Map());
-  const [{ target, opened, revision }, navigate] = useState<{
-    target: string;
-    opened?: Job;
-    revision: number;
-  }>({ target: '', revision: 0 });
-  const choose = useCallback((name: string, job?: Job) => {
-    navigate((previous) =>
-      !job && !previous.opened && name === previous.target
-        ? previous
-        : { target: name, opened: job, revision: previous.revision + 1 },
-    );
-  }, []);
+  const selected = devices?.find((d) => d.name === device);
+  const target = device ?? devices?.find((d) => d.online)?.name ?? devices?.[0]?.name ?? '';
   const [refresh, setRefresh] = useState(0);
   const { remote } = connection;
   useEffect(() => {
@@ -149,19 +155,21 @@ function Devices({
       const list: Device[] = await remote.request('devices');
       if (signal.aborted) return;
       setDevices(list);
-      const selected = list.find((d) => d.name === target) ?? list.find((d) => d.online) ?? list[0];
-      if (target !== selected?.name) choose(selected?.name ?? '');
-      return selected?.online ? 6000 : 2100;
+      return list.some((d) => d.online) ? 6000 : 2100;
     }, toast);
-  }, [connected, remote, target, refresh, toast, choose]);
+  }, [connected, remote, refresh]);
 
-  const online = connected && devices.some((d) => d.name === target && d.online);
-  const fleet = useFleetController(remote, connected, devices, target, choose, refresh);
+  const fleet = useFleetController(remote, connected, devices ?? [], target, !tab, memory, refresh);
+  // A deep link can arrive before the session or the paired-device list.
+  // Never silently execute against the first online computer instead.
+  if (tab && !devices) return <Loading>正在连接设备…</Loading>;
+  if (tab && !selected) return <Navigate replace to={paths.overview} />;
+  if (tab && id && !/^[a-f0-9]{32}$/.test(id)) return <Navigate replace to={paths.overview} />;
 
   return (
     <FleetContext.Provider value={fleet}>
       <QuickPanel />
-      {fleet.overview ? (
+      {!tab ? (
         <Overview
           connected={connected}
           refreshDevices={() => setRefresh((n) => n + 1)}
@@ -169,12 +177,13 @@ function Devices({
         />
       ) : (
         <Workspace
-          key={revision}
-          opened={opened}
+          key={target}
+          tab={tab}
+          itemId={id}
           memory={memory}
           remote={remote}
           connected={connected}
-          online={online}
+          online={connected && !!selected?.online}
           target={target}
           devices={fleet.devices}
           choose={fleet.choose}
@@ -187,4 +196,8 @@ function Devices({
   );
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <BrowserRouter useTransitions={false}>
+    <App />
+  </BrowserRouter>,
+);

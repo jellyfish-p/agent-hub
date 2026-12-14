@@ -1,5 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { useLocation } from 'react-router';
+import type { WorkspaceMemory } from './drafts';
+import { paths, usePageNavigation, workspacePath } from './routes';
 import {
   usagePeriods,
   type FleetStatus,
@@ -225,18 +228,25 @@ export function useFleetController(
   connected: boolean,
   list: Device[],
   target: string,
-  navigate: Choose,
+  overview: boolean,
+  memory: WorkspaceMemory,
   refresh: number,
 ) {
   const devices = connected ? list : list.map((d) => ({ ...d, online: false }));
-  const [overview, setOverview] = useState(true);
-  const showOverview = useCallback(() => setOverview(true), []);
+  const navigate = usePageNavigation();
+  const { pathname } = useLocation();
+  const showOverview = useCallback(() => {
+    if (!overview) navigate(paths.overview);
+  }, [navigate, overview]);
   const choose = useCallback<Choose>(
     (name, job) => {
-      navigate(name, job);
-      setOverview(false);
+      const saved = memory.get(name);
+      const tab = job ? (job.interactive ? 'terminal' : 'agent') : saved?.tab;
+      const item = job ?? (tab === 'terminal' ? saved?.shell : saved?.job);
+      const path = workspacePath(name, tab, item?.id);
+      navigate(path);
     },
-    [navigate],
+    [memory, navigate],
   );
   const [intent, setIntent] = useState<{ source: string; panel: QuickIntent } | null>(null);
   const panel = intent?.source === target ? intent.panel : null;
@@ -248,7 +258,7 @@ export function useFleetController(
   );
   useEffect(() => {
     setIntent(null);
-  }, [target]);
+  }, [target, pathname]);
   const { snapshots, update } = useSnapshots(remote, devices, refresh);
   const metrics = useMetrics(remote, devices, snapshots, overview);
   const catalog = (name: string) => snapshots.get(name)?.catalog;

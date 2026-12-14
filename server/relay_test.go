@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -152,12 +153,52 @@ func TestProfile(t *testing.T) {
 
 func TestStaticPaths(t *testing.T) {
 	h := newHub(testDevices(), nil)
-	for _, path := range []string{"/web", "/assets/", "/placeholder", "/../go.mod", "/%2e%2e/go.mod", "/vault/server.secret.json"} {
+	for _, path := range []string{
+		"/web", "/assets/", "/placeholder", "/../go.mod", "/%2e%2e/go.mod", "/vault/server.secret.json",
+		"/assets/missing.js", "/api/unknown", "/devices", "/devices/", "/devices//files",
+		"/devices/INVALID", "/devices/mac-a//", "/devices/mac-a%2ffiles", "/devices/mac-a/missing.js",
+		"/devices/mac-a/tasks", "/devices/mac-a/tasks/bad", "/devices/mac-a/files/child",
+		"/devices/mac-a/terminal/" + strings.Repeat("A", 32),
+		"/devices/mac-a/terminal/" + strings.Repeat("a", 32) + "/extra",
+	} {
 		r := httptest.NewRecorder()
 		h.ServeHTTP(r, httptest.NewRequest(http.MethodGet, path, nil))
 		if r.Code != http.StatusNotFound {
 			t.Fatalf("unexpected public path %s: %d", path, r.Code)
 		}
+	}
+}
+
+func TestWorkspaceLinks(t *testing.T) {
+	h := newHub(testDevices(), nil)
+	index, err := clientFiles.ReadFile("web/index.html")
+	if err != nil {
+		t.Skip("run pnpm build:server to include the Vite assets")
+	}
+	const id = "0123456789abcdef0123456789abcdef"
+	for _, path := range []string{
+		"/devices/mac-a", "/devices/mac-b/files", "/devices/mac-a/tasks/" + id,
+		"/devices/mac-b/terminal", "/devices/mac-b/terminal/" + id,
+	} {
+		for _, suffix := range []string{"", "/?from=bookmark"} {
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				r := httptest.NewRecorder()
+				h.ServeHTTP(r, httptest.NewRequest(method, path+suffix, nil))
+				if r.Code != http.StatusOK || !strings.HasPrefix(r.Header().Get("Content-Type"), "text/html") ||
+					r.Header().Get("Cache-Control") != "no-store" || r.Header().Get("Content-Security-Policy") == "" ||
+					r.Header().Get("X-Content-Type-Options") != "nosniff" {
+					t.Fatalf("%s %s: response %d, %v", method, path+suffix, r.Code, r.Header())
+				}
+				if method == http.MethodGet && !bytes.Equal(r.Body.Bytes(), index) || method == http.MethodHead && r.Body.Len() != 0 {
+					t.Fatalf("%s %s: unexpected body", method, path+suffix)
+				}
+			}
+		}
+	}
+	r := httptest.NewRecorder()
+	h.ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/devices/mac-a/terminal", nil))
+	if r.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST to Web route returned %d", r.Code)
 	}
 }
 
