@@ -2,6 +2,10 @@ import { execFile } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join, resolve as absolute } from 'node:path';
+import { agyVariant, effortLevels, isModelId } from '../protocol/jobs.js';
+import { listCodexModels } from './codex.js';
+import { claudeModes } from './nativePermissions.js';
+import { cliModes } from './cliPermissions.js';
 import { check, type Fields } from './runtime.js';
 
 const TOKEN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
@@ -11,53 +15,38 @@ export const OLLAMA = 'http://127.0.0.1:11434';
 const MAC_CODEX =
   '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex';
 
-function claudeLevels(model: string, choices: string[]) {
-  if (/(opus|sonnet)-4[-.]6\b/.test(model)) return choices.filter((x) => x !== 'xhigh');
-  if (/(haiku-4|(?:opus|sonnet)-4(?:$|[-.](?:[012345]|20\d{6})\b)|claude-3)/.test(model)) return [];
-  return choices;
+function isEffort(value: unknown): value is string {
+  return typeof value === 'string' && value.toLowerCase() !== 'default' && TOKEN.test(value);
 }
 
-// An explicit empty string clears a preset. Switching models clears inherited effort.
+// Only a continuation of the same model may inherit an effort.
 export function resolve(
   agent: string,
   entry: Fields,
   args: Fields,
   prior?: Fields | null,
 ): [string, string] {
-  const base = prior ?? { model: entry.default_model, effort: entry.default_effort };
-  let model = args.model ?? base.model ?? '';
+  let model = args.model ?? prior?.model;
   let effort = args.effort;
-  check(
-    typeof model === 'string' &&
-      model.length <= 160 &&
-      !model.startsWith('-') &&
-      /^[\p{L}\p{N}._:/@\[\]-]*$/u.test(model),
-    'Invalid model ID',
-  );
-  const variants = entry.model_efforts ?? {};
-  const at = model.lastIndexOf('-');
-  if (agent === 'agy' && at > 0) {
-    const name = model.slice(0, at),
-      suffix = model.slice(at + 1);
-    if (Object.hasOwn(variants, name) && variants[name].includes(suffix)) {
-      check(
-        effort == null || effort === '' || effort === suffix,
-        'Conflicting agy model variant and effort',
-      );
-      model = name;
-      effort = suffix;
-    }
+  check(isModelId(model), `${agent} requires an explicit model ID`);
+  const variant = agent === 'agy' && agyVariant(model, entry.model_efforts);
+  if (variant) {
+    check(
+      effort == null || effort === '' || effort === variant.effort,
+      'Conflicting agy model variant and effort',
+    );
+    model = variant.model;
+    effort = variant.effort;
   }
-  effort ??= model === (base.model ?? '') ? (base.effort ?? '') : '';
-  check(typeof effort === 'string' && (!effort || TOKEN.test(effort)), 'Invalid effort');
+  effort ??= model === prior?.model ? (prior?.effort ?? '') : '';
+  check(effort === '' || isEffort(effort), 'Invalid effort');
   if (agent === 'ollama') check(entry.models?.includes(model), 'Choose an installed Ollama model');
+  const options = effortLevels(agent, entry, model);
+  check(!options.length || effort, `${agent} requires an explicit effort for ${model}`);
   if (!effort) return [model, ''];
-  if (agent === 'opencode') check(model, 'OpenCode variants require an explicit provider/model');
-  let options: string[] = Object.hasOwn(variants, model) ? variants[model] : (entry.efforts ?? []);
-  if (agent === 'claude') options = claudeLevels(model, options);
   check(
     options.includes(effort),
-    `Unsupported effort '${effort}' for ${agent}/${model || 'default'}. Available: ${options.join(', ') || 'only client default'}`,
+    `Unsupported effort '${effort}' for ${agent}/${model}. Available: ${options.join(', ') || 'no adjustable levels'}`,
   );
   return [model, effort];
 }
@@ -67,29 +56,29 @@ function unique(items: string[]) {
 }
 
 export function codexOptions(catalog: Fields) {
-  const models: string[] = [];
-  const supported = new Map<string, string[]>(),
-    defaults = new Map<string, string>();
-  for (const item of catalog.models ?? []) {
-    const name = item.slug;
-    if (!name || (item.visibility ?? 'list') !== 'list') continue;
-    models.push(name);
-    if (Array.isArray(item.supported_reasoning_levels)) {
-      const choices = unique(
-        item.supported_reasoning_levels
-          .map((v: Fields | string) => (typeof v === 'string' ? v : v.effort))
-          .filter((v: unknown) => typeof v === 'string' && TOKEN.test(v)),
-      );
-      supported.set(name, choices);
-      if (choices.includes(item.default_reasoning_level))
-        defaults.set(name, item.default_reasoning_level);
-    }
+  const supported = new Map<string, string[]>();
+  const names = new Map<string, string>();
+  for (const item of catalog.data ?? []) {
+    const model = item?.model ?? item?.id;
+    if (!isModelId(model) || item.hidden || supported.has(model)) continue;
+    const options = Array.isArray(item.supportedReasoningEfforts) ? item.supportedReasoningEfforts : [];
+    supported.set(
+      model,
+      unique(
+        options
+          .map((v: Fields | string) => (typeof v === 'string' ? v : v?.reasoningEffort))
+          .filter(isEffort),
+      ),
+    );
+    if (typeof item.displayName === 'string' && item.displayName.trim())
+      names.set(model, item.displayName.trim());
   }
   return {
-    models,
-    source: 'bundled',
+    models: [...supported.keys()],
+    source: catalog.unavailable ? 'unavailable' : 'app-server',
+    permission_modes: catalog.permission_modes,
+    model_names: Object.fromEntries(names),
     model_efforts: Object.fromEntries(supported),
-    model_defaults: Object.fromEntries(defaults),
     efforts: unique([...supported.values()].flat()),
   };
 }
@@ -102,7 +91,7 @@ export function claudeOptions(help: string, models: string[], version: string) {
   const steer = streaming && help.includes('--input-format') && help.includes('--replay-user-messages');
   const detail = help.split('--effort')[1]?.split('\n  -')[0]?.slice(0, 400);
   let efforts = detail ? CLAUDE.filter((v) => new RegExp('\\b' + v + '\\b').test(detail)) : [];
-  if (help.includes('--effort') && efforts.length < 2) efforts = ['low', 'medium', 'high'];
+  if (help.includes('--effort') && !efforts.length) efforts = ['low', 'medium', 'high'];
   // Only advertise priority controls on CLI builds with known support.
   const match = /\b(\d+)\.(\d+)\.(\d+)/.exec(version);
   const modern =
@@ -111,9 +100,13 @@ export function claudeOptions(help: string, models: string[], version: string) {
       (+match[1]! === 2 && (+match[2]! > 1 || (+match[2]! === 1 && +match[3]! >= 286))));
   return {
     streaming,
+    permission_modes: claudeModes(help, steer),
+    permission_prompt: steer && help.includes('--permission-prompt-tool'),
     efforts,
     supports_steer: steer,
-    model_efforts: Object.fromEntries(models.map((name) => [name, claudeLevels(name, efforts)])),
+    model_efforts: Object.fromEntries(
+      models.map((name) => [name, effortLevels('claude', { efforts }, name)]),
+    ),
     ...(steer
       ? { transport: 'stream-json', steer_priorities: modern ? ['next', 'now', 'later'] : ['next'] }
       : {}),
@@ -125,10 +118,9 @@ export function openCodeOptions(text: string, help: string) {
     variants = new Map<string, string[]>();
   for (const row of text.split(/\r?\n/).slice(0, 300)) {
     const [name, variant] = row.trim().split('#');
-    if (!name) continue;
+    if (!isModelId(name)) continue;
     models.add(name);
-    if (variant && TOKEN.test(variant))
-      variants.set(name, unique([...(variants.get(name) ?? []), variant]));
+    if (isEffort(variant)) variants.set(name, unique([...(variants.get(name) ?? []), variant]));
   }
   return {
     models: [...models],
@@ -148,6 +140,7 @@ export function agyOptions(text: string) {
     const at = id.lastIndexOf('-');
     const effort = at > 0 && AGY.includes(id.slice(at + 1)) ? id.slice(at + 1) : '';
     const model = effort ? id.slice(0, at) : id;
+    if (!isModelId(model)) continue;
     if (!models.has(model)) models.set(model, new Set());
     if (effort) models.get(model)!.add(effort);
   }
@@ -166,9 +159,10 @@ async function ollamaCatalog() {
     signal: AbortSignal.timeout(2000),
   });
   check(res.ok, 'Ollama API unavailable');
-  const models: string[] = ((await res.json()) as Fields).models.map((m: Fields) => m.name);
-  const defaults = new Map<string, string>(),
-    values = new Map<string, Fields>();
+  const models: string[] = ((await res.json()) as Fields).models
+    .map((m: Fields) => m.name)
+    .filter(isModelId);
+  const values = new Map<string, Fields>();
   const queue = models.values();
   const signal = AbortSignal.timeout(5000);
   async function worker() {
@@ -188,10 +182,9 @@ async function ollamaCatalog() {
         const options = new Map<string, string | boolean>();
         for (const raw of thinking.values) {
           if (typeof raw === 'boolean') options.set(raw ? 'on' : 'off', raw);
-          if (typeof raw === 'string' && TOKEN.test(raw)) options.set(raw, raw);
+          if (isEffort(raw)) options.set(raw, raw);
         }
         if (options.size === 1 && options.get('off') === false) options.clear();
-        for (const [name, value] of options) if (value === thinking.default) defaults.set(model, name);
         values.set(model, Object.fromEntries(options));
       } catch {
         /* Older Ollama versions may lack a thinking catalog. */
@@ -211,7 +204,6 @@ async function ollamaCatalog() {
     supports_steer: false,
     model_efforts,
     think_values: Object.fromEntries(values),
-    model_defaults: Object.fromEntries(defaults),
     efforts: unique(Object.values(model_efforts).flat()),
   };
 }
@@ -239,17 +231,16 @@ function locate(name: string) {
   }
 }
 
-async function probe(name: string): Promise<Fields | undefined> {
+async function probe(name: string, cwd: string): Promise<Fields | undefined> {
   const executable = locate(name);
   if (!executable) return;
   const entry: Fields = {
     executable,
     version: '',
     models: [],
-    source: 'default',
+    source: 'unavailable',
     efforts: [],
     model_efforts: {},
-    model_defaults: {},
     streaming: false,
     supports_steer: false,
   };
@@ -278,45 +269,54 @@ async function probe(name: string): Promise<Fields | undefined> {
       case 'codex': {
         const help = await output('app-server', '--help').catch(() => '');
         entry.streaming = entry.supports_steer = help.includes('--stdio');
-        Object.assign(entry, codexOptions(JSON.parse(await output('debug', 'models', '--bundled'))));
+        if (entry.supports_steer)
+          Object.assign(entry, codexOptions(await listCodexModels(executable, cwd)));
+        else entry.permission_modes = ['read-only', 'full'];
         break;
       }
-      case 'agy':
-        if (!(await output('acp', '--help')).includes('--stdio')) return;
+      case 'agy': {
+        const help = await output('acp', '--help');
+        if (!help.includes('--stdio')) return;
+        entry.permission_modes = ['ask', ...(help.includes('--sandbox') ? ['sandbox'] : []), 'deny'];
+        entry.supports_full_access = help.includes('--dangerously-skip-permissions');
         Object.assign(entry, { streaming: true, supports_steer: true, transport: 'acp', efforts: AGY });
         Object.assign(entry, agyOptions(await output('models')));
         break;
+      }
       case 'claude':
         entry.models = unique(
-          [process.env.ANTHROPIC_MODEL ?? '', 'sonnet', 'opus', 'haiku'].filter(Boolean),
+          [process.env.ANTHROPIC_MODEL, 'sonnet', 'opus', 'haiku'].filter(isModelId),
         );
         entry.source = 'aliases';
         Object.assign(entry, claudeOptions(await output('--help'), entry.models, entry.version));
         break;
       case 'opencode': {
         const help = await output('run', '--help');
+        entry.permission_modes = cliModes(name, help);
         entry.streaming = help.includes('--format') && help.includes('json');
         Object.assign(entry, openCodeOptions(await output('models'), help));
         break;
       }
       case 'gemini': {
-        if (process.env.GEMINI_MODEL)
+        if (isModelId(process.env.GEMINI_MODEL))
           Object.assign(entry, { models: [process.env.GEMINI_MODEL], source: 'environment' });
         const help = await output('--help');
+        entry.permission_modes = cliModes(name, help);
         entry.streaming = help.includes('--output-format') && help.includes('stream-json');
       }
     }
   } catch {
     if (name === 'agy' && !entry.supports_steer) return;
-    entry.note = "No model catalog returned. Use the installed client's default.";
+    if (!entry.models.length)
+      entry.note = 'No model catalog returned. Enter a model ID or refresh the catalog.';
   }
   return entry;
 }
 
-export async function discover(): Promise<Record<string, any>> {
+export async function discover(cwd = process.cwd()): Promise<Record<string, any>> {
   const names = ['codex', 'claude', 'ollama', 'gemini', 'opencode', 'agy'];
   const [entries, ollama] = await Promise.all([
-    Promise.all(names.map(probe)),
+    Promise.all(names.map((name) => probe(name, cwd))),
     ollamaCatalog().catch(() => null),
   ]);
   const found: Record<string, Fields> = {};

@@ -13,6 +13,8 @@ export interface AgentSpec {
   images: string[];
   model: string;
   effort: string;
+  permission?: string;
+  permission_prompt?: boolean;
   session: string | null;
   streaming: boolean;
   supports_steer: boolean;
@@ -36,6 +38,7 @@ export interface AgentHooks {
   emit(text: string): void;
   started(pid: number): void;
   publish(fields: Fields): void;
+  approve?(request: { title: string; detail: string }, signal?: AbortSignal): Promise<boolean>;
   onSteer(handler: (request: Steer) => Promise<Delivery>): void;
 }
 
@@ -113,12 +116,12 @@ export interface AgentProcess {
 
 // Agents run in their own process groups. On cancellation, prefer a native
 // interrupt where supported, then close stdin, then reap the group.
-export async function runChild(
-  spec: AgentSpec,
+export async function runChild<T>(
+  spec: Pick<AgentSpec, 'agent' | 'executable' | 'cwd'> & { effort?: string },
   args: string[],
-  hooks: AgentHooks,
-  execute: (proc: AgentProcess) => Promise<Answer>,
-): Promise<Answer> {
+  hooks: Pick<AgentHooks, 'signal'> & Partial<Pick<AgentHooks, 'started' | 'publish'>>,
+  execute: (proc: AgentProcess) => Promise<T>,
+): Promise<T> {
   hooks.signal.throwIfAborted();
   check(spec.executable, 'Agent executable unavailable');
   const child = spawn(spec.executable, args, {
@@ -126,8 +129,8 @@ export async function runChild(
     stdio: ['pipe', 'pipe', 'ignore'],
     detached: true,
     env:
-      spec.agent === 'claude' && spec.effort
-        ? { ...process.env, CLAUDE_CODE_EFFORT_LEVEL: spec.effort }
+      spec.agent === 'claude'
+        ? { ...process.env, CLAUDE_CODE_EFFORT_LEVEL: spec.effort || undefined }
         : process.env,
   });
   const closed = new Promise<number | null>((done) => child.once('close', (code) => done(code)));
@@ -161,7 +164,7 @@ export async function runChild(
     }
   }
   try {
-    if (child.pid) hooks.started(child.pid);
+    if (child.pid) hooks.started?.(child.pid);
     const result = await Promise.race([failure, execute(proc)]);
     hooks.signal.throwIfAborted();
     return result;
@@ -181,7 +184,7 @@ export async function runChild(
         await closed;
       }
     }
-    if (child.exitCode !== null) hooks.publish({ exit_code: child.exitCode });
+    if (child.exitCode !== null) hooks.publish?.({ exit_code: child.exitCode });
   }
 }
 
@@ -261,12 +264,18 @@ export class Receipts {
 export class Rpc {
   private seq = 0;
   private reader: AsyncGenerator<Fields>;
+  private incoming = new Map<number | string, AbortController>();
   constructor(
     private proc: AgentProcess,
     private name: 'Codex' | 'agy',
     private notify: (method: string, params: Fields, id?: number | string) => void,
+    private onRequest?: (method: string, params: Fields, signal: AbortSignal) => Promise<Fields>,
   ) {
     this.reader = records(proc.child.stdout);
+    void proc.closed.then(() => {
+      for (const pending of this.incoming.values()) pending.abort();
+      this.incoming.clear();
+    });
   }
 
   send(packet: Fields) {
@@ -295,9 +304,32 @@ export class Rpc {
     const { done, value } = await this.reader.next();
     check(!done, this.name + ' disconnected before completion');
     if (!value.method) return value;
-    if ('id' in value && !(this.name === 'agy' && value.method === 'session/request_permission')) {
-      this.send({ id: value.id, error: { code: -32601, message: 'Unsupported client request' } });
+    if ('id' in value) {
+      const { id, method, params } = value;
+      check(!this.incoming.has(id), 'Duplicate client request');
+      if (!this.onRequest || this.incoming.size >= 16) {
+        this.send({ id, error: { code: -32601, message: 'Unsupported client request' } });
+        return;
+      }
+      // Continue reading notifications, cancellations and steering replies
+      // while an operator is reviewing a request.
+      const pending = new AbortController();
+      this.incoming.set(id, pending);
+      const respond = (fields: Fields) => {
+        if (pending.signal.aborted) return;
+        this.incoming.delete(id);
+        if (this.proc.child.stdin.writable) this.send({ id, ...fields });
+      };
+      void this.onRequest(method, params ?? {}, pending.signal).then(
+        (result) => respond({ result }),
+        () => respond({ error: { code: -32601, message: 'Unsupported client request' } }),
+      );
     } else {
+      if (value.method === 'serverRequest/resolved') {
+        const id = value.params?.requestId;
+        this.incoming.get(id)?.abort();
+        this.incoming.delete(id);
+      }
       this.notify(value.method, value.params ?? {}, value.id);
     }
   }

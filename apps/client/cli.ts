@@ -7,7 +7,8 @@ import { initialize, profile } from '../../packages/transport/profile.js';
 import { atomic, check, directory, errorText, load } from '../../packages/storage/common.js';
 
 const help = `Agent Hub
-  agent-hub init wss://HOST/ws [--out vault-v2] [--self-signed] [--computers tz mac-a mac-b] [--remotes web]
+  agent-hub init wss://HOST/ws [--out vault-v2] [--self-signed] [--computers tz mac-a mac-b] [--accounts web]
+  agent-hub account add|rotate|revoke NAME [--vault vault-v2]
   agent-hub probe
   agent-hub client PROFILE PROJECT [--state DIR]
   agent-hub register [--state DIR] PROFILE NAME -- PROGRAM [ARG ...]
@@ -29,7 +30,7 @@ async function main(command: string, args: string[]) {
     check(url, help);
     let out = 'vault-v2',
       computers = ['tz', 'mac-a', 'mac-b'],
-      remotes = ['web'],
+      accounts = ['web'],
       selfSigned = false;
     while (args.length) {
       const opt = args.shift();
@@ -37,16 +38,34 @@ async function main(command: string, args: string[]) {
         check(args[0], help);
         out = args.shift()!;
       } else if (opt === '--self-signed') selfSigned = true;
-      else if (opt === '--computers' || opt === '--remotes') {
+      else if (opt === '--computers' || opt === '--accounts') {
         const names: string[] = [];
         while (args.length && !args[0].startsWith('--')) names.push(args.shift()!);
         check(names.length, help);
         if (opt === '--computers') computers = names;
-        else remotes = names;
+        else accounts = names;
       } else throw Error(help);
     }
-    await initialize(resolve(out), url, computers, remotes, selfSigned);
-    console.log('Created one private profile per device in', out);
+    await initialize(resolve(out), url, computers, accounts, selfSigned);
+    console.log('Created computer and relay profiles in', out);
+    for (const name of accounts) console.log('Web account key:', join(out, name + '.key'));
+    return;
+  }
+  if (command === 'account') {
+    const { positionals, values } = parseArgs({
+      args,
+      options: { vault: { type: 'string' } },
+      allowPositionals: true,
+    });
+    const [action, name] = positionals;
+    check(positionals.length === 2 && ['add', 'rotate', 'revoke'].includes(action), help);
+    const folder = resolve(values.vault ?? 'vault-v2');
+    const { manage } = await import('../../packages/transport/accounts.js');
+    await manage(folder, action, name);
+    if (action !== 'revoke') console.log('Web account key:', join(folder, name + '.key'));
+    console.log('Deploy the updated server.secret.json and restart the relay.');
+    if (action === 'add')
+      console.log('Deploy the updated computer profiles and restart those clients too.');
     return;
   }
   if (command === 'probe') {

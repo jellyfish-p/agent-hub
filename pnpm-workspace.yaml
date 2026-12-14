@@ -2,5 +2,6 @@ packages:
   - apps/*
   - packages/*
 allowBuilds:
+  node-pty: true
   sharp: true
   esbuild: true

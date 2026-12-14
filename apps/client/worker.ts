@@ -8,7 +8,18 @@ import { connect, PairingError } from '../../packages/transport/socket.js';
 import type { Profile } from '../../packages/transport/profile.js';
 import { Workstation } from './workstation.js';
 
-const mutations = new Set(['agent.start', 'agent.steer', 'agent.stop', 'terminal.start', 'job.stop']);
+const mutations = new Set([
+  'agent.start',
+  'agent.steer',
+  'agent.approve',
+  'agent.stop',
+  'terminal.start',
+  'job.stop',
+  'shell.open',
+  'shell.write',
+  'shell.resize',
+  'shell.close',
+]);
 
 async function respond(ws: WebSocket, cfg: Profile, host: Workstation, frame: any, busy: boolean) {
   const rid = validId(frame.id);
@@ -30,7 +41,7 @@ async function respond(ws: WebSocket, cfg: Profile, host: Workstation, frame: an
       'Invalid request',
     );
     if (mutations.has(action)) host.jobs.claim(rid, request.time);
-    reply = { value: await host.route(sender, action, args) };
+    reply = { value: await host.route(sender, action, args, frame.web === true) };
   } catch (error) {
     reply = { error: errorText(error) };
   }
@@ -42,9 +53,9 @@ async function respond(ws: WebSocket, cfg: Profile, host: Workstation, frame: an
 
 export async function work(cfg: Profile, project: string, state: string) {
   check(cfg.kind === 'computer', 'A remote profile cannot host jobs');
-  const agents = await discover();
+  const agents = await discover(project);
   const host = new Workstation(cfg.name, project, state, agents);
-  console.log('Project', host.project, '| Agents', Object.keys(agents), '| Codex Full Access');
+  console.log('Project', host.project, '| Agents', Object.keys(agents));
   console.log('Registered commands', Object.keys(host.commands()));
   let pending = 0;
   for (;;) {

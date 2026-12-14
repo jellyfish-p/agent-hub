@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, unlinkSync } from 'node:fs';
 import { check, errorText, validId } from '../../packages/storage/common.js';
 import { Jobs, live, now, safeSession } from '../../packages/storage/jobs.js';
 import { listen } from '../../packages/transport/ipc.js';
 import { runAgent, type AgentHooks } from '../../packages/agents/index.js';
+import type { ShellRequest } from './shell.js';
+import { Approvals } from './approvals.js';
 
 async function terminal(spec: Record<string, any>, hooks: AgentHooks) {
   const [cmd, ...args] = spec.argv;
@@ -15,7 +17,9 @@ async function terminal(spec: Record<string, any>, hooks: AgentHooks) {
     if (!child.pid) return;
     try {
       process.kill(-child.pid, signal);
-    } catch {}
+    } catch {
+      // The process group may have already exited.
+    }
   }
   let force: NodeJS.Timeout | undefined;
   const abort = () => {
@@ -41,6 +45,7 @@ async function supervise(root: string, jid: string) {
   const abort = new AbortController();
   const watchers = new Set<() => void>();
   let steer: Parameters<AgentHooks['onSteer']>[0] | undefined;
+  let shell: ((request: ShellRequest) => void) | undefined;
   let result: string | undefined;
   let size = 0;
   function wake() {
@@ -51,21 +56,43 @@ async function supervise(root: string, jid: string) {
     jobs.save(status);
     wake();
   }
+  const approvals = new Approvals((approval_id) => publish({ approval_id }));
   function emit(text: string) {
-    const left = 16 * 1024 ** 2 - size;
-    if (left <= 0 || !text) return;
-    const bytes = Buffer.from(text).subarray(0, left);
-    appendFileSync(jobs.log(jid), bytes);
+    if (!text) return;
+    let bytes = Buffer.from(text);
+    if (status.interactive) {
+      // Rotate at PTY chunk boundaries. Keep two segments with absolute byte
+      // offsets so a long-running shell never stops showing fresh output.
+      const segment = status.log_segment ?? 0;
+      if (size - segment >= 8 * 1024 ** 2) {
+        const old = status.log_start ?? 0;
+        appendFileSync(jobs.log(jid, size), bytes, { flag: 'wx', mode: 0o600 });
+        publish({ log_start: segment, log_segment: size });
+        if (old !== segment) unlinkSync(jobs.log(jid, old));
+      } else appendFileSync(jobs.log(jid, segment), bytes);
+    } else {
+      const left = 16 * 1024 ** 2 - size;
+      if (left <= 0) return;
+      bytes = bytes.subarray(0, left);
+      appendFileSync(jobs.log(jid), bytes);
+    }
     size += bytes.length;
     wake();
   }
   function stop() {
     if (!abort.signal.aborted && live(status.state)) {
-      publish({ state: 'stopping', can_steer: false });
+      approvals.close();
+      publish({ state: 'stopping', can_steer: false, approval_id: undefined });
       abort.abort();
     }
   }
   const control = await listen(async (msg) => {
+    if (msg.op === 'approval') return approvals.handle(msg.key, msg.allow);
+    if (msg.op === 'write' || msg.op === 'resize') {
+      check(shell && status.state === 'running', 'Terminal is not running');
+      shell(msg);
+      return true;
+    }
     if (msg.op === 'stop') {
       stop();
       return true;
@@ -99,6 +126,7 @@ async function supervise(root: string, jid: string) {
     signal: abort.signal,
     emit,
     publish,
+    approve: spec.web ? (request, signal) => approvals.request(request, signal) : undefined,
     started: (pid) => publish({ pid }),
     onSteer: (handler) => {
       steer = handler;
@@ -119,6 +147,19 @@ async function supervise(root: string, jid: string) {
       if (safeSession(session)) status.session = session;
       if (!size) emit(answer);
       result = Array.from(answer.slice(0, 120000)).slice(0, 60000).join('');
+    } else if (status.interactive) {
+      const { runShell } = await import('./shell.js');
+      await runShell(
+        spec,
+        hooks,
+        (handle) => {
+          shell = handle;
+        },
+        () => {
+          status.idle_timeout = true;
+          stop();
+        },
+      );
     } else await terminal(spec, hooks);
     status.state = 'done';
   } catch (error) {
@@ -128,6 +169,8 @@ async function supervise(root: string, jid: string) {
       emit('\n' + status.error);
     }
   } finally {
+    approvals.close();
+    delete status.approval_id;
     if (abort.signal.aborted) status.state = 'stopped';
     Object.assign(status, { ended: now(), can_steer: false });
     jobs.save(status, undefined, result);

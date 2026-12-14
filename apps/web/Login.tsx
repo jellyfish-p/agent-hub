@@ -1,17 +1,23 @@
-import type { ChangeEventHandler } from 'react';
-import { CircleAlert, FileKey2, LoaderCircle } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { ArrowRight, CircleAlert, Eye, EyeOff, KeyRound, LoaderCircle } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card';
-import { FilePicker } from './FilePicker';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from '@/components/ui/input-group';
+import { Label } from '@/components/ui/label';
 
-export function Login({
-  onFile,
-  error,
-}: {
-  onFile: ChangeEventHandler<HTMLInputElement>;
-  error: string;
-}) {
-  const pairing = error === '正在配对…';
+type Props = { onLogin: (key: string, remember: boolean) => void; pending: boolean; error: string };
+
+export function Login({ onLogin, pending, error }: Props) {
+  const input = useRef<HTMLInputElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [remember, setRemember] = useState(false);
   return (
     <main id="login" className="grid min-h-dvh place-items-center bg-muted p-4 sm:p-8">
       <Card className="grid w-full max-w-md grid-cols-1 gap-0 rounded-3xl py-0 shadow-xl shadow-primary/5 md:max-w-4xl md:grid-cols-2">
@@ -56,35 +62,83 @@ export function Login({
             </g>
           </svg>
         </div>
-        <div className="flex min-w-0 flex-col justify-center gap-7 px-6 py-9 sm:p-9 lg:p-12">
-          <CardHeader className="gap-3 px-0">
-            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">连接你的设备</h1>
-            <CardDescription className="leading-6">
-              选择 Web 配对文件，向已授权的电脑派发任务、查看终端和传送文件。
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3 px-0">
-            <FilePicker
-              id="profile"
-              accept=".json,application/json"
-              onChange={onFile}
-              variant="default"
-              className="h-12 w-full text-base"
-            >
-              {pairing ? <LoaderCircle className="animate-spin" /> : <FileKey2 />}
-              {pairing ? error : '选择配对文件'}
-            </FilePicker>
-            <p className="text-xs leading-5 text-pretty text-muted-foreground">
-              默认文件为 <code>web.secret.json</code>。刷新页面后需重新选择。
-            </p>
-            {error && !pairing && (
-              <Alert id="loginError" variant="destructive">
-                <CircleAlert />
-                <AlertDescription className="wrap-anywhere">{error}</AlertDescription>
-              </Alert>
-            )}
-          </CardContent>
-        </div>
+        <CardContent className="min-w-0 self-center space-y-3 px-6 py-9 sm:p-9 lg:p-12">
+          <h1 className="pb-3 text-2xl font-semibold tracking-tight sm:text-3xl">连接你的设备</h1>
+          <form
+            className="space-y-4"
+            autoComplete="off"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (pending || !input.current) return;
+              const key = input.current.value.trim();
+              input.current.value = '';
+              setVisible(false);
+              onLogin(key, remember);
+            }}
+          >
+            <InputGroup className="h-11">
+              <InputGroupAddon>
+                <KeyRound aria-hidden="true" />
+              </InputGroupAddon>
+              <InputGroupInput
+                id="accessKey"
+                aria-label="账号 Key"
+                ref={input}
+                type={visible ? 'text' : 'password'}
+                placeholder="粘贴管理员签发的 Key"
+                autoComplete="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                maxLength={100}
+                required
+                disabled={pending}
+                aria-invalid={!!error}
+                aria-describedby={error ? 'loginError' : undefined}
+              />
+              <InputGroupAddon align="inline-end">
+                <InputGroupButton
+                  size="icon-sm"
+                  aria-label={visible ? '隐藏 Key' : '显示 Key'}
+                  aria-pressed={visible}
+                  disabled={pending}
+                  onClick={() => setVisible(!visible)}
+                >
+                  {visible ? <EyeOff /> : <Eye />}
+                </InputGroupButton>
+              </InputGroupAddon>
+            </InputGroup>
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="rememberMe"
+                checked={remember}
+                onCheckedChange={(checked) => setRemember(checked === true)}
+                disabled={pending}
+              />
+              <Label htmlFor="rememberMe" className="cursor-pointer py-1">
+                保持登录
+              </Label>
+            </div>
+            <Button type="submit" id="loginButton" disabled={pending} className="h-11 w-full text-base">
+              {pending ? (
+                <>
+                  正在验证
+                  <LoaderCircle className="animate-spin" />
+                </>
+              ) : (
+                <>
+                  登录控制台
+                  <ArrowRight />
+                </>
+              )}
+            </Button>
+          </form>
+          {error && (
+            <Alert id="loginError" variant="destructive">
+              <CircleAlert />
+              <AlertDescription className="wrap-anywhere">{error}</AlertDescription>
+            </Alert>
+          )}
+        </CardContent>
       </Card>
     </main>
   );

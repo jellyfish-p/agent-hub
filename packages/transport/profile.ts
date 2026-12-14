@@ -1,12 +1,13 @@
 import { randomBytes } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
-import { API } from '../protocol/index.js';
+import { API, id } from '../protocol/index.js';
+import { sealAccount } from '../protocol/account.js';
 import { atomic, check, load, sha } from '../storage/common.js';
 
-const device = z
+export const device = z
   .string()
   .regex(/^[a-z][a-z0-9-]{0,30}$/)
   .refine((v) => !['server', 'constructor', 'prototype'].includes(v));
@@ -61,15 +62,25 @@ async function certificate(url: URL) {
   return { cert: pem.cert, private: pem.private };
 }
 
+export async function provision(folder: string, url: string, name: string, computers: Profile[]) {
+  const peers = Object.fromEntries(computers.map((c) => [c.name, c.peers[name]]));
+  const { key, password, box } = await sealAccount({ name, library: computers[0].library, peers }, url);
+  const path = join(folder, name + '.key');
+  const tmp = path + '.' + id();
+  writeFileSync(tmp, key + '\n', { mode: 0o600, flag: 'wx', flush: true });
+  renameSync(tmp, path);
+  return { kind: 'remote', digest: sha(password), box };
+}
+
 export async function initialize(
   folder: string,
   url: string,
   computers: string[],
-  remotes: string[],
+  accounts: string[],
   selfSigned: boolean,
 ) {
   const parsed = validateUrl(url);
-  const names = [...computers, ...remotes];
+  const names = [...computers, ...accounts];
   check(
     computers.length &&
       names.length === new Set(names).size &&
@@ -83,18 +94,18 @@ export async function initialize(
   const library = secret(),
     pairs = new Map<string, string>();
   const devices: Record<string, unknown> = {};
-  for (const name of names) {
-    const kind = computers.includes(name) ? 'computer' : 'remote';
+  const hosts: Profile[] = [];
+  for (const name of computers) {
+    const kind = 'computer';
     const password = secret();
     const peers: Record<string, string> = {};
     for (const target of names) {
-      if (kind === 'remote' && !computers.includes(target)) continue;
       const pair = [name, target].sort().join('|');
       if (!pairs.has(pair)) pairs.set(pair, secret());
       peers[target] = pairs.get(pair)!;
     }
     devices[name] = { kind, digest: sha(password) };
-    atomic(join(folder, name + '.secret.json'), {
+    const host: Profile = {
       v: API,
       name,
       kind,
@@ -103,7 +114,12 @@ export async function initialize(
       peers,
       library,
       cert: tls?.cert ?? null,
-    });
+    };
+    atomic(join(folder, name + '.secret.json'), host);
+    hosts.push(host);
+  }
+  for (const name of accounts) {
+    devices[name] = await provision(folder, url, name, hosts);
   }
   atomic(join(folder, 'server.secret.json'), { v: API, tls, url, devices });
 }

@@ -41,10 +41,14 @@ type item struct {
 }
 
 type library struct {
-	mu    sync.Mutex
-	root  *os.Root
-	items map[string]*item
-	used  int64
+	logins loginStore
+	mu     sync.Mutex
+	root   *os.Root
+	items  map[string]*item
+	used   int64
+
+	deviceMu sync.Mutex // Independent of file uploads and downloads.
+	labels   map[string]deviceLabel
 }
 
 func openLibrary(path string) (*library, error) {
@@ -56,6 +60,14 @@ func openLibrary(path string) (*library, error) {
 		return nil, err
 	}
 	l := &library{root: root, items: make(map[string]*item)}
+	if err := l.loadLogins(); err != nil {
+		root.Close()
+		return nil, err
+	}
+	if err := l.loadLabels(); err != nil {
+		root.Close()
+		return nil, err
+	}
 	if err := l.load(); err != nil {
 		root.Close()
 		return nil, err

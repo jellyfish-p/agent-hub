@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,7 @@ var clientFiles embed.FS
 type device struct {
 	Kind   string `json:"kind"`
 	Digest string `json:"digest"`
+	Box    string `json:"box,omitempty"`
 }
 
 type profile struct {
@@ -62,6 +64,18 @@ func (p *profile) validate() (int, error) {
 			err != nil || len(digest) != 32 {
 			return 0, errors.New("invalid device entry in server profile")
 		}
+		// Only Web accounts have a sealed key bundle. The server never opens it.
+		if d.Kind == "remote" {
+			if len(d.Box) > wireSize/2 || strings.ContainsAny(d.Box, "\r\n") {
+				return 0, errors.New("invalid account box")
+			}
+			frame, err := base64.StdEncoding.Strict().DecodeString(d.Box)
+			if err != nil || len(frame) <= 12+16 { // nonce, GCM tag and a non-empty payload
+				return 0, errors.New("invalid account box")
+			}
+		} else if d.Box != "" {
+			return 0, errors.New("unexpected account box on computer")
+		}
 	}
 	// A public wss URL without a local certificate uses a reverse proxy.
 	if p.TLS == nil && u.Scheme == "wss" {
@@ -78,6 +92,10 @@ func (p *profile) validate() (int, error) {
 }
 
 func (h *hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/session" {
+		h.webSession(w, r)
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -106,6 +124,19 @@ func (h *hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Keep scripts restricted to this origin and disallow inline style attributes.
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src-elem 'self' 'unsafe-inline'; style-src-attr 'none'; connect-src 'self' ws://127.0.0.1:* ws://localhost:* wss:; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(body))
+}
+
+// The browser omits the default port from Origin, even if present in the configured URL.
+func publicOrigin(endpoint string) string {
+	u, _ := url.Parse(endpoint) // Already validated by profile.validate.
+	scheme := strings.Replace(u.Scheme, "ws", "http", 1)
+	host := strings.ToLower(u.Host)
+	if scheme == "https" {
+		host = strings.TrimSuffix(host, ":443")
+	} else {
+		host = strings.TrimSuffix(host, ":80")
+	}
+	return scheme + "://" + host
 }
 
 func run(args []string) error {
@@ -164,7 +195,23 @@ func run(args []string) error {
 		return err
 	}
 	defer lib.root.Close()
-	srv.Handler = newHub(cfg.Devices, lib)
+	h := newHub(cfg.Devices, lib)
+	h.origin = publicOrigin(cfg.URL)
+	srv.Handler = h
+	maintenance := time.NewTicker(time.Minute)
+	defer maintenance.Stop()
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			select {
+			case <-maintenance.C:
+				h.pruneLogins()
+			case <-done:
+				return
+			}
+		}
+	}()
 	listener, err := net.Listen("tcp", net.JoinHostPort(*bind, strconv.Itoa(*port)))
 	if err != nil {
 		return err

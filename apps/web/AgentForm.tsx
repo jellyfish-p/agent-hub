@@ -1,44 +1,27 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, LoaderCircle, Paperclip, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ArrowUp, LoaderCircle, Plus, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui/input-group';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import { MAX_FILE } from '../../packages/protocol/index.js';
+import { effortLevels, isModelId } from '../../packages/protocol/jobs.js';
+import { selectionFor, type Selection } from './agentSelection';
 import { Choice } from './Choice';
 import { FilePicker } from './FilePicker';
-import {
-  live,
-  message,
-  type Agent,
-  type Attachment,
-  type Catalog,
-  type Job,
-  type Session,
-} from './types';
+import { HarnessSelect } from './HarnessSelect';
+import { ModelPicker } from './ModelPicker';
+import { PermissionPicker } from './PermissionPicker';
+import { live, message, type Attachment, type Catalog, type Job, type Session } from './types';
 
-const customValue = '@@custom@@';
-const effortNames: Record<string, string> = {
-  none: '无',
-  minimal: '最低',
-  low: '低',
-  medium: '中',
-  high: '高',
-  xhigh: '很高',
-  max: '极高',
-  ultra: '超高',
-  on: '开启',
-  off: '关闭',
-};
 const sources: Record<string, string> = {
-  bundled: '内置目录 · 以账号权限为准',
+  'app-server': 'Codex 可用模型',
   installed: '本机已安装',
   aliases: '模型别名',
   environment: '本机设置',
   catalog: '客户端目录',
   acp: 'Antigravity · ACP',
-  default: '使用客户端配置',
+  unavailable: '未获取到模型目录',
 };
 const priorities = [
   ['next', '尽快', '当前工具运行结束后尽快处理'],
@@ -46,27 +29,6 @@ const priorities = [
   ['later', '下一轮', '本轮结束后再处理'],
 ];
 
-export type Selection = { agent: string; model: string; effort: string; custom: boolean };
-export function selectionFor(
-  catalog?: Catalog,
-  agent = Object.keys(catalog?.agents ?? {})[0] ?? '',
-  saved?: Job,
-): Selection {
-  const entry = catalog?.agents[agent];
-  const names = entry?.models || [];
-  const model = saved
-    ? saved.model || ''
-    : entry?.default_model || (agent === 'ollama' ? names[0] : '') || '';
-  return {
-    agent,
-    model,
-    custom: !!model && !names.includes(model),
-    effort: saved ? saved.effort || '' : preset(entry, model),
-  };
-}
-function preset(entry: Agent | undefined, model: string) {
-  return model === (entry?.default_model ?? '') ? (entry?.default_effort ?? '') : '';
-}
 function claudeReceipt(delivery: string, priority?: string) {
   const name = priorities.find(([key]) => key === priority)?.[1];
   const state =
@@ -131,27 +93,32 @@ export function AgentForm({
   const [waiting, setWaiting] = useState(false);
   const [progress, setProgress] = useState('');
   const [chosenPriority, setPriority] = useState('next');
-  const input = useRef<HTMLInputElement>(null);
-  const { agent, custom } = selection;
+  const { agent, permission } = selection;
   const model = selection.model.trim();
   const entry = catalog?.agents[agent];
-  const needsModel = !model && (agent === 'opencode' || agent === 'ollama');
-  const values = needsModel ? [] : (entry?.model_efforts?.[model] ?? entry?.efforts ?? []);
+  const modes = entry?.permission_modes ?? [];
+  const permissionReady = modes.length ? !!permission && modes.includes(permission) : agent !== 'codex';
+  const missingInstall = agent === 'ollama' && !entry?.models.includes(model);
+  const validModel = isModelId(model) && !missingInstall;
+  const values = entry && validModel ? effortLevels(agent, entry, model) : [];
   const effort = values.includes(selection.effort) ? selection.effort : '';
-  const recommended = entry?.model_defaults?.[model];
-  const notes = [
-    sources[entry?.source || ''],
-    entry?.supports_steer ? '可追加指令' : entry?.streaming && '实时输出',
-    recommended && values.includes(recommended) && '目录建议 ' + recommended,
-    selection.effort && !effort && '当前模型不支持此前的强度',
-  ]
+  const sourceLabel = sources[entry?.source || ''];
+  const warning =
+    model && !validModel
+      ? missingInstall
+        ? '请选择已安装的 Ollama 模型'
+        : '请填写具体的模型 ID'
+      : selection.effort && !effort
+        ? '当前模型不支持此前的强度'
+        : '';
+  const notes = [entry?.supports_steer ? '支持运行中追加指令' : entry?.streaming && '支持实时流式输出']
     .filter(Boolean)
     .join(' · ');
 
   const done = job?.state === 'done';
   const steer = job?.kind === 'agent' && job.state === 'running' && !!job.can_steer && !!job.turn_id;
   const locked = waiting || (!!job && !done);
-  const hint = job ? steerHint(job, available, steer) : '';
+  const hint = job?.approval_id ? '' : job ? steerHint(job, available, steer) : '';
   const choices =
     steer && job.agent === 'claude'
       ? priorities.filter(([key]) => job.steer_priorities?.includes(key))
@@ -159,16 +126,15 @@ export function AgentForm({
   const [priority, , priorityHint] = choices.find(([key]) => key === chosenPriority) ?? choices[0] ?? [];
   useEffect(() => setPriority('next'), [job?.id, job?.turn_id]);
   const valid =
-    !!entry && (!(custom || agent === 'ollama') || !!model) && (!job || (done && job.agent === agent));
+    !!entry &&
+    permissionReady &&
+    validModel &&
+    (!values.length || !!effort) &&
+    (!job || (done && job.agent === agent));
   const enabled = available && !waiting && (steer || valid);
   const agents = Object.keys(catalog?.agents ?? {});
-  const models = (entry?.models ?? []).map((value) => ({ value, label: value }));
-  if (agent !== 'ollama') models.unshift({ value: '', label: '客户端默认' });
-  if (entry) models.push({ value: customValue, label: '手动输入 ID' });
+  const action = !job ? '派发任务' : done ? '继续对话' : '追加指令';
 
-  function changeModel(model: string, custom: boolean) {
-    setSelection({ agent, model, custom, effort: preset(entry, model.trim()) });
-  }
   function add(files: FileList | null) {
     if (waiting || !files) return;
     const next = attachments.slice();
@@ -230,6 +196,7 @@ export function AgentForm({
           agent,
           model,
           effort,
+          permission,
           prompt,
           files: ids,
           parent: job?.id || null,
@@ -254,90 +221,6 @@ export function AgentForm({
         void submit();
       }}
     >
-      <div
-        id="settings"
-        className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-end gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1.15fr)] sm:gap-x-3"
-        hidden={!!job && !done}
-      >
-        <div className="grid min-w-0 gap-1.5">
-          <Label htmlFor="agent" className="text-xs text-muted-foreground">
-            客户端
-          </Label>
-          <Choice
-            id="agent"
-            label="客户端"
-            value={agent}
-            disabled={locked || !agents.length}
-            options={agents.map((value) => ({ value, label: value }))}
-            placeholder="无可用代理"
-            onValueChange={(value) => setSelection(selectionFor(catalog, value))}
-          />
-        </div>
-        <div className="grid min-w-0 gap-1.5">
-          <Label htmlFor="model" className="text-xs text-muted-foreground">
-            模型
-          </Label>
-          <Choice
-            id="model"
-            label="模型"
-            value={custom ? customValue : model}
-            options={models}
-            placeholder="请选择模型"
-            disabled={locked || !entry}
-            onValueChange={(value) =>
-              value === customValue ? changeModel('', true) : changeModel(value, false)
-            }
-            onCloseAutoFocus={(event) => {
-              if (input.current && !input.current.disabled) {
-                event.preventDefault();
-                input.current.focus();
-              }
-            }}
-          />
-        </div>
-        <div className="grid min-w-0 gap-1.5">
-          <Label htmlFor="effort" className="text-xs text-muted-foreground">
-            思考强度
-          </Label>
-          <Choice
-            id="effort"
-            label="思考强度"
-            disabled={locked || !values.length}
-            value={effort}
-            options={[
-              { value: '', label: needsModel ? '请先选模型' : values.length ? '客户端默认' : '不可调' },
-              ...values.map((value) => ({
-                value,
-                label: Object.hasOwn(effortNames, value) ? effortNames[value] + ' · ' + value : value,
-              })),
-            ]}
-            onValueChange={(value) => setSelection({ ...selection, effort: value })}
-          />
-        </div>
-        <Input
-          id="customModel"
-          className="col-span-full"
-          ref={input}
-          aria-label="自定义模型 ID"
-          placeholder="输入模型 ID"
-          maxLength={128}
-          autoComplete="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          hidden={!custom}
-          disabled={locked || !custom}
-          required={custom}
-          value={custom ? selection.model : ''}
-          onChange={(e) => changeModel(e.target.value, true)}
-        />
-        <small
-          id="source"
-          className="col-span-full text-xs leading-relaxed text-muted-foreground empty:hidden max-sm:col-start-2 max-sm:row-start-2 max-sm:text-balance max-sm:wrap-anywhere"
-          aria-live="polite"
-        >
-          {notes}
-        </small>
-      </div>
       <div
         id="steerNote"
         className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground sm:text-sm"
@@ -373,7 +256,7 @@ export function AgentForm({
           {priorityHint}
         </small>
       </div>
-      <InputGroup className="rounded-2xl">
+      <InputGroup className="rounded-3xl">
         <InputGroupAddon
           id="chips"
           align="block-start"
@@ -395,10 +278,15 @@ export function AgentForm({
               <X aria-hidden="true" />
             </Button>
           ))}
+          {progress && (
+            <span id="attachState" className="text-xs tabular-nums" role="status">
+              {progress}
+            </span>
+          )}
         </InputGroupAddon>
         <InputGroupTextarea
           id="prompt"
-          className="max-h-[24dvh] min-h-16 resize-y text-base leading-relaxed [@media(max-height:680px)]:h-16"
+          className="max-h-[24dvh] min-h-16 resize-none px-4 pt-3 text-base leading-relaxed [@media(max-height:680px)]:h-16"
           rows={3}
           aria-label="任务内容"
           required
@@ -415,30 +303,80 @@ export function AgentForm({
             !job ? '描述任务，或粘贴一张截图…' : done ? '继续上一轮对话…' : '补充要求，或粘贴一张截图…'
           }
         />
-        <InputGroupAddon align="block-end" className="gap-1.5 sm:gap-2">
+        <InputGroupAddon
+          align="block-end"
+          className="min-w-0 gap-1 px-2 pb-2 text-foreground sm:gap-2 sm:px-3 sm:pb-3"
+        >
           <FilePicker
             id="attachments"
             multiple
-            size="lg"
-            variant="outline"
+            size="icon-lg"
+            variant="ghost"
+            title="添加附件"
+            aria-label="添加附件"
+            className="rounded-full"
             disabled={waiting}
             onChange={(e) => {
               add(e.target.files);
               e.target.value = '';
             }}
           >
-            <Paperclip aria-hidden="true" />
-            附件
+            <Plus className="size-[22px]" aria-hidden="true" />
           </FilePicker>
-          <span id="attachState" className="text-xs tabular-nums" role="status">
-            {progress}
-          </span>
-          <Button type="submit" id="delegate" size="lg" className="ml-auto" disabled={!enabled}>
-            {!job ? '派发任务' : done ? '继续对话' : '追加指令'}
+          {entry && (
+            <PermissionPicker
+              key={agent}
+              agent={agent}
+              modes={modes}
+              value={job && !done ? job.permission : permission}
+              disabled={locked}
+              onChange={(value) => {
+                if (modes.includes(value)) setSelection({ ...selection, permission: value });
+              }}
+            />
+          )}
+          <div id="settings" className="@container flex min-w-0 flex-1 items-center justify-end">
+            <div className="inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-full border border-border/80 bg-muted/75 p-0.5 transition-colors hover:border-input">
+              <HarnessSelect
+                agent={agent}
+                agents={agents}
+                catalog={catalog?.agents}
+                disabled={locked}
+                onChange={(value) => setSelection(selectionFor(catalog, value))}
+              />
+              <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-border/90" />
+              <ModelPicker
+                agent={agent}
+                model={model}
+                models={entry?.models ?? []}
+                modelNames={entry?.model_names}
+                effort={effort}
+                levels={values}
+                modelEfforts={entry?.model_efforts}
+                sourceLabel={sourceLabel}
+                warning={warning}
+                notes={notes}
+                disabled={locked || !entry}
+                onModelChange={(model) =>
+                  setSelection(selectionFor(catalog, agent, { model, permission }))
+                }
+                onEffortChange={(value) => setSelection({ ...selection, effort: value })}
+              />
+            </div>
+          </div>
+          <Button
+            type="submit"
+            id="delegate"
+            size="icon-lg"
+            className="rounded-full sm:size-10"
+            disabled={!enabled}
+            aria-label={action}
+            title={action}
+          >
             {waiting ? (
               <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />
             ) : (
-              <ArrowUp aria-hidden="true" />
+              <ArrowUp className="size-5" strokeWidth={2.5} aria-hidden="true" />
             )}
           </Button>
         </InputGroupAddon>

@@ -1,66 +1,76 @@
 import { API, id } from '../../packages/protocol/index.js';
-import { Remote, type Profile, type Request } from '../../packages/protocol/remote.js';
+import { Remote, type Request } from '../../packages/protocol/remote.js';
+import { renew, socketURL, type BrowserSession } from './session';
 
-type Config = Profile & { v: string; kind: string; url: string; password: string };
+type Notify = (state: 'online' | 'offline' | 'denied', text: string) => void;
+const day = 24 * 60 * 60 * 1000;
 type Pending = { resolve(value: unknown): void; reject(err: Error): void };
 
 /** Keep a single socket per pairing. Never replay a pending action on reconnect. */
 export class Connection {
   readonly remote: Remote;
+  readonly binding: string;
   private socket?: WebSocket;
   private retry?: number;
   private closed = false;
   private pending = new Map<string, Pending>();
   private ready = false;
+  private renewAt: number;
 
   constructor(
-    private config: Config,
-    private notify: (online: boolean, message: string) => void,
+    session: BrowserSession,
+    private notify: Notify,
   ) {
-    if (!crypto.subtle) throw Error('请使用受信任的 HTTPS 页面');
-    const url = new URL(config.url);
-    const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-    if (
-      config.v !== API ||
-      config.kind !== 'remote' ||
-      !config.peers ||
-      !config.name ||
-      !config.password ||
-      !config.library ||
-      url.host !== location.host ||
-      url.pathname !== '/ws' ||
-      url.search ||
-      url.hash ||
-      url.username ||
-      url.password ||
-      !(url.protocol === 'wss:' || (local && url.protocol === 'ws:'))
-    )
-      throw Error('请选择本服务签发的 Web 配对文件');
-    this.remote = new Remote(config, this.request);
+    this.binding = session.binding;
+    this.renewAt = session.remember ? Date.now() + day : Infinity;
+    this.remote = new Remote(session.profile, this.request);
+  }
+
+  // A WebSocket can extend the server's idle deadline but cannot set a new
+  // cookie. Refresh the persistent cookie on demand, once per active day.
+  private refreshCookie() {
+    if (Date.now() < this.renewAt) return;
+    this.renewAt = Infinity;
+    void renew(this.binding).then(
+      (valid) => {
+        if (this.closed) return;
+        if (!valid) {
+          this.close();
+          this.notify('denied', '登录已失效，请重新登录');
+          return;
+        }
+        this.renewAt = Date.now() + day;
+      },
+      () => {
+        // A temporary HTTP outage should not interrupt a live task.
+        this.renewAt = Date.now() + 60_000;
+      },
+    );
   }
 
   connect() {
     if (this.closed) return;
-    const { url, name, password } = this.config;
-    const ws = (this.socket = new WebSocket(url));
+    const ws = (this.socket = new WebSocket(socketURL));
     const timeout = window.setTimeout(() => ws.close(), 12_000);
-    ws.onopen = () => ws.send(JSON.stringify({ v: API, name, password }));
+    ws.onopen = () => ws.send(JSON.stringify({ v: API, session: this.binding }));
     ws.onmessage = (event) => {
-      if (this.closed) return;
+      if (this.closed || this.socket !== ws) return;
       let message;
       try {
         message = JSON.parse(event.data);
+        if (!this.ready) {
+          if (message.ready !== this.remote.cfg.name) throw Error();
+          window.clearTimeout(timeout);
+          this.ready = true;
+          this.notify('online', '');
+          return;
+        }
       } catch {
-        ws.close(4000);
+        this.close();
+        this.notify('denied', '无法验证账号信息，请检查 Key 和服务地址');
         return;
       }
-      if (!this.ready && message?.ready === name) {
-        window.clearTimeout(timeout);
-        this.ready = true;
-        this.notify(true, '');
-        return;
-      }
-      const cb = this.pending.get(message?.id);
+      const cb = this.pending.get(message.id);
       if (!cb) return;
       this.pending.delete(message.id);
       if (message.error) cb.reject(Error(message.error));
@@ -72,13 +82,18 @@ export class Connection {
       for (const cb of this.pending.values()) cb.reject(Error('连接已断开。请先查看任务历史再重试。'));
       this.pending.clear();
       if (this.closed) return;
-      this.notify(false, code === 4003 ? '配对失败，请重新选择配置' : '连接已断开，正在重试…');
-      if (code !== 4003) this.retry = window.setTimeout(() => this.connect(), 4000);
+      if (code === 4003 || code === 4009) {
+        this.notify('denied', '登录已失效，请重新登录');
+        return;
+      }
+      this.notify('offline', '连接已断开，正在重试…');
+      this.retry = window.setTimeout(() => this.connect(), 4000);
     };
   }
 
   close() {
     this.closed = true;
+    this.ready = false;
     window.clearTimeout(this.retry);
     this.socket?.close();
   }
@@ -104,6 +119,7 @@ export class Connection {
       });
       try {
         socket.send(frame);
+        this.refreshCookie();
       } catch (error) {
         window.clearTimeout(timeout);
         this.pending.delete(rid);

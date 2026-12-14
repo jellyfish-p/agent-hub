@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process';
 import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { userInfo } from 'node:os';
+import { basename, delimiter, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { discover, resolve } from '../../packages/agents/index.js';
 import { id } from '../../packages/protocol/index.js';
+import { initialPermission } from '../../packages/protocol/jobs.js';
 import { atomic, check, directory, errorText, load } from '../../packages/storage/common.js';
 import { Files } from '../../packages/storage/files.js';
 import { Jobs, live, now, safeSession, type Status } from '../../packages/storage/jobs.js';
@@ -45,6 +47,12 @@ function message(value: unknown) {
   return value;
 }
 
+function dimensions({ cols, rows }: Args) {
+  check(Number.isInteger(cols) && cols >= 2 && cols <= 600, 'Invalid terminal width');
+  check(Number.isInteger(rows) && rows >= 1 && rows <= 300, 'Invalid terminal height');
+  return { cols, rows };
+}
+
 export class Workstation {
   readonly files: Files;
   readonly jobs: Jobs;
@@ -80,24 +88,20 @@ export class Workstation {
   }
 
   private agents() {
-    const path = join(this.state, 'agent-defaults.json');
-    const prefs = existsSync(path) ? load(path) : {};
-    check(prefs && typeof prefs === 'object' && !Array.isArray(prefs), 'Invalid agent-defaults.json');
-    return Object.fromEntries(
-      Object.entries(this.catalog).map(([name, info]) => {
-        const pref = prefs[name] ?? {};
-        check(typeof pref === 'object' && !Array.isArray(pref), 'Invalid defaults for ' + name);
-        return [
-          name,
-          {
-            ...info,
-            default_model: pref.model ?? '',
-            default_effort: pref.effort ?? '',
-            ...(name === 'agy' ? { full_access: pref.full_access === true } : {}),
-          },
-        ];
-      }),
+    const agents = Object.fromEntries(
+      Object.entries(this.catalog).map(([name, info]) => [name, { ...info }]),
     );
+    if (agents.agy) {
+      const path = join(this.state, 'agent-defaults.json');
+      const prefs = existsSync(path) ? load(path) : {};
+      check(prefs && typeof prefs === 'object' && !Array.isArray(prefs), 'Invalid agent-defaults.json');
+      const agy = prefs.agy ?? {};
+      check(typeof agy === 'object' && !Array.isArray(agy), 'Invalid agy permissions');
+      agents.agy.full_access = agy.full_access === true;
+      if (agents.agy.full_access && agents.agy.supports_full_access)
+        agents.agy.permission_modes = [...agents.agy.permission_modes, 'full'];
+    }
+    return agents;
   }
 
   private attachments(prompt: string, attached: string[] = []) {
@@ -112,14 +116,14 @@ export class Workstation {
     return { prompt, images, files };
   }
 
-  private start(owner: string, kind: Status['kind'], args: Args) {
+  private start(owner: string, kind: Status['kind'] | 'shell', args: Args, web = false) {
     const active = this.jobs.active();
     check(active.length < 12, '12 local jobs already running');
     const jid = id();
     const status: Status = {
       id: jid,
       title: '',
-      kind,
+      kind: kind === 'shell' ? 'terminal' : kind,
       owner,
       device: this.name,
       started: now(),
@@ -128,7 +132,15 @@ export class Workstation {
       pid: null,
     };
     const spec: Args = { cwd: this.project };
-    if (kind === 'terminal') {
+    if (kind === 'shell') {
+      const shell = [process.env.SHELL, userInfo().shell, '/bin/sh'].find(
+        (path): path is string => !!path && isAbsolute(path) && executable(path),
+      );
+      check(shell, 'No local shell available');
+      Object.assign(spec, { shell, ...dimensions(args) });
+      status.title = basename(shell);
+      status.interactive = true;
+    } else if (kind === 'terminal') {
       const entries = this.commands();
       check(
         typeof args.command === 'string' && Object.hasOwn(entries, args.command),
@@ -168,17 +180,28 @@ export class Workstation {
         }
       }
       const [model, effort] = resolve(agent, entry, args, prev);
+      const modes: string[] = entry.permission_modes ?? [];
+      check(web || args.permission === undefined, 'Only the Web console can select permissions');
+      if (web && agent === 'codex') check(modes.length, '无法确认 Codex 权限，请刷新设备后重试');
+      const permission = web
+        ? (args.permission ?? prev?.permission ?? initialPermission(modes))
+        : undefined;
+      if (web && modes.length) check(permission, '请先选择权限模式');
+      if (permission !== undefined)
+        check(typeof permission === 'string' && modes.includes(permission), '该设备不支持所选权限模式');
       const { prompt, images, files } = this.attachments(input, args.files);
       const options: Args = {
         agent,
         model,
         effort,
+        permission,
         streaming: !!entry.streaming,
         supports_steer: !!entry.supports_steer,
       };
       if (agent === 'claude' && options.supports_steer)
         Object.assign(options, {
           transport: 'stream-json',
+          permission_prompt: !!entry.permission_prompt,
           steer_priorities: entry.steer_priorities ?? ['next'],
         });
       if (agent === 'agy') {
@@ -187,7 +210,7 @@ export class Workstation {
       }
       if (agent === 'ollama' && effort) spec.think = entry.think_values[model][effort];
       if (agent === 'opencode') spec.variant_mode = entry.variant_mode ?? 'suffix';
-      Object.assign(spec, options, { prompt, session, images, executable: entry.executable });
+      Object.assign(spec, options, { prompt, session, images, executable: entry.executable, web });
       Object.assign(status, options, {
         title: args.prompt.trim().slice(0, 70),
         parent,
@@ -257,12 +280,30 @@ export class Workstation {
     return this.jobs.read(id, offset);
   }
 
-  async route(actor: string, action: string, args: Args) {
+  async route(actor: string, action: string, args: Args, web = false) {
+    if (action.startsWith('shell.')) {
+      check(web, 'Web login required');
+      if (action === 'shell.open') return this.start(actor, 'shell', args);
+      if (action === 'shell.list') return this.jobs.shells(actor);
+      const st = this.jobs.status(args.id);
+      check(st.interactive && st.owner === actor, 'Unknown terminal window');
+      if (action === 'shell.read') return this.read(args);
+      if (action === 'shell.write' || action === 'shell.resize') {
+        const socket = this.jobs.socket(st.id);
+        check(st.state === 'running' && st.pid && socket, 'Terminal is not running');
+        if (action === 'shell.resize') return contact(socket, { op: 'resize', ...dimensions(args) });
+        const { data } = args;
+        check(typeof data === 'string' && data.length && data.length <= 16384, 'Invalid terminal input');
+        return contact(socket, { op: 'write', data });
+      }
+    }
+    if (action === 'job.read' || action === 'job.stop')
+      check(!this.jobs.status(args.id).interactive, 'Unknown job ID');
     if (action === 'agent.get' || action === 'agent.stop')
       check(this.jobs.status(args.id).kind === 'agent', 'Not an agent job');
     switch (action) {
       case 'catalog': {
-        if (args.refresh) this.catalog = await discover();
+        if (args.refresh) this.catalog = await discover(this.project);
         const agents = this.agents();
         for (const info of Object.values(agents)) {
           delete info.executable;
@@ -282,7 +323,22 @@ export class Workstation {
       case 'file.export':
         return this.files.export(args as { name: string; offset?: number });
       case 'agent.start':
-        return this.start(actor, 'agent', args);
+        return this.start(actor, 'agent', args, web);
+      case 'agent.approval':
+      case 'agent.approve': {
+        const st = this.jobs.status(args.id);
+        check(web && st.kind === 'agent' && st.owner === actor, '只有发起任务的 Web 账号可以审批');
+        check(
+          st.state === 'running' && st.approval_id && st.approval_id === args.approval_id,
+          '审批请求已结束',
+        );
+        const socket = this.jobs.socket(st.id);
+        check(socket, 'Runner offline.');
+        const request = { op: 'approval', key: st.approval_id };
+        if (action === 'agent.approval') return contact(socket, request);
+        check(typeof args.allow === 'boolean', 'Invalid approval decision');
+        return contact(socket, { ...request, allow: args.allow });
+      }
       case 'terminal.start':
         return this.start(actor, 'terminal', args);
       case 'agent.steer':
@@ -294,6 +350,7 @@ export class Workstation {
       case 'agent.get':
         return this.read(args);
       case 'job.stop':
+      case 'shell.close':
       case 'agent.stop': {
         const st = this.jobs.status(args.id);
         check(live(st.state), 'Job already ended');

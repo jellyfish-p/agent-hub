@@ -49,11 +49,11 @@ export async function seal(key: string, label: string, bytes: Uint8Array) {
   return b64(frame);
 }
 
-export async function open(key: string, label: string, blob: string) {
+export async function open(key: string | CryptoKey, label: string, blob: string) {
   const frame = unb64(blob);
   const raw = await crypto.subtle.decrypt(
     { name: 'AES-GCM', iv: frame.subarray(0, 12), additionalData: encoder.encode(label) },
-    await aes(key),
+    typeof key === 'string' ? await aes(key) : key,
     frame.subarray(12),
   );
   return new Uint8Array(raw);
@@ -63,7 +63,7 @@ export function pack(key: string, label: string, value: unknown) {
   return seal(key, label, encoder.encode(JSON.stringify(value)));
 }
 
-export async function unpack<T = any>(key: string, label: string, blob: string): Promise<T> {
+export async function unpack<T = any>(key: string | CryptoKey, label: string, blob: string): Promise<T> {
   return JSON.parse(decoder.decode(await open(key, label, blob)));
 }
 

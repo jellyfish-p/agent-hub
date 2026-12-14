@@ -20,9 +20,8 @@ const device = { device: s };
 const job = { ...device, id: s };
 const offset = z.int().nonnegative().optional();
 const files = { files: z.array(s).nullish(), local_paths: z.array(s).nullish() };
-const model = { model: s.nullish(), effort: s.nullish() };
-const prompt = { ...files, ...model, prompt: s };
-const spawn = { ...device, ...prompt, agent: s };
+const prompt = { ...files, prompt: s, effort: s.nullish() };
+const spawn = { ...device, ...prompt, agent: s, model: s.min(1) };
 const expand = (path: string) => (path.startsWith('~/') ? join(homedir(), path.slice(2)) : path);
 
 function save(name: string, data: Uint8Array) {
@@ -109,7 +108,7 @@ export async function mcp(config: Profile) {
   );
   tool(
     'agent_spawn',
-    'Start a task and return its ID. files are target temp IDs. local_paths are uploaded from this MCP host. Check capabilities before selecting model or effort.',
+    'Start a task and return its ID. files are target temp IDs. local_paths are uploaded from this MCP host. Check capabilities first. Every agent requires a model ID and an explicit effort whenever that model has selectable levels.',
     spawn,
     submit('agent.start'),
   );
@@ -146,8 +145,8 @@ export async function mcp(config: Profile) {
   );
   tool(
     'agent_resume',
-    'Continue a completed agent session under a new job ID. Omit model and effort to inherit.',
-    { ...job, ...prompt },
+    'Continue a completed agent session under a new job ID. Omit model and effort to reuse the previous selection. When changing models, supply an effort supported by the new model if adjustable.',
+    { ...job, ...prompt, model: s.nullish() },
     ({ id, ...args }) => submit('agent.start')({ ...args, parent: id }),
   );
   tool(

@@ -24,6 +24,7 @@ export function filename(name: unknown): string {
       Buffer.byteLength(name) <= 160 &&
       name !== '.' &&
       name !== '..' &&
+      // eslint-disable-next-line no-control-regex -- Reject ASCII control characters in filenames.
       !/[/\\:\x00-\x1f\x7f]/.test(name),
     'Invalid filename',
   );

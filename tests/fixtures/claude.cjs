@@ -11,6 +11,10 @@ async function main() {
   if (args.includes('--help')) {
     console.log('--input-format stream-json --output-format stream-json --verbose');
     console.log('--replay-user-messages --include-partial-messages');
+    console.log(
+      '--permission-mode <mode> (choices: "acceptEdits", "auto", "bypassPermissions", "dontAsk", "manual", "plan")',
+    );
+    console.log('--permission-prompt-tool <tool>');
     return console.log('--effort <level> (choices: low, medium, high, xhigh, max)');
   }
   const flag = (name) => args[args.indexOf(name) + 1];
@@ -56,6 +60,12 @@ async function main() {
   for await (const line of createInterface({ input: process.stdin })) {
     const req = JSON.parse(line);
     if (req.type === 'control_request') return;
+    if (req.type === 'control_response') {
+      assert.equal(req.response.request_id, 'review');
+      assert.equal(req.response.subtype, 'success');
+      writeFileSync('decision', JSON.stringify(req.response.response));
+      return end('reviewed');
+    }
     assert(req.type === 'user' && req.message.role === 'user' && req.uuid);
     const text = req.message.content
       .filter((p) => p.type === 'text')
@@ -65,6 +75,24 @@ async function main() {
     if (!first) {
       first = req.uuid;
       echo(req);
+      if (existsSync('review')) {
+        send({
+          type: 'control_request',
+          request_id: 'review',
+          request: {
+            subtype: 'can_use_tool',
+            tool_name: 'Bash',
+            tool_use_id: 'single',
+            input: { command: 'ls example' },
+            permission_suggestions: [{ type: 'setMode', mode: 'bypassPermissions' }],
+          },
+        });
+        if (existsSync('cancel')) {
+          send({ type: 'control_cancel_request', request_id: 'review' });
+          return end('cancelled');
+        }
+        continue;
+      }
       delta('secret', 'thinking_delta');
       delta('nested', 'text_delta', 'ignored');
       if (!text.startsWith('等待追加')) {

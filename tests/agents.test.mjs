@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { resolve, runAgent } from '../dist/packages/agents/index.js';
+import { discover, resolve, runAgent } from '../dist/packages/agents/index.js';
 import {
   agyOptions,
   claudeOptions,
@@ -62,42 +62,99 @@ function fixture(t, agent, script) {
   };
 }
 
-test('per-model effort, explicit resets and client presets', () => {
+test('Codex uses visible App Server models and requires explicit settings for new tasks', () => {
   const entry = codexOptions({
-    models: [
-      { slug: 'hidden', visibility: 'hide' },
+    data: [
+      { model: 'hidden', hidden: true, supportedReasoningEfforts: [{ reasoningEffort: 'max' }] },
+      { model: 'default' },
       {
-        slug: 'a',
-        supported_reasoning_levels: [{ effort: 'low' }, 'high'],
-        default_reasoning_level: 'low',
+        id: 'picker-a',
+        model: 'a',
+        displayName: 'Example A',
+        hidden: false,
+        supportedReasoningEfforts: ['low', 'high', 'low', 'default'].map((reasoningEffort) => ({
+          reasoningEffort,
+        })),
+        defaultReasoningEffort: 'low',
+        isDefault: true,
       },
-      { slug: 'b', supported_reasoning_levels: [] },
+      { id: 'b', supportedReasoningEfforts: [] },
+      { model: 'c', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] },
+      { model: 'b', supportedReasoningEfforts: [] },
     ],
   });
-  assert.deepEqual(entry.models, ['a', 'b']);
-  assert.deepEqual(entry.model_defaults, { a: 'low' });
-  const prior = { model: 'a', effort: 'high' };
-  assert.deepEqual(resolve('codex', entry, {}, prior), ['a', 'high']);
-  assert.deepEqual(resolve('codex', entry, { model: 'b' }, prior), ['b', '']);
-  assert.deepEqual(resolve('codex', entry, { effort: '' }, prior), ['a', '']);
+  assert.equal(entry.source, 'app-server');
+  assert.deepEqual(entry.models, ['a', 'b', 'c']);
+  assert.equal(entry.model_names.a, 'Example A');
+  assert.deepEqual(entry.efforts, ['low', 'high']);
+  assert.deepEqual(entry.model_efforts, { a: ['low', 'high'], b: [], c: ['high'] });
+  for (const key of ['model_defaults', 'default_model', 'default_effort'])
+    assert(!Object.hasOwn(entry, key));
+  const stale = { ...entry, default_model: 'a', default_effort: 'low' };
   for (const bad of [
-    { effort: ['low'] },
-    { model: '--help' },
-    { effort: 'high\n' },
+    {},
+    { effort: 'high' },
+    { model: '', effort: 'high' },
+    { model: 'a' },
+    { model: 'a', effort: '' },
+    { model: 'a', effort: ['low'] },
+    { model: '--help', effort: 'high' },
+    { model: 'a', effort: 'high\n' },
     { model: 'b', effort: 'high' },
   ])
-    assert.throws(() => resolve('codex', entry, bad));
+    assert.throws(() => resolve('codex', stale, bad), JSON.stringify(bad));
+  assert.deepEqual(resolve('codex', entry, { model: 'b' }), ['b', '']);
+  assert.deepEqual(resolve('codex', entry, { model: 'b', effort: '' }), ['b', '']);
+  const prior = { model: 'a', effort: 'high' };
+  assert.deepEqual(resolve('codex', stale, prior), ['a', 'high']);
+  assert.deepEqual(resolve('codex', stale, {}, prior), ['a', 'high']);
+  assert.deepEqual(resolve('codex', entry, { effort: 'low' }, prior), ['a', 'low']);
+  assert.deepEqual(resolve('codex', entry, { model: 'b' }, prior), ['b', '']);
+  assert.throws(() => resolve('codex', entry, { model: 'c' }, prior));
+  assert.throws(() => resolve('codex', entry, { model: '' }, prior));
+  assert.throws(() => resolve('codex', entry, { effort: '' }, prior));
+});
+
+test('Claude requires an explicit supported effort, including on model changes', () => {
   const claude = claudeOptions(
     '--effort (low, high, xhigh, max)',
     ['opus', 'claude-haiku-4-5'],
     '2.1.300',
   );
+  const prior = { model: 'opus', effort: 'high' };
+  assert.throws(() => resolve('claude', claude, { model: 'opus' }));
+  assert.deepEqual(resolve('claude', claude, prior), ['opus', 'high']);
+  assert.deepEqual(resolve('claude', claude, {}, prior), ['opus', 'high']);
+  assert.throws(() => resolve('claude', claude, { effort: '' }, prior));
+  assert.throws(() => resolve('claude', claude, { model: 'sonnet' }, prior));
   assert.deepEqual(claude.model_efforts['claude-haiku-4-5'], []);
+  for (const model of ['haiku', 'claude-haiku-4-5', 'claude-haiku-4-5-20251001']) {
+    assert.deepEqual(resolve('claude', claude, { model }, prior), [model, '']);
+    assert.throws(() => resolve('claude', claude, { model, effort: 'low' }));
+  }
   assert.throws(() => resolve('claude', claude, { model: 'claude-sonnet-4-6', effort: 'xhigh' }));
-  const agy = agyOptions('m-high\tHigh\nm-low\tLow\nn\tNormal');
+});
+
+test('agy accepts an explicit variant suffix and only inherits same-model effort', () => {
+  const agy = agyOptions('default\tDefault\nm-high\tHigh\nm-low\tLow\nn\tNormal');
+  assert.deepEqual(agy.models, ['m', 'n']);
   assert.deepEqual(agy.model_efforts, { m: ['low', 'high'], n: [] });
+  assert.throws(() => resolve('agy', agy, { model: 'm' }));
   assert.deepEqual(resolve('agy', agy, { model: 'm-high' }), ['m', 'high']);
   assert.throws(() => resolve('agy', agy, { model: 'm-high', effort: 'low' }));
+  const prior = { model: 'm', effort: 'high' };
+  assert.deepEqual(resolve('agy', agy, {}, prior), ['m', 'high']);
+  assert.deepEqual(resolve('agy', agy, { model: 'm-low' }, prior), ['m', 'low']);
+  assert.deepEqual(resolve('agy', agy, { model: 'n' }, prior), ['n', '']);
+});
+
+test('Gemini accepts manual model IDs without inventing an effort', () => {
+  const entry = { models: ['from-environment'], efforts: [] };
+  assert.throws(() => resolve('gemini', entry, {}));
+  assert.throws(() => resolve('gemini', entry, { model: 'default' }));
+  assert.throws(() => resolve('gemini', entry, { model: 'manual', effort: 'high' }));
+  assert.deepEqual(resolve('gemini', entry, { model: 'manual' }), ['manual', '']);
+  assert.deepEqual(resolve('gemini', entry, {}, { model: 'manual' }), ['manual', '']);
 });
 
 test('Gemini emits assistant messages only and rejects a truncated stream', async (t) => {
@@ -139,9 +196,18 @@ test('OpenCode maps flag and suffix variants and hides ignored text', async (t) 
     send({type:'text', part:{type:'text',text:'结束'}})
   `,
   );
+  const manual = openCodeOptions('', '--variant');
+  assert.throws(() => resolve('opencode', manual, { model: 'p/m' }));
+  assert.deepEqual(resolve('opencode', manual, { model: 'p/m', effort: 'high' }), ['p/m', 'high']);
   for (const help of ['--variant', '']) {
-    const entry = openCodeOptions('p/m#fast\np/m#deep', help);
+    const entry = openCodeOptions('default\np/m#default\np/m#fast\np/m#deep', help);
+    assert.deepEqual(entry.models, ['p/m']);
+    assert.deepEqual(entry.model_efforts['p/m'], ['fast', 'deep']);
+    assert.throws(() => resolve('opencode', entry, { effort: 'deep' }));
+    assert.throws(() => resolve('opencode', entry, { model: 'p/m' }));
+    assert.throws(() => resolve('opencode', entry, { model: 'p/m', effort: 'high' }));
     const [model, effort] = resolve('opencode', entry, { model: 'p/m', effort: 'deep' });
+    assert.deepEqual(resolve('opencode', entry, {}, { model, effort }), [model, effort]);
     const result = await runAgent({ ...spec, model, effort, variant_mode: entry.variant_mode }, hooks);
     assert.deepEqual(result, { answer: '你好\n结束', session: 'session' });
   }
@@ -155,6 +221,7 @@ test('older Codex and Claude fallbacks preserve sessions and prompts', async (t)
     `
     assert(args.includes('exec'))
     assert.equal(flag('resume'), 'previous')
+    assert.equal(flag('--model'), 'sample')
     assert.equal(flag('-c'), 'model_reasoning_effort="high"')
     assert.equal(fs.readFileSync(0, 'utf8'), 'hello')
     send({type:'thread.started', thread_id:'session'})
@@ -170,6 +237,7 @@ test('older Codex and Claude fallbacks preserve sessions and prompts', async (t)
     t,
     'claude',
     `
+    assert.equal(flag('--model'), 'sample')
     assert.equal(flag('--effort'), 'high')
     assert.equal(process.env.CLAUDE_CODE_EFFORT_LEVEL, 'high')
     assert.equal(flag('--resume'), 'previous')
@@ -207,6 +275,40 @@ test('stopping a blocked streaming CLI reaps its process', { timeout: 8000 }, as
   hooks.emit = () => abort.abort();
   await assert.rejects(runAgent(spec, hooks), { name: 'AbortError' });
   assert.throws(() => process.kill(status.pid, 0), { code: 'ESRCH' });
+});
+
+test('Ollama ignores the local thinking default and requires an installed model', async (t) => {
+  // Isolate all CLI probes while exercising discovery via the mock Ollama API.
+  const dir = mkdtempSync(join(tmpdir(), 'hub-probes-'));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  for (const name of ['codex', 'claude', 'agy', 'gemini', 'opencode', 'ollama'])
+    writeFileSync(join(dir, name), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url.endsWith('/api/tags'))
+      return Response.json({ models: [{ name: 'default' }, { name: 'toggle' }, { name: 'fixed' }] });
+    assert(url.endsWith('/api/show'));
+    const values = JSON.parse(init.body).model === 'toggle' ? ['default', true, false] : [false];
+    return Response.json({ thinking: { values, default: values.includes(true) } });
+  });
+  const path = process.env.PATH;
+  let entry;
+  try {
+    process.env.PATH = dir;
+    entry = (await discover()).ollama;
+  } finally {
+    process.env.PATH = path;
+  }
+  assert(!Object.hasOwn(entry, 'model_defaults'));
+  assert.deepEqual(entry.models, ['toggle', 'fixed']);
+  assert.deepEqual(entry.model_efforts, { toggle: ['on', 'off'], fixed: [] });
+  assert.equal(entry.think_values.toggle.off, false);
+  assert.throws(() => resolve('ollama', entry, {}));
+  assert.throws(() => resolve('ollama', entry, { model: 'not-installed' }));
+  assert.throws(() => resolve('ollama', entry, { model: 'toggle' }));
+  const prior = { model: 'toggle', effort: 'off' };
+  assert.deepEqual(resolve('ollama', entry, prior), ['toggle', 'off']);
+  assert.deepEqual(resolve('ollama', entry, {}, prior), ['toggle', 'off']);
+  assert.deepEqual(resolve('ollama', entry, { model: 'fixed' }, prior), ['fixed', '']);
 });
 
 test('Ollama preserves false, decodes split UTF-8 and skips thinking', async (t) => {

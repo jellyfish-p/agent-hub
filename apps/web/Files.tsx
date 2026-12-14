@@ -93,7 +93,15 @@ function FileRow({ file, children }: { file: FileItem; children: ReactNode }) {
   );
 }
 
-export function Files({ session, attach }: { session: Session; attach: (receipt: Receipt) => void }) {
+export function Files({
+  session,
+  displayName,
+  attach,
+}: {
+  session: Session;
+  displayName: string;
+  attach: (receipt: Receipt) => void;
+}) {
   const { remote, target, available, toast } = session;
   const [shared, setShared] = useState<SharedFile[]>([]);
   const [listing, setListing] = useState<Listing>();
@@ -142,7 +150,7 @@ export function Files({ session, attach }: { session: Session; attach: (receipt:
         if (share) await remote.publish(file.name, raw, progress);
         else await remote.send(target, file.name, raw, progress);
       }
-      setStatus(share ? '已加入加密共享库' : '文件已校验并保存到 ' + target);
+      setStatus(share ? '已加入加密共享库' : '文件已校验并保存到 ' + displayName);
     } catch (error) {
       setStatus('传输未完成');
       toast(message(error));
@@ -201,7 +209,7 @@ export function Files({ session, attach }: { session: Session; attach: (receipt:
                 onClick={act(async () => {
                   const { name, data } = await remote.readShared(f.id);
                   await remote.send(target, name, data);
-                  toast('已校验并保存到 ' + target);
+                  toast('已校验并保存到 ' + displayName);
                   refresh();
                 })}
               >

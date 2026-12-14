@@ -7,14 +7,35 @@ const photo = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAA
 const image = (name) => ({ name, mimeType: 'image/webp', buffer: photo });
 
 /** Exercise the embedded production bundle against paired test clients on loopback. */
-export async function browserChecks(url, profile, root) {
+export async function browserChecks(url, key, root, system, rotate) {
   await mkdir(root, { recursive: true });
   const browser = await chromium.launch();
   try {
-    const page = await browser.newPage({
+    const context = await browser.newContext({
       ignoreHTTPSErrors: true,
       viewport: { width: 1340, height: 830 },
     });
+    const page = await context.newPage();
+    const sessionCookie = async () =>
+      (await context.cookies(url)).find((c) => c.name === '__Host-agent-hub');
+    const storedKeys = () =>
+      page.evaluate(async () => {
+        const db = await new Promise((resolve, reject) => {
+          const open = indexedDB.open('agent-hub-web');
+          open.onsuccess = () => resolve(open.result);
+          open.onerror = () => reject(open.error);
+        });
+        try {
+          return await new Promise((resolve, reject) => {
+            const read = db.transaction('keys').objectStore('keys').getAll();
+            read.onsuccess = () =>
+              resolve(read.result.map((k) => k instanceof CryptoKey && !k.extractable));
+            read.onerror = () => reject(read.error);
+          });
+        } finally {
+          db.close();
+        }
+      });
     page.setDefaultTimeout(12_000);
     const errors = [];
     page.on('console', (entry) => {
@@ -25,8 +46,12 @@ export async function browserChecks(url, profile, root) {
     // Radix portals mount the options only while their trigger is open.
     const listbox = page.getByRole('listbox');
     const valueOf = (selector) => get(selector).getAttribute('data-value');
-    const select = async (selector, value) => {
+    const select = async (selector, value, screenshot) => {
       await get(selector).click();
+      if (screenshot) {
+        await listbox.waitFor();
+        await capture(screenshot);
+      }
       await listbox.locator(`[role="option"][data-value="${value}"]`).click();
       await listbox.waitFor({ state: 'hidden' });
       assert.equal(await valueOf(selector), value);
@@ -53,16 +78,119 @@ export async function browserChecks(url, profile, root) {
       if (screenshot) await get('#attachments').setInputFiles(image(screenshot));
       await delegate.click();
     };
-    const chooseAgent = async (agent, model, effort) => {
-      await select('#agent', agent);
-      await select('#model', model);
-      await select('#effort', effort);
+    const picker = get('#modelPicker');
+    const effortValue = () => get('#model').getAttribute('data-effort');
+    const closePicker = async () => {
+      await page.keyboard.press('Escape');
+      await picker.waitFor({ state: 'hidden' });
+    };
+    const openPicker = async () => {
+      await get('#model').click();
+      await picker.waitFor();
+      assert.equal(await picker.locator('[role="option"][data-value=""]').count(), 0);
+      assert.doesNotMatch(await picker.innerText(), /默认|跟随本机配置|建议|推荐|重置/);
+      assert.equal(await picker.getByRole('button', { name: '恢复默认思考强度' }).count(), 0);
+    };
+    const checkSelection = async (model, effort) => {
+      assert.equal(await valueOf('#model'), model);
+      const selected = picker.getByRole('option', { selected: true });
+      assert.equal(await selected.count(), model ? 1 : 0);
+      if (model) assert.equal(await selected.getAttribute('data-value'), model);
+      else assert.equal((await get('#model').innerText()).trim(), '选择模型');
+      assert.equal(await delegate.isEnabled(), !!model);
+
+      const current = await effortValue();
+      if (effort !== undefined) assert.equal(current, effort);
+      assert.equal(await picker.locator('[role="radio"][data-effort-option=""]').count(), 0);
+      const radios = picker.getByRole('radio');
+      const checked = picker.getByRole('radio', { checked: true });
+      if (await radios.count()) {
+        assert.equal(await checked.count(), 1);
+        assert.equal(await checked.getAttribute('data-effort-option'), current);
+        assert.equal(await checked.getAttribute('tabindex'), '0');
+      } else {
+        const persistent = picker.getByRole('button', { name: '持续思考', pressed: true });
+        assert.equal(current, (await persistent.count()) ? 'persistent' : '');
+      }
+    };
+    const chooseModel = async (model, { custom = false, effort = 'high', screenshot } = {}) => {
+      await openPicker();
+      if (custom) {
+        const input = picker.locator('#customModel');
+        await input.fill(model);
+        await input.press('Enter');
+        assert.equal(await input.inputValue(), '');
+      } else {
+        const option = picker.locator(`[role="option"][data-value="${model}"]`);
+        await option.waitFor();
+        if (screenshot) await capturePicker(screenshot + '-models');
+        await option.click();
+      }
+      assert.doesNotMatch(await picker.innerText(), /默认|建议|推荐|重置/);
+      await checkSelection(model, effort);
+    };
+    // Exercise each keyboard stop. The trigger must reflect the actual value
+    // sent to the client, even when a new model has fewer effort levels.
+    const chooseEffort = async (value) => {
+      const radios = picker.getByRole('radio');
+      await radios.first().waitFor();
+      const count = await radios.count();
+      const active = picker.locator('[role="radio"][tabindex="0"]');
+      await active.focus();
+      await page.keyboard.press('Home');
+      const levels = [await effortValue()];
+      assert(levels[0]);
+      for (let i = 1; i < count; i++) {
+        await page.keyboard.press('ArrowRight');
+        levels.push(await effortValue());
+      }
+      const index = levels.indexOf(value);
+      assert(index >= 0, 'Missing effort ' + value);
+      for (let i = count - 1; i > index; i--) await page.keyboard.press('ArrowLeft');
+      assert.equal(await effortValue(), value);
+      assert(await delegate.isEnabled());
+      assert.equal(
+        await picker
+          .locator(`[role="radio"][data-effort-option="${value}"]`)
+          .getAttribute('aria-checked'),
+        'true',
+      );
+      return levels;
+    };
+    const chooseHarness = async (agent, screenshot) => {
+      await select('#agent', agent, screenshot && screenshot + '-harness');
+      // Ensure the embedded relay actually serves the selected brand asset.
+      await get('#agent img').evaluate((icon) => icon.decode());
+      // Environment models and the installed Ollama catalog can vary by host.
+      await openPicker();
+      const options = picker.getByRole('option');
+      const first = (await options.count()) ? await options.first().getAttribute('data-value') : '';
+      if (agent === 'codex' || agent === 'agy') assert.equal(first, 'fixture-model');
+      if (agent === 'codex') {
+        assert.deepEqual(await options.evaluateAll((items) => items.map((item) => item.dataset.value)), [
+          'fixture-model',
+          'fixture-mini',
+        ]);
+        assert.match(await options.first().innerText(), /Fixture Main/);
+        assert.match(await get('#model').innerText(), /Fixture Main/);
+      }
+      const high = await picker.locator('[data-effort-option="high"]').count();
+      await checkSelection(first, high ? 'high' : undefined);
+      await closePicker();
+    };
+    const chooseAgent = async (agent, model, effort, screenshot) => {
+      await chooseHarness(agent, screenshot);
+      await chooseModel(model, { screenshot, effort });
+      const levels = await chooseEffort(effort);
+      if (screenshot) await capturePicker(screenshot + '-effort');
+      await closePicker();
+      return levels;
     };
     const waitOutput = (hasText) => output.filter({ hasText }).waitFor();
     // The first output may arrive while the same turn is still running.
     // Wait explicitly for the final state before checking the complete transcript.
     const finished = async () => {
-      await delegate.filter({ hasText: '继续对话' }).waitFor();
+      await get('#delegate[aria-label="继续对话"]').waitFor();
       return output.innerText();
     };
     const resize = (width, height) => page.setViewportSize({ width, height });
@@ -92,37 +220,125 @@ export async function browserChecks(url, profile, root) {
       await fits();
       await page.screenshot({ path: join(root, name + '.png'), animations: 'disabled' });
     };
+    const capturePicker = async (name) => {
+      await capture(name);
+      const { width, height } = page.viewportSize();
+      const box = await picker.boundingBox();
+      assert(
+        box &&
+          box.x >= -1 &&
+          box.y >= -1 &&
+          box.x + box.width <= width + 1 &&
+          box.y + box.height <= height + 1,
+        name + ' clipped',
+      );
+    };
+    const checkComposer = async () => {
+      const controls = ['#attachmentsButton', '#permission', '#agent', '#model', '#delegate'];
+      await fits('#prompt', ...controls);
+      const compact = page.viewportSize().width <= 390;
+      assert(await get('#agent img').isVisible());
+      assert.equal(await get('#agent > svg').isVisible(), !compact);
+      assert.equal((await get('#agent').innerText()).trim(), compact ? '' : 'Codex');
+      assert.match(await get('#agent').getAttribute('aria-label'), /Codex/);
+      const boxes = await Promise.all(controls.map((selector) => get(selector).boundingBox()));
+      if (compact) {
+        assert.equal(boxes[1].width, boxes[1].height);
+        assert.equal(boxes[2].width, boxes[2].height);
+      }
+      const send = boxes.at(-1);
+      assert(Math.abs(send.width - send.height) <= 1, 'Send button must be square');
+      assert.equal((await delegate.innerText()).trim(), '');
+      for (const [i, box] of boxes.slice(0, -1).entries()) {
+        assert(box.x + box.width <= boxes[i + 1].x + 1, controls[i] + ' overlaps adjacent control');
+        assert(
+          Math.abs(box.y + box.height / 2 - send.y - send.height / 2) <= 3,
+          controls[i] + ' wrapped outside the send row',
+        );
+      }
+    };
 
     await page.goto(url);
-    await get('#profile').waitFor({ state: 'attached' });
+    const signIn = async (token) => {
+      await get('#accessKey').fill(token);
+      await get('#loginButton').click();
+    };
+    await get('#accessKey').waitFor();
+    assert.equal(await get('#accessKey').getAttribute('type'), 'password');
+    assert.equal(await get('#rememberMe').getAttribute('aria-checked'), 'false');
     await capture('login');
     for (const [width, height] of [
       [768, 700],
       [320, 568],
     ]) {
       await resize(width, height);
-      await fits('#profileButton');
+      await fits('#accessKey', '#rememberMe', '#loginButton');
     }
     await capture('narrow-login');
-    const [picker] = await Promise.all([
-      page.waitForEvent('filechooser'),
-      get('#profileButton').click(),
-    ]);
-    await picker.setFiles({
-      name: 'invalid.json',
-      mimeType: 'application/json',
-      buffer: Buffer.from('{"url":"wss://example.org/ws"}'),
-    });
-    await get('#loginError').filter({ hasText: '请选择本服务签发的 Web 配对文件' }).waitFor();
-    await fits('#profileButton');
+    await signIn('ah2.web.' + 'A'.repeat(43));
+    await get('#loginError').filter({ hasText: '账号 Key 无效或已撤销' }).waitFor();
+    assert.equal(await get('#accessKey').inputValue(), '');
+    assert(!(await sessionCookie()));
+    await fits('#loginButton');
     await resize(1340, 830);
-    await get('#profile').setInputFiles(profile);
+    await signIn(key);
+    await get('#connection').filter({ hasText: '在线' }).waitFor();
+    const temporary = await sessionCookie();
+    assert(temporary?.httpOnly && temporary.secure && temporary.sameSite === 'Strict');
+    assert.equal(temporary.expires, -1);
+    assert.deepEqual(await storedKeys(), [true]);
+    await page.reload();
+    await get('#target[data-value="mac-a"]').waitFor();
     await select('#target', 'mac-a');
-    await chooseAgent('codex', 'fixture-model', 'high');
+    assert.equal(await get('#identity').innerText(), '账号 · web');
+    assert((await get('#target').innerText()).includes(system));
+    assert.deepEqual(
+      await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]),
+      [0, 0, ''],
+    );
+    await get('#prompt').fill('保留草稿');
+    await get('#renameDevice').click();
+    await get('#deviceAlias').fill('书房电脑');
+    await get('#saveDeviceAlias').click();
+    await get('#target').filter({ hasText: '书房电脑' }).waitFor();
+    assert.equal(await get('#prompt').inputValue(), '保留草稿');
+    assert.equal(await valueOf('#target'), 'mac-a');
+    assert((await get('#target').innerText()).includes(system));
+    assert.deepEqual(await chooseAgent('codex', 'fixture-model', 'high', 'desktop'), ['low', 'high']);
+    assert.equal(await valueOf('#permission'), 'ask');
+    assert.deepEqual(await options('#permission'), ['ask', 'auto', 'read-only', 'full']);
+    await select('#permission', 'auto', 'desktop-permissions');
+    assert.match(await get('#permission').innerText(), /替我审批/);
+    assert.equal(await get('#prompt').inputValue(), '保留草稿');
+    await chooseModel('fixture-model');
+    assert.equal(await effortValue(), 'high');
+    const persistentMode = picker.getByRole('button', { name: '持续思考' });
+    await persistentMode.click();
+    assert.equal(await effortValue(), 'persistent');
+    await persistentMode.click();
+    assert.equal(await effortValue(), 'high');
+    await persistentMode.click();
+    await closePicker();
+    await openPicker();
+    assert.equal(await persistentMode.getAttribute('aria-pressed'), 'true');
+    await persistentMode.click();
+    await checkSelection('fixture-model', 'high');
+    await picker.locator('[role="radio"][tabindex="0"]').press('Home');
+    assert.equal(await effortValue(), 'low');
+    await closePicker();
+    // Reopening and clicking the same model preserves a manual override.
+    await chooseModel('fixture-model', { effort: 'low' });
+    await picker.locator('[role="radio"][tabindex="0"]').press('End');
+    assert.equal(await effortValue(), 'high');
+    await chooseEffort('low');
+    await closePicker();
+    await checkComposer();
+    assert.equal(await valueOf('#permission'), 'auto');
+    assert.equal(await delegate.getAttribute('aria-label'), '派发任务');
     await submit('检查这个界面', '页面截图.webp');
     const first = await finished();
     assert(first.includes('页面截图.webp'));
-    assert(first.includes('[CLI model=fixture-model effort=high]'));
+    assert(first.includes('[CLI model=fixture-model effort=low]'));
     // Use the remaining height for the transcript, including when the tab
     // panel is taller than the task's contents.
     const fillsHeight = async (selector) => {
@@ -134,6 +350,7 @@ export async function browserChecks(url, profile, root) {
     await capture('desktop');
 
     const original = await taskId();
+    assert.match(await get('#jobMeta').innerText(), /替我审批/);
     await resize(768, 700);
     await get('#project').waitFor();
     await fits('#historyButton', '#target', '#prompt', '#delegate');
@@ -151,31 +368,187 @@ export async function browserChecks(url, profile, root) {
     await fits('#jobID', '#fresh');
     assert.equal(await taskId(), original);
     await get('#fresh').click();
-    await select('#model', '@@custom@@');
-    const custom = get('#customModel');
-    await custom.fill('custom-model-id');
+    assert.equal(await valueOf('#permission'), 'ask');
+    await resize(320, 640);
+    await select('#permission', 'read-only', 'mobile-permissions');
+    await submit('当前权限');
+    assert.equal(await finished(), 'read-only');
+    await select('#permission', 'ask');
+    await submit('测试权限请求');
+    const approval = get('#approval');
+    await approval.getByText(/npm test/).waitFor();
+    assert(await get('#permission').isDisabled());
+    const pendingId = await taskId();
+    await capture('mobile-approval');
+    await resize(1024, 700);
+    await get('#fresh').click();
+    await get('#history button[data-id="' + pendingId + '"]')
+      .filter({ hasText: '等待审批' })
+      .click();
+    await approval.getByText(/npm test/).waitFor();
+    await capture('desktop-approval');
+    await approval.getByRole('button', { name: '允许本次' }).click();
+    assert.match(await finished(), /已批准本次操作/);
+    await approval.waitFor({ state: 'hidden' });
+    await submit('测试权限请求');
+    await approval.getByRole('button', { name: '拒绝' }).click();
+    assert.match(await finished(), /已拒绝本次操作/);
+    await get('#fresh').click();
+    // Clip only the label, keeping the model ID and effort intact across resizes.
+    const modelLabel = get('#model > span:first-child');
+    for (const [id, direction] of [
+      ['GPT-6.3-astra-long-context', 'rtl'],
+      ['provider/gemini-4-pro-preview', 'rtl'],
+      ['claude-opus-5-5', 'rtl'],
+      ['anthropic/Claude-Sonnet-4-6', 'rtl'],
+      ['deepseek-v3-reasoner-large', 'ltr'],
+    ]) {
+      await resize(320, 700);
+      await chooseModel(id, { custom: true });
+      await closePicker();
+      const name = id.split('/').at(-1);
+      assert.equal(await modelLabel.textContent(), name);
+      for (const attr of ['title', 'aria-label'])
+        assert((await get('#model').getAttribute(attr)).includes(name));
+      assert.deepEqual(
+        await modelLabel.evaluate((el) => [
+          el.scrollWidth > el.clientWidth,
+          getComputedStyle(el).textOverflow,
+          getComputedStyle(el).direction,
+          getComputedStyle(el.firstElementChild ?? el).direction,
+        ]),
+        [true, 'ellipsis', direction, 'ltr'],
+      );
+      await resize(1024, 700);
+      assert(await modelLabel.evaluate((el) => el.scrollWidth <= el.clientWidth));
+      assert.equal(await valueOf('#model'), id);
+      assert.equal(await effortValue(), 'high');
+    }
+    await chooseModel('custom-model-id', { custom: true });
+    await chooseEffort('high');
+    await closePicker();
     assert(await delegate.isEnabled());
-    await select('#model', 'fixture-mini');
-    await custom.waitFor({ state: 'hidden' });
-    assert.notEqual(await valueOf('#effort'), 'high');
-    assert.deepEqual(await options('#effort'), ['', 'low']);
+    await chooseModel('fixture-mini', { effort: 'low' });
+    assert.equal(await persistentMode.count(), 0);
+    assert.deepEqual(await chooseEffort('low'), ['low']);
+    await closePicker();
+    await chooseModel('fixture-model');
+    await closePicker();
     await get('#jobID').fill(original);
     await get('#lookup button').click();
     assert.equal(await taskId(), original);
+    assert.equal(await valueOf('#permission'), 'auto');
     assert.equal(await valueOf('#model'), 'fixture-model');
-    assert.equal(await valueOf('#effort'), 'high');
+    assert.equal(await effortValue(), 'low');
     await waitOutput('页面截图.webp');
     assert.equal(await finished(), first);
 
     await tab('terminal');
     await resize(320, 568);
     await get('#rail').waitFor({ state: 'hidden' });
-    await fits('#command', '#launch');
-    await select('#command', 'verify');
-    await get('#launch').click();
-    await waitOutput('build passed');
-    await fillsHeight('#terminalForm');
-    await capture('terminal');
+    await fits('#newShell', '#target', '#renameDevice');
+    await get('#renameDevice').click();
+    await fits('#deviceAlias', '#saveDeviceAlias');
+    await capture('rename');
+    await get('#resetDeviceAlias').click();
+    await get('#saveDeviceAlias').click();
+    await get('#target').filter({ hasText: 'mac-a' }).waitFor();
+    const dialog = page.getByRole('alertdialog');
+    const opened = new Set();
+    const shellRow = (id) => get(`#history button[data-id="${id}"]`);
+    const screen = (id, ready) => get(`#shellView[data-id="${id}"] #shellScreen[data-ready="${ready}"]`);
+    const printed = (text) => get('#shellScreen .xterm-rows').filter({ hasText: text }).waitFor();
+    const newShell = async (previous) => {
+      await get('#newShell').click();
+      const id = await get(
+        `#shellView[data-id]:not([data-id=""]):not([data-id="${previous}"])`,
+      ).getAttribute('data-id');
+      assert.match(id, /^[a-f0-9]{32}$/);
+      opened.add(id);
+      await screen(id, true).waitFor();
+      return id;
+    };
+    const enter = async (line) => {
+      await get('#shellScreen[data-ready="true"] .xterm-helper-textarea').focus();
+      await page.keyboard.type(line);
+      await page.keyboard.press('Enter');
+    };
+    const closeShell = async (id) => {
+      await get('#closeShell').click();
+      await dialog.getByRole('button', { name: '关闭窗口', exact: true }).click();
+      await screen(id, false).waitFor();
+      opened.delete(id);
+    };
+    try {
+      const a = await newShell();
+      // Match expanded output, not the terminal's echo of the keystrokes.
+      await enter('tag=first');
+      await enter('echo "$tag-live"; sleep 30');
+      await printed('first-live');
+      await page.keyboard.press('Control+c');
+      await enter('echo "$tag-ok"');
+      await printed('first-ok');
+      await fits('#newShell', '#closeShell', '#historyButton');
+      await fillsHeight('#shellView');
+      await capture('terminal');
+      await page.reload();
+      await get('#target[data-value="mac-a"]').waitFor();
+      await tab('terminal');
+      await screen(a, true).waitFor();
+      await printed('first-ok');
+      await enter('echo "$tag-reload"');
+      await printed('first-reload');
+
+      await resize(1024, 700);
+      const b = await newShell(a);
+      await enter('tag=second');
+      await enter('echo "$tag-live"');
+      await printed('second-live');
+      await shellRow(b).waitFor();
+      assert.equal(await get('#history button').count(), 2);
+      await capture('terminal-desktop');
+      await shellRow(a).click();
+      await screen(a, true).waitFor();
+      await printed('first-ok');
+      await enter('echo "$tag-back"');
+      await printed('first-back');
+      await get('#closeShell').click();
+      await dialog.getByRole('button', { name: '取消' }).click();
+      await screen(a, true).waitFor();
+      await closeShell(a);
+
+      await get('#jobID').fill(b);
+      await get('#lookup button').click();
+      await screen(b, true).waitFor();
+      await printed('second-live');
+      await enter('exit');
+      await screen(b, false).waitFor();
+      opened.delete(b);
+      await get('#jobID').fill(a.slice(0, 7));
+      await get('#lookup button').click();
+      await screen(a, false).waitFor();
+      await printed('first-back');
+      assert(await get('#shellScreen .xterm-helper-textarea').evaluate((el) => el.readOnly));
+      assert.equal(await get('#closeShell').count(), 0);
+      assert.doesNotMatch(await get('#shellScreen .xterm-rows').innerText(), /second-live/);
+    } finally {
+      // The PTY runners survive page closure, even if an assertion fails.
+      if (opened.size) {
+        await resize(1024, 700);
+        await page.keyboard.press('Escape');
+        for (const id of opened) {
+          try {
+            const close = get(`#shellView[data-id="${id}"] #closeShell:enabled`);
+            if (!(await close.isVisible())) await shellRow(id).click({ timeout: 3000 });
+            await close.waitFor({ timeout: 2500 });
+            await closeShell(id);
+          } catch {
+            // Try the remaining windows without hiding the original failure.
+          }
+        }
+      }
+    }
+    await resize(320, 568);
 
     await tab('files');
     await get('#share').setInputFiles(image('browser.webp'));
@@ -186,7 +559,6 @@ export async function browserChecks(url, profile, root) {
     await shared.getByRole('button', { name: '发到电脑', exact: true }).click();
     await get('#temp').getByText('browser.webp', { exact: true }).waitFor();
     const remove = shared.getByRole('button', { name: '移除', exact: true });
-    const dialog = page.getByRole('alertdialog');
     await remove.click();
     await dialog.filter({ hasText: 'browser.webp' }).waitFor();
     await dialog.getByRole('button', { name: '取消' }).click();
@@ -204,14 +576,15 @@ export async function browserChecks(url, profile, root) {
     ]);
     assert.deepEqual(await readFile(await download.path()), photo);
     await tab('agent');
-    await fits('#agent', '#model', '#effort', '#prompt', '#delegate');
+    await checkComposer();
     await resize(390, 844);
     await fillsHeight('#agentForm');
     await capture('narrow');
 
     await select('#target', 'mac-b');
     await page.getByText('交给 mac-b 处理').waitFor();
-    await chooseAgent('codex', 'fixture-mini', 'low');
+    await chooseAgent('codex', 'fixture-mini', 'low', 'narrow');
+    await checkComposer();
     await submit('检查窄屏布局');
     const narrow = await finished();
     assert(narrow.includes('检查窄屏布局'));
@@ -220,9 +593,10 @@ export async function browserChecks(url, profile, root) {
     await get('#fresh').click();
     await submit('等待追加，先跑基础检查');
     await waitOutput('正在检查文件');
-    await delegate.filter({ hasText: '追加指令' }).waitFor();
+    await get('#delegate[aria-label="追加指令"]').waitFor();
+    assert(await get('#agent').isDisabled());
     assert(await get('#model').isDisabled());
-    assert(await get('#effort').isDisabled());
+    assert.equal(await get('#prompt').evaluate((el) => getComputedStyle(el.parentElement).opacity), '1');
     const codex = await taskId();
     await get('#prompt').fill('请按最新截图调整布局');
     await get('#attachments').setInputFiles(image('最新截图.webp'));
@@ -237,8 +611,11 @@ export async function browserChecks(url, profile, root) {
     assert(!transcript.includes('PRIVATE_TEST'));
 
     await get('#fresh').click();
-    await chooseAgent('agy', 'fixture-model', 'high');
-    assert.deepEqual(await options('#effort'), ['', 'low', 'high']);
+    await chooseHarness('agy');
+    assert.deepEqual(await options('#permission'), ['ask', 'sandbox', 'deny']);
+    await select('#permission', 'sandbox');
+    // The harness switch alone must produce a complete, sendable selection.
+    assert.equal(await effortValue(), 'high');
     await submit('检查响应式布局');
     await waitOutput('进行中');
     const agy = await taskId();
@@ -249,7 +626,34 @@ export async function browserChecks(url, profile, root) {
     assert.equal(await taskId(), agy);
 
     await get('#fresh').click();
+    await chooseHarness('ollama');
+    assert.match(await get('#permission').getAttribute('aria-label'), /仅对话/);
+    await chooseHarness('gemini');
+    assert.deepEqual(await options('#permission'), ['default', 'auto_edit', 'yolo']);
+    await chooseModel('fixture-gemini', { custom: true, effort: '' });
+    await closePicker();
+    await chooseHarness('opencode');
+    assert.deepEqual(await options('#permission'), ['default', 'auto']);
+    await chooseModel('provider/fixture-model', { custom: true });
+    await chooseEffort('medium');
+    await closePicker();
     await chooseAgent('claude', 'sonnet', 'high');
+    assert.deepEqual(await options('#permission'), [
+      'default',
+      'auto',
+      'acceptEdits',
+      'plan',
+      'dontAsk',
+      'bypassPermissions',
+    ]);
+    await select('#permission', 'acceptEdits', 'claude-permissions');
+    await chooseModel('haiku', { effort: '' });
+    await closePicker();
+    await chooseModel('claude-haiku-4-5', { custom: true, effort: '' });
+    await closePicker();
+    await chooseModel('sonnet');
+    await chooseEffort('high');
+    await closePicker();
     await submit('等待追加，先检查页面布局');
     await waitOutput('正在检查页面');
     await get('#priority').waitFor();
@@ -261,6 +665,32 @@ export async function browserChecks(url, profile, root) {
     await delegate.click();
     assert((await finished()).includes('已收到 later 指令'));
     assert(!(await get('#priority').isVisible()));
+    // Restarting with a rotated key must reject the old session on reconnect.
+    const rotated = await rotate();
+    await get('#loginError').filter({ hasText: '登录已失效，请重新登录' }).waitFor();
+    await get('#work').waitFor({ state: 'detached' });
+    await get('#rememberMe').check();
+    await signIn(rotated);
+    await get('#connection').filter({ hasText: '在线' }).waitFor();
+    const persistent = await sessionCookie();
+    assert(persistent?.httpOnly && persistent.secure && persistent.sameSite === 'Strict');
+    assert(Math.abs(persistent.expires - Date.now() / 1000 - 30 * 86400) < 60);
+    assert(temporary.value !== persistent.value);
+    assert.deepEqual(await storedKeys(), [true]);
+    await resize(1024, 700);
+    const second = await context.newPage();
+    await second.goto(url);
+    await second.locator('#connection').filter({ hasText: '在线' }).waitFor();
+    await page.bringToFront();
+    await get('#logout').click();
+    await second.locator('#accessKey').waitFor();
+    await second.close();
+    await get('#loginButton:enabled').waitFor();
+    assert(!(await sessionCookie()));
+    assert.deepEqual(await storedKeys(), []);
+    await page.reload();
+    await get('#accessKey').waitFor();
+    assert.equal(await get('#accessKey').inputValue(), '');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

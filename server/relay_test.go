@@ -17,24 +17,18 @@ import (
 func testDevices() map[string]device {
 	devices := make(map[string]device)
 	for _, name := range []string{"mac-a", "mac-b", "web"} {
-		kind := "computer"
+		kind, box := "computer", ""
 		if name == "web" {
-			kind = "remote"
+			kind, box = "remote", strings.Repeat("A", 48)
 		}
-		devices[name] = device{Kind: kind, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte("secret-"+name)))}
+		devices[name] = device{Kind: kind, Box: box, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte("secret-"+name)))}
 	}
 	return devices
 }
 
-func testServer(t *testing.T) string {
+func testServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	lib, err := openLibrary(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(newHub(testDevices(), lib))
-	t.Cleanup(func() { srv.Close(); lib.root.Close() })
-	return "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+	return browserRelay(t, t.TempDir(), testDevices())
 }
 
 func send(t *testing.T, c *websocket.Conn, obj any) {
@@ -57,11 +51,15 @@ func recv(t *testing.T, c *websocket.Conn) map[string]any {
 	return msg
 }
 
-func login(t *testing.T, url string, who hello, expected websocket.StatusCode) *websocket.Conn {
+func login(t *testing.T, srv *httptest.Server, who hello, expected websocket.StatusCode) *websocket.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	c, _, err := websocket.Dial(ctx, url, nil)
+	if who.Name == "web" && expected == 0 {
+		cookie, binding := issueBrowserSession(t, srv, nil, false)
+		return browserSocket(t, srv, cookie, binding)
+	}
+	c, _, err := websocket.Dial(ctx, srv.URL+"/ws", &websocket.DialOptions{HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,20 +77,20 @@ func login(t *testing.T, url string, who hello, expected websocket.StatusCode) *
 }
 
 func TestPairing(t *testing.T) {
-	url := testServer(t)
-	c, resp, err := websocket.Dial(t.Context(), url, &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {"https://other.example"}}})
+	srv := testServer(t)
+	c, resp, err := websocket.Dial(t.Context(), srv.URL+"/ws", &websocket.DialOptions{HTTPClient: srv.Client(), HTTPHeader: http.Header{"Origin": {"https://other.example"}}})
 	if err == nil || resp == nil || resp.StatusCode != 403 {
 		if c != nil {
 			c.CloseNow()
 		}
 		t.Fatalf("wrong Origin not refused, got %v, %v", resp, err)
 	}
-	login(t, url, hello{protocolVersion, "web", "incorrect", false}, 4003)
-	login(t, url, hello{protocolVersion, "web", "secret-web", true}, 4009)
-	login(t, url, hello{protocolVersion, "mac-a", "secret-mac-a", true}, 0)
-	login(t, url, hello{protocolVersion, "mac-a", "secret-mac-a", true}, 4009)
+	login(t, srv, hello{Version: protocolVersion, Name: "web", Password: "incorrect", Serve: false}, 4003)
+	login(t, srv, hello{Version: protocolVersion, Name: "web", Password: "secret-web", Serve: true}, 4003)
+	login(t, srv, hello{Version: protocolVersion, Name: "mac-a", Password: "secret-mac-a", Serve: true}, 0)
+	login(t, srv, hello{Version: protocolVersion, Name: "mac-a", Password: "secret-mac-a", Serve: true}, 4009)
 	// A device may host jobs and simultaneously open a separate MCP controller.
-	control := login(t, url, hello{protocolVersion, "mac-a", "secret-mac-a", false}, 0)
+	control := login(t, srv, hello{Version: protocolVersion, Name: "mac-a", Password: "secret-mac-a", Serve: false}, 0)
 	send(t, control, message{Op: "devices", ID: strings.Repeat("a", 32)})
 	list := recv(t, control)["data"].([]any)
 	if len(list) != 2 || list[0].(map[string]any)["online"] != true || list[1].(map[string]any)["online"] != false {
@@ -101,17 +99,22 @@ func TestPairing(t *testing.T) {
 }
 
 func TestForwardAndDisconnect(t *testing.T) {
-	url := testServer(t)
-	src := login(t, url, hello{protocolVersion, "web", "secret-web", false}, 0)
-	dst := login(t, url, hello{protocolVersion, "mac-a", "secret-mac-a", true}, 0)
-	other := login(t, url, hello{protocolVersion, "mac-b", "secret-mac-b", true}, 0)
+	srv := testServer(t)
+	src := login(t, srv, hello{Version: protocolVersion, Name: "web", Password: "secret-web", Serve: false}, 0)
+	dst := login(t, srv, hello{Version: protocolVersion, Name: "mac-a", Password: "secret-mac-a", Serve: true}, 0)
+	other := login(t, srv, hello{Version: protocolVersion, Name: "mac-b", Password: "secret-mac-b", Serve: true}, 0)
 	first := strings.Repeat("a", 32)
 	second := strings.Repeat("b", 32)
 	for _, id := range []string{first, second} {
 		send(t, src, message{Op: "peer", ID: id, To: "mac-a", Data: "opaque"})
-		if call := recv(t, dst); call["op"] != "call" || call["sender"] != "web" || call["data"] != "opaque" || call["id"] != id {
+		if call := recv(t, dst); call["op"] != "call" || call["web"] != true || call["sender"] != "web" || call["data"] != "opaque" || call["id"] != id {
 			t.Fatal(call)
 		}
+	}
+	id := strings.Repeat("d", 32)
+	send(t, other, map[string]any{"op": "peer", "id": id, "to": "mac-a", "web": true, "data": "opaque"})
+	if call := recv(t, dst); call["web"] != false || call["sender"] != "mac-b" {
+		t.Fatal(call)
 	}
 	// A different socket cannot answer a request or steal its ID.
 	send(t, other, message{Op: "reply", ID: first, Data: "wrong"})
@@ -131,7 +134,7 @@ func TestForwardAndDisconnect(t *testing.T) {
 	if resp := recv(t, src); resp["error"] != "Device offline" {
 		t.Fatal(resp)
 	}
-	login(t, url, hello{protocolVersion, "mac-a", "secret-mac-a", true}, 0)
+	login(t, srv, hello{Version: protocolVersion, Name: "mac-a", Password: "secret-mac-a", Serve: true}, 0)
 }
 
 func TestProfile(t *testing.T) {
@@ -187,8 +190,8 @@ func TestEmbeddedWeb(t *testing.T) {
 }
 
 func TestLibraryOverSocket(t *testing.T) {
-	url := testServer(t)
-	web := login(t, url, hello{protocolVersion, "web", "secret-web", false}, 0)
+	srv := testServer(t)
+	web := login(t, srv, hello{Version: protocolVersion, Name: "web", Password: "secret-web", Serve: false}, 0)
 	fileID := strings.Repeat("c", 32)
 	clientID := strings.Repeat("d", 32)
 	zero := 0
@@ -205,14 +208,14 @@ func TestLibraryOverSocket(t *testing.T) {
 }
 
 func TestVersionRequired(t *testing.T) {
-	url := testServer(t)
+	srv := testServer(t)
 	for _, version := range []string{"", "unknown"} {
 		cfg := profile{Version: version, URL: "wss://relay.example/ws", Devices: testDevices()}
 		if _, err := cfg.validate(); err == nil {
 			t.Errorf("accepted server profile with version %q", version)
 		}
-		login(t, url, hello{version, "web", "secret-web", false}, 4003)
-		login(t, url, hello{version, "mac-a", "secret-mac-a", true}, 4003)
+		login(t, srv, hello{Version: version, Name: "web", Password: "secret-web", Serve: false}, 4003)
+		login(t, srv, hello{Version: version, Name: "mac-a", Password: "secret-mac-a", Serve: true}, 4003)
 	}
-	login(t, url, hello{"a2", "mac-a", "secret-mac-a", true}, 0)
+	login(t, srv, hello{Version: "a2", Name: "mac-a", Password: "secret-mac-a", Serve: true}, 0)
 }

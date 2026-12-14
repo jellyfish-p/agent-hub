@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDown, Bot, Copy, MonitorOff, Plus, Square, Terminal } from 'lucide-react';
+import { ArrowDown, Bot, Copy, MonitorOff, Plus, Square } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
-import { cn } from '@/lib/utils';
 import {
   labels,
   live,
@@ -15,9 +14,12 @@ import {
   type Tab,
 } from './types';
 import { watch } from './watch';
+import { ApprovalPanel } from './ApprovalPanel';
+import { permissionLabel } from './PermissionPicker';
 
 type Props = {
   session: Session;
+  displayName: string;
   job?: Job;
   tab: Tab;
   onChange: (job: Job) => void;
@@ -28,7 +30,7 @@ function atEnd(output: HTMLElement) {
   return output.scrollHeight - output.scrollTop - output.clientHeight < 40;
 }
 
-export function JobDisplay({ session, job, tab, onChange, fresh }: Props) {
+export function JobDisplay({ session, displayName, job, tab, onChange, fresh }: Props) {
   const { remote, target, available, toast } = session;
   const output = useRef<HTMLPreElement>(null);
   const [showTail, setShowTail] = useState(false);
@@ -38,7 +40,7 @@ export function JobDisplay({ session, job, tab, onChange, fresh }: Props) {
   const id = job?.id;
 
   useEffect(() => {
-    if (!available || !id || tab === 'files') return;
+    if (!available || !id || tab !== 'agent') return;
     let version: string | undefined;
     return watch(async (signal) => {
       // The first read after reconnect always asks for missing bytes immediately.
@@ -88,11 +90,11 @@ export function JobDisplay({ session, job, tab, onChange, fresh }: Props) {
   }
 
   if (!job) {
-    const Icon = !available ? MonitorOff : tab === 'agent' ? Bot : Terminal;
+    const Icon = !available ? MonitorOff : Bot;
     return (
       <>
         <h2 id="jobTitle" className="text-lg font-semibold sm:text-xl">
-          {tab === 'agent' ? '新任务' : '新终端'}
+          新任务
         </h2>
         <Empty id="blank" className="flex-auto px-0 py-4">
           <EmptyHeader className="w-full max-w-sm">
@@ -103,25 +105,23 @@ export function JobDisplay({ session, job, tab, onChange, fresh }: Props) {
               <Icon className="size-7" aria-hidden="true" />
             </EmptyMedia>
             <EmptyTitle id="blankTitle" className="max-w-full text-xl font-semibold wrap-anywhere">
-              {!available
-                ? '目标电脑离线'
-                : tab === 'agent'
-                  ? '交给 ' + target + ' 处理'
-                  : '在 ' + target + ' 上运行命令'}
+              {!available ? '目标电脑离线' : '交给 ' + displayName + ' 处理'}
             </EmptyTitle>
             <EmptyDescription id="hint" className="text-balance">
               {!available
                 ? '启动电脑客户端后会自动连接。'
-                : tab === 'agent'
-                  ? '选择模型和思考强度，添加参考文件或直接输入任务。'
-                  : '后台进程可独立运行。从任务历史中选择终端，随时查看输出。'}
+                : '选择模型和思考强度，添加参考文件或直接输入任务。'}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
       </>
     );
   }
-  const state = job.streaming && job.state === 'running' ? '实时输出' : labels[job.state];
+  const state = job.approval_id
+    ? '等待审批'
+    : job.streaming && job.state === 'running'
+      ? '实时输出'
+      : labels[job.state];
   return (
     <>
       <div className="flex items-center gap-2">
@@ -152,7 +152,8 @@ export function JobDisplay({ session, job, tab, onChange, fresh }: Props) {
         className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs wrap-anywhere text-muted-foreground"
       >
         <Badge variant={job.state === 'failed' ? 'destructive' : 'secondary'}>{state}</Badge>
-        <span>{job.agent || '终端'}</span>
+        <span>{job.agent}</span>
+        {job.permission && job.agent && <span>{permissionLabel(job.agent, job.permission)}</span>}
         <code>{job.id.slice(0, 10)}</code>
         {job.pid && <span>PID {job.pid}</span>}
         <Button
@@ -179,12 +180,7 @@ export function JobDisplay({ session, job, tab, onChange, fresh }: Props) {
         <pre
           ref={output}
           id="output"
-          className={cn(
-            'absolute inset-0 overflow-auto overscroll-contain whitespace-pre-wrap wrap-anywhere focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
-            job.kind === 'terminal'
-              ? 'rounded-xl bg-primary p-4 font-mono text-sm leading-6 text-primary-foreground sm:p-5'
-              : 'py-2 font-sans text-sm leading-relaxed sm:text-base sm:leading-7',
-          )}
+          className="absolute inset-0 overflow-auto overscroll-contain whitespace-pre-wrap wrap-anywhere focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring py-2 font-sans text-sm leading-relaxed sm:text-base sm:leading-7"
           role="log"
           aria-label="任务输出"
           tabIndex={0}
@@ -206,6 +202,9 @@ export function JobDisplay({ session, job, tab, onChange, fresh }: Props) {
           <ArrowDown aria-hidden="true" />
         </Button>
       </div>
+      {job.approval_id && tab === 'agent' && (
+        <ApprovalPanel key={job.approval_id} job={job} session={session} />
+      )}
     </>
   );
 }

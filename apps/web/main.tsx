@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Connection } from './connection';
+import { forget, restore, signIn, signOut, type BrowserSession } from './session';
 import { Login } from './Login';
-import { Workspace } from './Workspace';
 import { message, type Device } from './types';
 import { watch } from './watch';
 import { Toaster } from '@/components/ui/sonner';
@@ -10,38 +10,101 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { toast } from 'sonner';
 import './style.css';
 
+const Workspace = lazy(() => import('./Workspace').then(({ Workspace }) => ({ default: Workspace })));
+
+function Loading({ children }: { children: string }) {
+  return (
+    <main
+      className="grid min-h-dvh place-items-center bg-muted text-sm text-muted-foreground"
+      role="status"
+    >
+      {children}
+    </main>
+  );
+}
+
 function App() {
   const current = useRef<Connection | null>(null);
-  const pairing = useRef(0);
+  const [restoring, setRestoring] = useState(true);
+  const [pending, setPending] = useState(false);
   const [connection, setConnection] = useState<Connection>();
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState('');
-  async function pair(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.currentTarget.files?.[0];
-    event.currentTarget.value = '';
-    if (!file) return;
-    const attempt = ++pairing.current;
-    current.current?.close();
-    setError('正在配对…');
-    try {
-      const config = JSON.parse(await file.text());
-      if (attempt !== pairing.current) return;
-      const link = new Connection(config, (online, text) => {
-        setConnected(online);
-        setError(text);
-        if (online) setConnection(link);
+
+  function connect(session: BrowserSession) {
+    const link = new Connection(session, (state, text) => {
+      if (current.current !== link) return;
+      setConnected(state === 'online');
+      setError(text);
+      if (state === 'denied') {
+        current.current = null;
+        link.close();
+        setConnection(undefined);
+        void forget(link.binding).catch(() => {});
+      }
+    });
+    current.current = link;
+    link.connect();
+    setConnection(link);
+  }
+
+  useEffect(() => {
+    let active = true;
+    void restore()
+      .then((session) => {
+        if (active && session) connect(session);
+      })
+      .catch((error) => {
+        if (active) setError(message(error));
+      })
+      .finally(() => {
+        if (active) setRestoring(false);
       });
-      current.current = link;
-      link.connect();
+    return () => {
+      active = false;
+      current.current?.close();
+      current.current = null;
+    };
+  }, []);
+
+  async function login(key: string, remember: boolean) {
+    if (pending) return;
+    setPending(true);
+    setError('');
+    try {
+      connect(await signIn(key, remember));
     } catch (error) {
-      if (attempt === pairing.current) setError(message(error));
+      setError(message(error));
+    } finally {
+      setPending(false);
     }
   }
-  useEffect(() => () => current.current?.close(), []);
-  if (!connection) return <Login error={error} onFile={pair} />;
+
+  async function logout() {
+    const link = current.current;
+    if (!link) return;
+    current.current = null;
+    link.close();
+    setConnection(undefined);
+    setConnected(false);
+    setError('');
+    setPending(true);
+    try {
+      await signOut(link.binding);
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  if (restoring) return <Loading>正在恢复登录…</Loading>;
+  if (!connection) return <Login error={error} pending={pending} onLogin={login} />;
   return (
     <TooltipProvider delayDuration={350}>
-      <Devices connection={connection} connected={connected} toast={toast} />
+      <Suspense fallback={<Loading>正在打开控制台…</Loading>}>
+        <Devices connection={connection} connected={connected} toast={toast} logout={logout} />
+      </Suspense>
       <Toaster position="top-center" duration={3200} />
     </TooltipProvider>
   );
@@ -51,10 +114,12 @@ function Devices({
   connection,
   connected,
   toast,
+  logout,
 }: {
   connection: Connection;
   connected: boolean;
   toast: (value: string) => void;
+  logout: () => void;
 }) {
   const [devices, setDevices] = useState<Device[]>([]);
   const [target, setTarget] = useState('');
@@ -85,6 +150,7 @@ function Devices({
       choose={setTarget}
       refreshDevices={() => setRefresh((n) => n + 1)}
       toast={toast}
+      logout={logout}
     />
   );
 }

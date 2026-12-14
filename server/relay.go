@@ -2,13 +2,9 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -25,21 +21,25 @@ const (
 var validID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
 type hello struct {
+	Session  string `json:"session,omitempty"`
 	Version  string `json:"v,omitempty"`
 	Name     string `json:"name"`
 	Password string `json:"password"`
 	Serve    bool   `json:"serve"`
+	OS       string `json:"os,omitempty"`
 }
 
 type message struct {
-	ID   string      `json:"id"`
-	Op   string      `json:"op"`
-	To   string      `json:"to"`
-	Data string      `json:"data"`
-	Args libraryArgs `json:"args"`
+	ID    string      `json:"id"`
+	Op    string      `json:"op"`
+	To    string      `json:"to"`
+	Alias *string     `json:"alias,omitempty"`
+	Data  string      `json:"data"`
+	Args  libraryArgs `json:"args"`
 }
 
 type hub struct {
+	origin  string
 	devices map[string]device
 	library *library
 
@@ -61,7 +61,11 @@ type session struct {
 }
 
 func newHub(devices map[string]device, lib *library) *hub {
-	return &hub{devices: devices, library: lib, hosts: make(map[string]*session), pending: make(map[string]*call)}
+	h := &hub{devices: devices, library: lib, hosts: make(map[string]*session), pending: make(map[string]*call)}
+	if lib != nil {
+		h.pruneLogins()
+	}
+	return h
 }
 
 // Bound memory per connection. A stalled reader must not stop another device
@@ -138,24 +142,48 @@ func (h *hub) socket(w http.ResponseWriter, r *http.Request) {
 		conn.Close(4003, "Unsupported protocol version")
 		return
 	}
-	d, exists := h.devices[login.Name]
-	digest := sha256.Sum256([]byte(login.Password))
-	if !exists || subtle.ConstantTimeCompare([]byte(d.Digest), []byte(hex.EncodeToString(digest[:]))) != 1 {
-		conn.Close(4003, "Pairing failed")
-		return
+	var digest string
+	if login.Session != "" {
+		if login.Serve || login.Name != "" || login.Password != "" || r.Header.Get("Origin") != h.browserOrigin(r) {
+			conn.Close(4003, "Invalid browser session")
+			return
+		}
+		digest = hashString(h.cookieToken(r))
+		record, err := h.useLogin(digest, login.Session, conn)
+		if err != nil {
+			conn.Close(websocket.StatusInternalError, "Session storage unavailable")
+			return
+		}
+		if record == nil {
+			conn.Close(4003, "Login required")
+			return
+		}
+		defer h.library.detachLogin(digest, conn)
+		login.Name = record.Name
+	} else {
+		d := h.devices[login.Name]
+		if d.Kind != "computer" || !d.accepts(login.Password) {
+			conn.Close(4003, "Pairing failed")
+			return
+		}
 	}
 	s := &session{name: login.Name, conn: conn, out: make(chan []byte, 32), cancel: cancel}
 	// Always queue the handshake before advertising a new execution host.
 	s.send(map[string]any{"ready": login.Name})
 	if login.Serve {
-		h.mu.Lock()
-		if d.Kind != "computer" || h.hosts[s.name] != nil {
-			h.mu.Unlock()
-			conn.Close(4009, "Duplicate or unauthorized device")
+		if !validLabel(login.OS, 48) {
+			conn.Close(4009, "Unauthorized or invalid device")
 			return
 		}
-		h.hosts[s.name] = s
-		h.mu.Unlock()
+		if err := h.register(s, strings.TrimSpace(login.OS)); err != nil {
+			if err == unavailable {
+				// A storage error can recover. Let the client reconnect.
+				conn.Close(websocket.StatusInternalError, "Cannot save device metadata")
+			} else {
+				conn.Close(4009, err.Error())
+			}
+			return
+		}
 	}
 	defer h.disconnect(s)
 	go s.writeLoop(ctx)
@@ -164,6 +192,17 @@ func (h *hub) socket(w http.ResponseWriter, r *http.Request) {
 		if !read(ctx, conn, &m) || !validID.MatchString(m.ID) || m.Op == "" {
 			conn.Close(4000, "Invalid session")
 			return
+		}
+		if digest != "" {
+			current, err := h.useLogin(digest, login.Session, nil)
+			if err != nil {
+				conn.Close(websocket.StatusInternalError, "Session storage unavailable")
+				return
+			}
+			if current == nil {
+				conn.Close(4003, "Login required")
+				return
+			}
 		}
 		h.route(s, m)
 	}
@@ -186,29 +225,16 @@ func (h *hub) disconnect(s *session) {
 	}
 }
 
-type availability struct {
-	Name   string `json:"name"`
-	Online bool   `json:"online"`
-}
-
-func (h *hub) devicesList() []availability {
-	list := make([]availability, 0)
-	h.mu.Lock()
-	for name, d := range h.devices {
-		if d.Kind == "computer" {
-			list = append(list, availability{name, h.hosts[name] != nil})
-		}
-	}
-	h.mu.Unlock()
-	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
-	return list
-}
-
 func (h *hub) forward(s *session, m message) {
 	// The relay adds the sender, so even an accepted input can exceed the
 	// receiver's frame limit. Fail at the source without reserving a route.
 	id := m.ID
-	frame, err := json.Marshal(map[string]any{"op": "call", "id": id, "sender": s.name, "data": m.Data})
+	// Only a verified browser session can authenticate a remote account. This
+	// flag belongs to the relay envelope, never to the caller's payload.
+	frame, err := json.Marshal(map[string]any{
+		"op": "call", "id": id, "sender": s.name, "data": m.Data,
+		"web": h.devices[s.name].Kind == "remote",
+	})
 	if err != nil || len(frame) > wireSize {
 		s.fail(id, "Request too large")
 		return
@@ -253,6 +279,12 @@ func (h *hub) route(s *session, m message) {
 		h.mu.Unlock()
 		c.from.send(map[string]any{"id": m.ID, "data": m.Data})
 	case m.Op == "devices":
+		s.send(map[string]any{"id": m.ID, "data": h.devicesList()})
+	case m.Op == "device.rename":
+		if err := h.rename(s.name, m.To, m.Alias); err != nil {
+			s.fail(m.ID, err.Error())
+			return
+		}
 		s.send(map[string]any{"id": m.ID, "data": h.devicesList()})
 	case m.Op == "peer":
 		h.forward(s, m)

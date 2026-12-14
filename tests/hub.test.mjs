@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs';
@@ -10,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { hostSystem } from '../dist/packages/transport/system.js';
 import { profile } from '../dist/packages/transport/profile.js';
 import { Controller } from '../dist/packages/transport/socket.js';
 import { CHUNK, digest, id, pack, unpack } from '../dist/packages/protocol/index.js';
@@ -39,21 +41,24 @@ async function stack(t) {
   const root = mkdtempSync(join(tmpdir(), 'hub-integration-'));
   const vault = join(root, 'pair');
   const key = (name) => join(vault, name + '.secret.json');
-  command(
-    'init',
-    'wss://127.0.0.1:8765/ws',
-    '--out',
-    vault,
-    '--self-signed',
-    '--computers',
-    'mac-a',
-    'mac-b',
-  );
-  const relay = spawn(
-    resolve('bin/agent-hub-server'),
-    [key('server'), '--port', '0', '--library', join(root, 'library')],
-    { stdio: ['ignore', 'pipe', 'inherit'] },
-  );
+  // Web credentials are bound to the actual relay URL, including its port.
+  const reservation = createServer().listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const endpoint = 'wss://127.0.0.1:' + reservation.address().port + '/ws';
+  reservation.close();
+  await once(reservation, 'close');
+  command('init', endpoint, '--out', vault, '--self-signed', '--computers', 'mac-a', 'mac-b');
+  let relay;
+  const serve = async () => {
+    relay = spawn(resolve('bin/agent-hub-server'), [key('server'), '--library', join(root, 'library')], {
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    const stream = createInterface({ input: relay.stdout });
+    const first = (await stream[Symbol.asyncIterator]().next()).value;
+    const url = first?.replace('Listening on ', '');
+    assert.match(url, /^https:\/\/127\.0\.0\.1:\d+$/);
+    return url;
+  };
   const clients = {};
   const mcp = new Client({ name: 'integration', version: '2.0.0' });
   let control;
@@ -64,23 +69,33 @@ async function stack(t) {
     await halt(relay);
     rmSync(root, { recursive: true, force: true });
   });
-  const stream = createInterface({ input: relay.stdout });
-  const first = (await stream[Symbol.asyncIterator]().next()).value;
-  const url = first?.replace('Listening on ', '');
-  assert.match(url, /^https:\/\/127\.0\.0\.1:\d+$/);
+  const url = await serve();
+  const loginKey = () => readFileSync(join(vault, 'web.key'), 'utf8').trim();
+  async function rotate() {
+    command('account', 'rotate', 'web', '--vault', vault);
+    await halt(relay);
+    await serve();
+    return loginKey();
+  }
   const server = load(key('server'));
   assert(!server.peers && !server.library);
   assert.deepEqual(Object.keys(server.devices).sort(), ['mac-a', 'mac-b', 'web']);
   assert.equal(server.devices.web.kind, 'remote');
-  for (const name of ['mac-a', 'mac-b', 'web'])
-    atomic(key(name), { ...profile(key(name)), url: url.replace('https:', 'wss:') + '/ws' });
   for (const a of ['codex', 'claude', 'agy'])
     writeFileSync(join(root, a), readFileSync('tests/fixtures/' + a + '.cjs'), { mode: 0o700 });
   // Keep PATH probes within the fixture. Never run a user's installed agent.
-  for (const a of ['gemini', 'opencode', 'ollama'])
-    writeFileSync(join(root, a), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
-  const web = profile(key('web'));
-  control = new Controller(web);
+  for (const [name, help] of Object.entries({
+    gemini: '--approval-mode [choices: "default", "auto_edit", "yolo", "plan"]',
+    opencode: '--auto   approve tool requests',
+    ollama: '',
+  }))
+    writeFileSync(join(root, name), `#!/bin/sh\ncase "$*" in *--help*) echo '${help}';; esac\n`, {
+      mode: 0o700,
+    });
+  // Native controllers authenticate as a computer. Web access goes through
+  // /api/session and is exercised with a browser below.
+  const caller = profile(key('mac-b'));
+  control = new Controller(caller);
   async function boot(name) {
     const project = join(root, name);
     const state = join(root, name + '-state');
@@ -110,7 +125,7 @@ async function stack(t) {
       "console.log('started'); setTimeout(()=>{},15000)",
     );
     clients[name] = spawn(process.execPath, [cli, 'client', key(name), project, '--state', state], {
-      env: { ...process.env, PATH: root + delimiter + process.env.PATH, HOME: root },
+      env: { ...process.env, PATH: root + delimiter + process.env.PATH, HOME: root, SHELL: '/bin/sh' },
       stdio: ['ignore', 'ignore', 'inherit'],
     });
     await until(async () => (await control.request('devices')).some((d) => d.name === name && d.online));
@@ -134,23 +149,82 @@ async function stack(t) {
     if (res.isError) throw Error(res.content[0].text);
     return JSON.parse(res.content[0].text);
   }
-  return { mcp, call, root, control, key, web, url, restart };
+  return { mcp, call, root, control, key, caller, url, restart, loginKey, rotate };
 }
 
 test('Go WSS, two Node clients, independent runners and stdio MCP', { timeout: 90000 }, async (t) => {
-  const { mcp, call, control, key, web, root, restart } = await stack(t);
+  const { mcp, call, control, key, caller, root, restart } = await stack(t);
   const { remote } = control;
-  assert.equal((await mcp.listTools()).tools.length, 22);
+  const { tools } = await mcp.listTools();
+  assert.equal(tools.length, 22);
+  assert(tools.find((t) => t.name === 'agent_spawn').inputSchema.required.includes('model'));
+  assert(!tools.find((t) => t.name === 'agent_resume').inputSchema.required.includes('model'));
   const device = 'mac-b';
   const tool = (name, args = {}, opts) => call(name, { device, ...args }, opts);
-  const limits = (await tool('capabilities')).agents;
-  assert.deepEqual(limits.codex.model_efforts['fixture-mini'], ['low']);
-  assert(!limits.codex.executable);
-  assert.equal((await call('list_devices')).filter((d) => d.online).length, 2);
-  const wrong = new Controller({ ...web, password: 'incorrect' });
+  const initial = (await tool('capabilities')).agents;
+  assert.equal(initial.agy.full_access, false);
+  assert.deepEqual(initial.agy.permission_modes, ['ask', 'sandbox', 'deny']);
+  assert.deepEqual(initial.codex.permission_modes, ['ask', 'auto', 'read-only', 'full']);
+  assert.equal(initial.codex.source, 'app-server');
+  assert.deepEqual(initial.codex.models, ['fixture-model', 'fixture-mini']);
+  assert.deepEqual(initial.codex.model_efforts, {
+    'fixture-model': ['low', 'high', 'persistent'],
+    'fixture-mini': ['low'],
+  });
+  // A failed second page must not expose a partial, stale or bundled list.
+  const marker = join(root, 'fail-codex-catalog');
+  writeFileSync(marker, '');
+  const unavailable = (await tool('capabilities', { refresh: true })).agents.codex;
+  assert.equal(unavailable.source, 'unavailable');
+  assert.deepEqual(unavailable.models, []);
+  assert.deepEqual(unavailable.model_efforts, {});
+  rmSync(marker);
+  const legacy = {
+    codex: { model: 'fixture-model', effort: 'low' },
+    claude: { model: 'sonnet', effort: 'high' },
+    agy: { model: 'fixture-model', effort: 'low', full_access: true },
+    gemini: { model: 'sample' },
+    opencode: { model: 'p/m', effort: 'high' },
+    ollama: { model: 'sample' },
+  };
+  atomic(join(root, device + '-state', 'agent-defaults.json'), legacy);
+  const limits = (await tool('capabilities', { refresh: true })).agents;
+  assert.deepEqual(limits.codex.models, initial.codex.models);
+  assert.deepEqual(limits.codex.model_efforts, initial.codex.model_efforts);
+  assert.equal(limits.agy.full_access, true);
+  assert(limits.agy.permission_modes.includes('full'));
+  for (const [agent, pref] of Object.entries(legacy)) {
+    for (const key of ['model_defaults', 'default_model', 'default_effort', 'executable'])
+      assert(!Object.hasOwn(limits[agent], key), agent + ' exposed ' + key);
+    // Exercise the workstation directly, independent of MCP's required model field.
+    await assert.rejects(remote.peer(device, 'agent.start', { agent, prompt: 'missing model' }));
+    if (pref.effort)
+      await assert.rejects(tool('agent_spawn', { agent, prompt: 'missing effort', model: pref.model }));
+  }
+  const devices = await call('list_devices');
+  assert.equal(devices.filter((d) => d.online && d.os === hostSystem()).length, 2);
+  await assert.rejects(control.request('device.rename', { to: device, alias: '工作电脑' }));
+  assert.equal((await call('list_devices')).find((d) => d.name === device).alias, '');
+  const wrong = new Controller({ ...caller, password: 'incorrect' });
   await assert.rejects(wrong.request('devices'), /Pairing refused/);
   wrong.close();
   await assert.rejects(tool('start_terminal', { command: 'sh' }));
+  await assert.rejects(
+    remote.peer(device, 'shell.open', { cols: 80, rows: 24, web: true }),
+    /Web login/,
+  );
+  await assert.rejects(remote.peer(device, 'shell.list'), /Web login/);
+  await assert.rejects(
+    remote.peer(device, 'agent.start', {
+      agent: 'codex',
+      model: 'fixture-model',
+      effort: 'high',
+      prompt: 'outside Web',
+      permission: 'full',
+    }),
+    /Web console/,
+  );
+  await assert.rejects(tool('agent_spawn', { agent: 'codex', prompt: 'missing model' }));
   await assert.rejects(
     tool('agent_spawn', { agent: 'codex', prompt: 'invalid', model: 'fixture-mini', effort: 'high' }),
   );
@@ -185,17 +259,17 @@ test('Go WSS, two Node clients, independent runners and stdio MCP', { timeout: 9
   );
 
   const rid = id(),
-    label = [web.v, web.name, device, rid].join('|');
+    label = [caller.v, caller.name, device, rid].join('|');
   const frame = {
     to: device,
-    data: await pack(web.peers[device], label, {
+    data: await pack(caller.peers[device], label, {
       action: 'terminal.start',
       args: { command: 'service' },
       time: Math.floor(Date.now() / 1000),
     }),
   };
   const start = async () =>
-    unpack(web.peers[device], label + '|reply', await control.request('peer', frame, rid));
+    unpack(caller.peers[device], label + '|reply', await control.request('peer', frame, rid));
   const service = (await start()).value;
   const quick = await tool('start_terminal', { command: 'verify' });
   assert.equal((await tool('wait_job', { id: quick.id, seconds: 5 })).output, 'build passed\n');
@@ -240,10 +314,14 @@ test('Go WSS, two Node clients, independent runners and stdio MCP', { timeout: 9
   assert.equal(live.output + done.output, (await tool('agent_get', ref)).output);
   assert.equal(done.status.state, 'done');
   await assert.rejects(tool('agent_steer', { ...ref, message: 'ended' }));
+  await assert.rejects(
+    tool('agent_resume', { ...ref, prompt: 'missing effort', model: 'fixture-mini' }),
+  );
   const next = await tool('agent_resume', { ...ref, prompt: '跨页' });
   const first = await tool('agent_wait', { id: next.id });
   const rest = await tool('agent_get', { id: next.id, offset: first.offset });
   assert.equal(first.status.session, done.status.session);
+  assert.equal(first.status.model, 'fixture-model');
   assert.equal(first.status.effort, 'high');
   assert.equal(first.offset, 95999);
   assert.equal(first.output + rest.output, first.result);
@@ -251,17 +329,24 @@ test('Go WSS, two Node clients, independent runners and stdio MCP', { timeout: 9
   assert((await tool('agent_list')).every((x) => x.kind === 'agent'));
   assert.equal((await tool('list_jobs')).length, 4);
   assert((await tool('list_files')).temp.length >= 2);
-  const stop = await tool('agent_spawn', { agent: 'codex', prompt: '等待追加' });
+  const stop = await tool('agent_spawn', {
+    agent: 'codex',
+    prompt: '等待追加',
+    model: 'fixture-mini',
+    effort: 'low',
+  });
   await tool('agent_stop', { id: stop.id });
   assert.equal((await tool('agent_wait', { id: stop.id })).status.state, 'stopped');
-  assert.equal(JSON.parse(command('query', key('web'))).length, 2);
+  const again = JSON.parse(command('query', key('mac-a')));
+  assert.equal(again.length, 2);
+  assert.equal(again.find((d) => d.name === device).alias, '');
 });
 
 test('responsive Web workspace', { skip: !process.env.HUB_BROWSER, timeout: 90000 }, async (t) => {
-  const { url, root, key } = await stack(t);
+  const { url, root, loginKey, rotate } = await stack(t);
   writeFileSync(join(root, 'mac-b', 'steer'), '');
   const { browserChecks } = await import('./browser.mjs');
   const screenshots = process.env.HUB_TEST_SCREENSHOTS || root;
   mkdirSync(screenshots, { recursive: true });
-  await browserChecks(url, key('web'), screenshots);
+  await browserChecks(url, loginKey(), screenshots, hostSystem(), rotate);
 });

@@ -29,7 +29,8 @@ function options() {
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes('--version')) return console.log('1.5.30-fixture');
-  if (args.includes('--help')) return console.error('agy acp --stdio');
+  if (args.includes('--help'))
+    return console.error('agy acp --stdio --sandbox --dangerously-skip-permissions');
   if (args.includes('models'))
     return console.log('fixture-model-low\tFixture (Low)\nfixture-model-high\tFixture (High)');
   assert.equal(args[0], 'acp');
@@ -64,6 +65,39 @@ async function main() {
       }
     } else if (method === 'session/prompt') {
       assert.equal(p.sessionId, sid);
+      if (existsSync('review')) {
+        send({
+          method: 'session/update',
+          params: {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'fixture',
+              title: 'Run a command',
+              kind: 'execute',
+              rawInput: { command: 'ls example' },
+            },
+          },
+        });
+        const options = [
+          { optionId: 'always', kind: 'allow_always', name: 'Remember' },
+          { optionId: 'no', kind: 'reject_once', name: 'Deny' },
+        ];
+        if (!existsSync('always-only'))
+          options.push({ optionId: 'yes', kind: 'allow_once', name: 'Allow' });
+        send({
+          id: 'acp-review',
+          method: 'session/request_permission',
+          params: {
+            sessionId: existsSync('wrong-session') ? 'other' : sid,
+            toolCall: { toolCallId: 'fixture' },
+            options,
+          },
+        });
+        const response = JSON.parse((await lines.next()).value);
+        assert.equal(response.id, 'acp-review');
+        writeFileSync('decision', JSON.stringify(response.result.outcome));
+      }
       if (existsSync('permission')) {
         send({
           id: 899,

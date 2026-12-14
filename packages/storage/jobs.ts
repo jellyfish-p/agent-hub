@@ -42,8 +42,8 @@ export class Jobs {
     );
   }
 
-  log(jid: string) {
-    return join(this.root, validId(jid) + '.log');
+  log(jid: string, segment = 0) {
+    return join(this.root, validId(jid) + (segment ? '.' + segment : '') + '.log');
   }
   spec(jid: string) {
     const row = this.db.prepare('SELECT spec FROM jobs WHERE id=?').get(validId(jid));
@@ -86,10 +86,15 @@ export class Jobs {
       try {
         process.kill(s.supervisor, 0);
         alive = true;
-      } catch {}
+      } catch {
+        // A stale socket can outlive the supervisor.
+      }
     }
     if (!alive && now() - s.started > 5) {
       s.state = 'interrupted';
+      delete s.approval_id;
+      s.version = id();
+      s.ended = now();
       s.can_steer = false;
       s.error = 'Local runner exited. Check output before restarting.';
       // Do not clobber a concurrently committed result.
@@ -118,7 +123,7 @@ export class Jobs {
     return this.db
       .prepare(
         'SELECT status,stop FROM jobs ' +
-          (agentsOnly ? "WHERE kind='agent' " : '') +
+          (agentsOnly ? "WHERE kind='agent' " : "WHERE json_extract(status,'$.interactive') IS NULL ") +
           'ORDER BY started DESC LIMIT 100',
       )
       .all()
@@ -127,14 +132,38 @@ export class Jobs {
         return status;
       });
   }
+  shells(owner: string) {
+    return this.db
+      .prepare(
+        `SELECT status,stop FROM jobs
+        WHERE kind='terminal' AND json_extract(status,'$.interactive')=1
+          AND json_extract(status,'$.owner')=?
+        ORDER BY state IN ('queued','running','stopping') DESC, started DESC LIMIT 100`,
+      )
+      .all(owner)
+      .map((row) => this.current(row));
+  }
   read(jid: string, offset = 0): JobPage {
     check(Number.isSafeInteger(offset) && offset >= 0, 'Invalid log offset');
     const status = this.status(jid);
-    const fd = openSync(this.log(jid), 'r');
+    const start = status.log_start ?? 0;
+    const current = status.log_segment ?? 0;
+    const truncated = offset < start;
+    if (truncated) offset = start;
+    const segment = offset < current ? start : current;
+    let fd;
+    try {
+      fd = openSync(this.log(jid, segment), 'r');
+    } catch (error) {
+      // The runner may have rotated out the older segment since status().
+      if (status.interactive && (this.status(jid).log_start ?? 0) > segment)
+        return this.read(jid, offset);
+      throw error;
+    }
     try {
       const buf = Buffer.allocUnsafe(96000);
-      let n = readSync(fd, buf, 0, buf.length, offset);
-      const more = offset + n < fstatSync(fd).size;
+      let n = readSync(fd, buf, 0, buf.length, offset - segment);
+      const more = segment < current || offset + n < segment + fstatSync(fd).size;
       // Keep a partial UTF-8 sequence on the next page. Offsets count bytes, not UTF-16 units.
       if (n && (more || live(status.state))) {
         let start = n - 1;
@@ -145,6 +174,7 @@ export class Jobs {
       }
       return {
         status,
+        ...(truncated && { truncated }),
         output: buf.toString('utf8', 0, n),
         offset: offset + n,
         more,

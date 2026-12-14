@@ -12,6 +12,7 @@ import {
   type Steer,
 } from './runtime.js';
 import { Output } from './stream.js';
+import { review } from './nativePermissions.js';
 
 interface Pending {
   request: Steer;
@@ -28,6 +29,7 @@ export function claude(spec: AgentSpec, args: string[], hooks: AgentHooks) {
       const turn = randomBytes(16).toString('hex');
       let session: string | null = spec.session;
       const outstanding = new Map<string, Pending | null>();
+      const controls = new Map<string, AbortController>();
       const receipts = new Receipts(hooks);
       const out = new Output(hooks, '\n\n');
       let results = 0,
@@ -78,7 +80,60 @@ export function claude(spec: AgentSpec, args: string[], hooks: AgentHooks) {
         idleDeadline = Date.now() + 45000;
       }
 
+      // The CLI can cancel a pending review or send another tool request
+      // while the user is deciding. Keep consuming its stream in both cases.
+      function control(record: Fields) {
+        const { request_id, request } = record;
+        check(typeof request_id === 'string' && request_id, 'Missing Claude control request ID');
+        if (record.type === 'control_cancel_request') {
+          controls.get(request_id)?.abort();
+          controls.delete(request_id);
+          return;
+        }
+        check(!controls.has(request_id), 'Duplicate Claude control request');
+        if (request?.subtype !== 'can_use_tool') {
+          proc.send({
+            type: 'control_response',
+            response: { request_id, subtype: 'error', error: 'Unsupported control request' },
+          });
+          return;
+        }
+        idleDeadline = 0;
+        const { tool_name, input, blocked_path } = request;
+        const pending = new AbortController();
+        const respond = (allow: boolean) => {
+          if (pending.signal.aborted || hooks.signal.aborted) return;
+          controls.delete(request_id);
+          if (!proc.child.stdin.writable) return;
+          const response = allow
+            ? { behavior: 'allow', updatedInput: input }
+            : { behavior: 'deny', message: 'Tool request declined' };
+          proc.send({
+            type: 'control_response',
+            response: { request_id, subtype: 'success', response },
+          });
+        };
+        if (
+          !args.includes('--permission-prompt-tool') ||
+          controls.size >= 16 ||
+          (record.session_id && session && record.session_id !== session) ||
+          typeof tool_name !== 'string' ||
+          !tool_name.trim() ||
+          tool_name === 'AskUserQuestion' ||
+          !input ||
+          typeof input !== 'object' ||
+          Array.isArray(input)
+        )
+          return respond(false);
+        controls.set(request_id, pending);
+        void review(hooks, pending.signal, 'Claude Code · ' + tool_name, { input, blocked_path }).then(
+          respond,
+        );
+      }
+
       function receive(record: Fields) {
+        if (record.type === 'control_request' || record.type === 'control_cancel_request')
+          return control(record);
         if (record.parent_tool_use_id) return;
         const sid = record.session_id;
         if (sid && !session) {
@@ -136,7 +191,7 @@ export function claude(spec: AgentSpec, args: string[], hooks: AgentHooks) {
         proc.child.stdin.end();
         // Drain any trailing lifecycle notifications before reaping the CLI.
         const drain = async () => {
-          for await (const _ of events) {
+          while (!(await events.next()).done) {
             /* already observed the final answer */
           }
           return proc.closed;
@@ -145,6 +200,7 @@ export function claude(spec: AgentSpec, args: string[], hooks: AgentHooks) {
         check(code === 0, 'Claude Code exited with code ' + code);
         return { answer, session };
       } finally {
+        for (const pending of controls.values()) pending.abort();
         receipts.close();
       }
     },

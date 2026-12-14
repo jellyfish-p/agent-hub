@@ -2,11 +2,13 @@ import WebSocket from 'ws';
 import { id } from '../protocol/index.js';
 import { Remote } from '../protocol/remote.js';
 import type { Profile } from './profile.js';
+import { hostSystem } from './system.js';
 
 export class PairingError extends Error {}
 
 // Register the handler before the first relay frame can follow the handshake.
 export function connect(config: Profile, serve: boolean, receive: (ws: WebSocket, frame: any) => void) {
+  const os = serve ? hostSystem() : undefined;
   return new Promise<WebSocket>((resolve, reject) => {
     const ws = new WebSocket(config.url, {
       ca: config.cert ?? undefined,
@@ -42,7 +44,7 @@ export function connect(config: Profile, serve: boolean, receive: (ws: WebSocket
       );
     });
     ws.on('open', () =>
-      ws.send(JSON.stringify({ v: config.v, name: config.name, password: config.password, serve })),
+      ws.send(JSON.stringify({ v: config.v, name: config.name, password: config.password, serve, os })),
     );
     ws.on('message', (data, binary) => {
       try {

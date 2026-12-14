@@ -16,10 +16,13 @@ dist/
 # Pairing files, local settings and credentials
 *.secret.json
 vault/
+vault-local/
 vault-v2/
 pair/
 *.pem
 *.key
+*.key.*
+*.secret.json.*
 *.p12
 *.pfx
 .env

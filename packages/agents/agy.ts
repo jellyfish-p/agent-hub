@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { review } from './nativePermissions.js';
 import {
   check,
   image,
@@ -20,7 +21,13 @@ function offers(entry: Fields, value: string): boolean {
 
 export function agy(spec: AgentSpec, hooks: AgentHooks) {
   const args = ['acp', '--stdio'];
-  if (spec.full_access) args.push('--dangerously-skip-permissions');
+  const mode = spec.permission ?? (spec.full_access === true ? 'full' : 'deny');
+  check(['ask', 'deny', 'sandbox', 'full'].includes(mode), 'Unsupported agy permission mode');
+  if (mode === 'full') {
+    check(spec.full_access === true, 'agy Full Access requires local authorization');
+    args.push('--dangerously-skip-permissions');
+  }
+  if (mode === 'sandbox') args.push('--sandbox');
   return runChild(spec, args, hooks, async (proc) => {
     let answer = '',
       size = 0;
@@ -28,24 +35,75 @@ export function agy(spec: AgentSpec, hooks: AgentHooks) {
     const active = new Map<number, string | undefined>();
     const receipts = new Receipts(hooks);
     let sessionId: string | undefined;
-    const rpc = new Rpc(proc, 'agy', (method, params, id) => {
-      if (id !== undefined && method === 'session/request_permission') {
-        rpc.send({ id, result: { outcome: { outcome: 'cancelled' } } });
-        hooks.publish({ permission_denied: true });
-        hooks.emit('\n[agy 需要本机授权，已取消此次工具请求]\n');
-        return;
-      }
-      // session/load may replay history while the active map is empty.
-      if (!active.size || method !== 'session/update' || params.sessionId !== sessionId) return;
-      const update = params.update;
-      if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
-        const text = update.content.text;
-        size += Buffer.byteLength(text);
-        check(size <= LIMIT, 'Agent output exceeded 16 MiB');
-        answer += text;
-        hooks.emit(text);
-      }
-    });
+    const calls = new Map<string, Fields>();
+    const rpc = new Rpc(
+      proc,
+      'agy',
+      (method, params) => {
+        // session/load may replay history while the active map is empty.
+        if (!active.size || method !== 'session/update' || params.sessionId !== sessionId) return;
+        const update = params.update;
+        // An ACP permission request can contain only the ID of an earlier tool call.
+        if (update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update') {
+          const id = update.toolCallId;
+          if (typeof id !== 'string') return;
+          if (['completed', 'failed'].includes(update.status)) calls.delete(id);
+          else if (calls.has(id) || calls.size < 32) calls.set(id, { ...calls.get(id), ...update });
+        }
+        if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
+          const text = update.content.text;
+          size += Buffer.byteLength(text);
+          check(size <= LIMIT, 'Agent output exceeded 16 MiB');
+          answer += text;
+          hooks.emit(text);
+        }
+      },
+      async (method, params, signal) => {
+        check(method === 'session/request_permission', 'Unsupported ACP request');
+        const cancelled = { outcome: { outcome: 'cancelled' } };
+        const { toolCall, options } = params;
+        if (
+          !active.size ||
+          params.sessionId !== sessionId ||
+          !Array.isArray(options) ||
+          !toolCall ||
+          typeof toolCall.toolCallId !== 'string'
+        )
+          return cancelled;
+        const once = (kind: string) => {
+          const item = options.find((o) => o?.kind === kind);
+          return typeof item?.optionId === 'string' &&
+            item.optionId &&
+            options.filter((o) => o?.optionId === item.optionId).length === 1
+            ? item.optionId
+            : undefined;
+        };
+        const allow = once('allow_once');
+        const deny = once('reject_once');
+        const { title, kind, rawInput, locations, content } = {
+          ...calls.get(toolCall.toolCallId),
+          ...toolCall,
+        };
+        const allowed =
+          (mode === 'ask' || mode === 'sandbox') &&
+          allow &&
+          (title || rawInput || locations?.length || content?.length) &&
+          (await review(hooks, signal, 'Antigravity · 请求使用工具', {
+            title,
+            kind,
+            rawInput,
+            locations,
+            content,
+          }));
+        if (signal.aborted || hooks.signal.aborted || !active.size) return cancelled;
+        if (!allowed) {
+          hooks.publish({ permission_denied: true });
+          hooks.emit('\n[agy 工具请求未获授权]\n');
+        }
+        const optionId = allowed ? allow : deny;
+        return optionId ? { outcome: { outcome: 'selected', optionId } } : cancelled;
+      },
+    );
     proc.interrupt = () => {
       if (sessionId && active.size) rpc.send({ method: 'session/cancel', params: { sessionId } });
     };

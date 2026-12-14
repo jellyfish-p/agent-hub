@@ -1,23 +1,23 @@
 # Agent Hub 2
 
-通过浏览器或支持 MCP 的编程助手，把任务交给已配对的电脑。你可以实时查看输出、追加指令和截图、恢复会话，也可以启动目标电脑预先登记的后台命令。
+通过浏览器或支持 MCP 的编程助手，把任务交给已配对的电脑。你可以实时查看输出、追加指令和截图、恢复会话。Web 端可以打开交互式 Shell，MCP 可以启动目标电脑预先登记的后台命令。
 
 支持 Codex、Claude Code、Antigravity CLI、Gemini CLI、OpenCode 和 Ollama。不同客户端的能力见[实时输出与追加指令](#查看实时输出追加指令与续聊)。
 
-> **仅在你管理的可信设备上部署。** Codex 默认使用 Full Access，配对端可以发起高权限任务。请保护配对文件，勿将密钥、运行目录或个人文件提交到仓库。
+> **仅在你管理的可信设备上部署。** Web 中的子代理权限只作用于当前任务。持有 Web Key 的人仍可在已配对的电脑上以客户端进程的用户身份运行任意 Shell 命令，项目目录只是初始工作目录。通过 MCP 派发的 Codex 任务沿用 Full Access。请保护 Web Key 和电脑配对文件，勿将密钥、运行目录或个人文件提交到仓库。
 
 ## 构建与运行
 
 Agent Hub 2 使用 `a2` 协议。首次部署请在构建完成后[生成配对文件](#一次性配对)。
 
-| 运行位置 | 程序 | 职责 |
-| --- | --- | --- |
-| 中转主机 | [Go Server](server/) | 接受 WSS 连接，转发加密消息，保存共享密文，提供内嵌网页 |
-| 执行电脑 | [Node Client](apps/client/) 和 [Runner](apps/runner/) | 探测本地工具、启动任务、通过 Unix 域套接字追加指令与停止任务 |
-| 调度电脑 | [Node MCP](apps/mcp/) | 通过 stdio 提供 22 个工具，多个请求复用一条 WSS 连接 |
-| 浏览器 | [React Web](apps/web/) | 使用 shadcn/ui 响应式界面，与 MCP 共用 [TypeScript 协议和文件传输代码](packages/protocol/) |
+| 运行位置 | 程序                                                  | 职责                                                                                       |
+| -------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| 中转主机 | [Go Server](server/)                                  | 接受 WSS 连接，转发加密消息，保存共享密文，提供内嵌网页                                    |
+| 执行电脑 | [Node Client](apps/client/) 和 [Runner](apps/runner/) | 探测本地工具、启动任务、通过 Unix 域套接字追加指令与停止任务                               |
+| 调度电脑 | [Node MCP](apps/mcp/)                                 | 通过 stdio 提供 22 个工具，多个请求复用一条 WSS 连接                                       |
+| 浏览器   | [React Web](apps/web/)                                | 使用 shadcn/ui 响应式界面，与 MCP 共用 [TypeScript 协议和文件传输代码](packages/protocol/) |
 
-完整构建需要 Node.js 24、pnpm 11 和 Go 1.26 或更高版本。执行端使用 macOS 或 Linux。克隆后直接在仓库根目录构建。
+完整构建需要 Node.js 24、pnpm 11 和 Go 1.26 或更高版本。执行端使用 macOS 或 Linux。在需要编译 `node-pty` 的系统上，请先安装 Python 3、Make 和 C++ 编译工具。克隆后直接在仓库根目录构建。
 
 ```bash
 git clone https://github.com/jellyfish-p/agent-hub.git
@@ -37,7 +37,25 @@ pnpm hub --help
 (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../bin/agent-hub-server-linux-amd64 .)
 ```
 
-Web 使用 React、Tailwind CSS 4 和 shadcn/ui（Radix Nova）。[组件源码](apps/web/components/ui/)随仓库一起维护，主题色在 [style.css](apps/web/style.css)。在仓库根目录执行 `pnpm exec shadcn info` 可以检查组件和路径配置。修改界面后执行 `pnpm build:server`，将更新后的网页打入 Go 二进制文件。
+Web 使用 React、Tailwind CSS 4 和 shadcn/ui（Radix Nova）。[组件源码](apps/web/components/ui/)随仓库一起维护，主题色在 [style.css](apps/web/style.css)。在仓库根目录执行 `pnpm exec shadcn info` 可以检查组件和路径配置。正式发布时执行 `pnpm build:server`，然后用新的 Go 二进制文件重启中转，内嵌页面才会更新。
+
+### 本地前端热更新
+
+使用按 `ws://127.0.0.1:8765/ws` 配对的本地配置。已有这套配置可直接复用。首次开发且尚未配对时，可在构建后运行 `pnpm hub init ws://127.0.0.1:8765/ws --out vault-local`，并将下面的配置路径换成自己的路径。
+
+在仓库根目录分别开两个终端运行以下命令。若原来的中转占用 8765，先停掉它。使用自定义 `--library` 的中转启动时仍需带上原目录。
+
+```bash
+# 终端 1
+./bin/agent-hub-server vault-local/server.secret.json --bind 127.0.0.1 --port 8766
+
+# 终端 2
+pnpm dev:web
+```
+
+按原方式启动电脑客户端，浏览器打开 [本地控制台](http://127.0.0.1:8765/)。已打开旧页面时先刷新一次。Vite 在 8765 提供页面，将 `/api/session` 和 `/ws` 转发给 Go。配对地址和浏览器地址保持不变，Key 和电脑凭据可以继续使用。
+
+保存 React 组件或 CSS 后，Vite 会自动更新页面。部分入口或配置变更可能触发整页重载。此模式仅供本机开发，Go 和 Node 客户端的修改仍需分别构建、重启。
 
 ## 部署示例
 
@@ -53,7 +71,7 @@ TZ · Claude Code + MCP ─────┤
 
 例如，在 TZ 的 Claude Code 里可以说这段话。
 
-> 查 mac-a、mac-b 的能力。把这里的 design.png 发给 mac-a 的 Codex 调整页面。若目录支持，指定 gpt-5.5 和 high，记录任务 ID。同时启动 mac-b 的 npm-test。让 A 把修改后的截图保存为 .agent-outbox/after.png。等 A 完成，取回截图并转发给 B 审核。保持两个任务独立，最后告诉我各自的结果。
+> 查 mac-a、mac-b 的能力。把这里的 design.png 发给 mac-a 的 Codex 调整页面。选当前目录里第一个支持 high 的模型，记录任务 ID。同时启动 mac-b 的 npm-test。让 A 把修改后的截图保存为 .agent-outbox/after.png。等 A 完成，取回截图并转发给 B 审核。保持两个任务独立，最后告诉我各自的结果。
 
 ## 部署
 
@@ -69,14 +87,26 @@ pnpm hub init wss://relay.example.com/ws
 
 默认生成 `vault-v2/`。每台设备仅接收对应的文件，请走可信渠道单独发送配置，切勿把整个目录打包给 US 或上传到仓库。下文命令假设每台机器的配置在自己的 `vault-v2/` 子目录里。
 
-| 配置 | 放置位置 | 用途 |
-| --- | --- | --- |
-| `server.secret.json` | US | 转发、网站和共享库，不运行模型 |
-| `tz.secret.json` | TZ | 给 Claude Code 提供 MCP，也可启动电脑客户端接收任务 |
-| `mac-a.secret.json`、`mac-b.secret.json` | 对应笔记本，各一份 | 主动连接 US 并在选定项目执行任务，也能调用其他电脑 |
-| `web.secret.json` | 使用 Web 控制台的设备 | 在浏览器中选择此文件配对，可调度电脑，不能作为执行端 |
+| 配置                                     | 放置位置           | 用途                                                               |
+| ---------------------------------------- | ------------------ | ------------------------------------------------------------------ |
+| `server.secret.json`                     | US                 | 转发、网站和共享库，不运行模型                                     |
+| `tz.secret.json`                         | TZ                 | 给 Claude Code 提供 MCP，也可启动电脑客户端接收任务                |
+| `mac-a.secret.json`、`mac-b.secret.json` | 对应笔记本，各一份 | 主动连接 US 并在选定项目执行任务，也能调用其他电脑                 |
+| `web.key`                                | Web 账号持有人     | 在控制台输入文件中的整行 Key，使用所有已配对电脑的模型、终端和文件 |
 
-默认只生成一份 Web 配置。要为不同浏览器分配独立身份，在初始化命令后加 `--remotes web desk`，分别使用 `web.secret.json` 和 `desk.secret.json`。用 `--computers tz mac-a mac-b studio` 可自定义执行电脑列表。
+默认生成一个名为 `web` 的账号。一把 Key 在整个控制台通用，无需按电脑或功能分别登录。每台电脑仍使用自己的配置，模型登录状态和额度由执行电脑上的客户端提供。初始化时可用 `--computers tz mac-a mac-b studio` 指定电脑，用 `--accounts web desk` 为不同操作者分别签发 Key。每个账号都有整组设备的控制权限，包括共用的子代理任务历史和共享库。终端窗口按 Web 账号和设备分别列出。只给可信操作者发放 Key。
+
+### 管理 Web 账号
+
+在保存完整 `vault-v2/` 的可信配对机上按需运行以下命令。自定义目录用 `--vault /绝对路径` 指定。命令只打印文件路径，Key 保存在对应的 `.key` 文件中。
+
+| 操作               | 命令                           | 生效步骤                                                |
+| ------------------ | ------------------------------ | ------------------------------------------------------- |
+| 更换现有账号的 Key | `pnpm hub account rotate web`  | 分发新的 `web.key`，更新中转配置并重启中转              |
+| 新增账号           | `pnpm hub account add desk`    | 分发 `desk.key`，更新中转和各台电脑的配置并重启相应进程 |
+| 撤销账号           | `pnpm hub account revoke desk` | 更新中转配置并重启中转，原会话重连时会被拒绝            |
+
+轮换和撤销无需更换电脑配置。它们影响之后的登录，无法收回已下载的文件，也不会停止已经派发的任务。若怀疑设备密钥或共享库密钥已泄露，应重新生成整组配置。
 
 更换整组密钥前，先从共享库下载要保留的文件，再分发新配置、重启各端并指定新的 `--library` 目录。
 
@@ -111,18 +141,35 @@ pnpm hub client vault-v2/mac-a.secret.json /Users/alice/code/shop
 pnpm hub client vault-v2/mac-b.secret.json /Users/bob/code/shop
 ```
 
-保持客户端在前台运行，普通断网约 4 秒后尝试重连。Ctrl+C 断开客户端会停止接收新任务，独立运行的后台进程仍可继续。退出客户端前要终止某个进程，请先在 Web 控制台点击「停止」。重新启动时沿用相同的设备配置、项目和状态目录。默认状态目录为 `~/.agent-hub/v2/state/<设备名>`，可通过 `client ... --state /绝对路径` 覆盖。不同项目请分开存状态。不要把状态目录、配对文件或共享库放进允许修改的项目。
+保持客户端在前台运行，普通断网约 4 秒后尝试重连。Ctrl+C 断开客户端会停止接收新任务，独立运行的后台进程仍可继续。退出客户端前要终止某个进程，请先在 Web 控制台点击子代理的「停止」或终端的「关闭窗口」。重新启动时沿用相同的设备配置、项目和状态目录。默认状态目录为 `~/.agent-hub/v2/state/<设备名>`，可通过 `client ... --state /绝对路径` 覆盖。不同项目请分开存状态。不要把状态目录、配对文件或共享库放进允许修改的项目。
 
-| Agent | 识别范围和执行方式 |
-| --- | --- |
-| Codex | 查找 CLI 和 Mac 版 ChatGPT 内置路径，用 `codex debug models --bundled` 获取[随版本附带的模型目录](https://learn.chatgpt.com/docs/developer-commands?surface=cli)。支持原生图片参数和线程续聊。默认使用 Full Access。 |
-| Antigravity CLI | 自动查找 `agy` 和 `agy acp --stdio`。用 `agy models` 读取本机模型目录，使用 [ACP](https://antigravity.google/docs/cli/acp/) 执行任务。 |
-| Claude Code | 探测 `claude`，显示环境中的模型配置和 [Sonnet、Opus、Haiku 等模型别名](https://code.claude.com/docs/en/model-config)。目标端支持时使用双向 stream-json，在运行中接收指令、文件和图片，记录会话 ID。 |
-| Ollama | 从本机 [模型列表](https://docs.ollama.com/api/tags) 获取安装项，使用本地 chat API。续聊追加上一轮文本。是否能理解图片取决于模型。 |
-| Gemini CLI | 探测 `gemini` 和 `GEMINI_MODEL`，没有配置时采用 CLI 默认模型。 |
-| OpenCode | 探测 `opencode` 和 `opencode models`，读取 JSON 事件。 |
+| Agent           | 识别范围和执行方式                                                                                                                                                                                              |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex           | 查找 CLI 和 Mac 版 ChatGPT 内置路径。通过本机 [App Server 的 model/list](https://learn.chatgpt.com/docs/app-server#models) 读取当前项目和账号可见的模型、显示名称、顺序和思考档位。支持原生图片参数和线程续聊。 |
+| Antigravity CLI | 自动查找 `agy` 和 `agy acp --stdio`。用 `agy models` 读取本机模型目录，使用 [ACP](https://antigravity.google/docs/cli/acp/) 执行任务。                                                                          |
+| Claude Code     | 探测 `claude`，显示环境中的模型配置和 [Sonnet、Opus、Haiku 等模型别名](https://code.claude.com/docs/en/model-config)。目标端支持时使用双向 stream-json，在运行中接收指令、文件和图片，记录会话 ID。             |
+| Ollama          | 从本机 [模型列表](https://docs.ollama.com/api/tags) 获取安装项，使用本地 chat API。续聊追加上一轮文本。是否能理解图片取决于模型。                                                                               |
+| Gemini CLI      | 探测 `gemini`，将 `GEMINI_MODEL` 中的模型列为候选。也可直接输入模型 ID。                                                                                                                                        |
+| OpenCode        | 探测 `opencode` 和 `opencode models`，读取 JSON 事件。                                                                                                                                                          |
 
-探测结果只反映本机安装情况和模型目录。请在执行电脑上确认登录状态、权限和模型额度。没有原生会话 ID 时，续聊仅携带上轮输入和结果节选。
+请在执行电脑上确认登录状态、权限和模型额度。没有原生会话 ID 时，续聊仅携带上轮输入和结果节选。
+
+### 在 Web 中选择子代理权限
+
+点击附件按钮右侧的盾牌。菜单随目标设备和 Harness 变化，具体可用性还受版本、账号和本机策略影响。换模型保留已选权限，任务运行中锁定权限，续聊前可调整。新任务会重新选择起始模式。如果设备只提供自动审批或更高权限，需要手动选择才能发送。
+
+| Harness                                                                           | Web 中可用的权限                                                                                                                                                                                                                  |
+| --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex                                                                             | 支持时从「请求审批」开始，可在工作区内编辑，额外权限由你确认。[「替我审批」](https://learn.chatgpt.com/docs/sandboxing#approve-for-me)保留工作区沙箱，由 Codex 审查额外请求。「只读」不申请额外权限。「完全访问」关闭沙箱和审批。 |
+| [Claude Code](https://code.claude.com/docs/en/permission-modes)                   | 按 CLI 支持情况提供请求审批、替我审批、自动接受编辑、计划模式、拒绝额外权限和跳过审批。手动审批需要双向流和工具授权通道。                                                                                                         |
+| Antigravity CLI                                                                   | 默认请求审批。可选沙箱模式或拒绝额外权限。完全访问还需要在执行电脑上单独启用。                                                                                                                                                    |
+| [Gemini CLI](https://geminicli.com/docs/cli/plan-mode/#non-interactive-execution) | 标准模式、自动接受编辑或跳过审批。当前非交互式连接器不向 Web 转发确认请求。                                                                                                                                                       |
+| [OpenCode](https://opencode.ai/docs/cli/commands/)                                | 沿用本机规则。支持 `--auto` 时也可自动批准本机规则未禁止的操作。当前连接器不向 Web 转发确认请求。                                                                                                                                 |
+| Ollama                                                                            | 仅对话，连接器不调用本机工具。                                                                                                                                                                                                    |
+
+当客户端发来[审批请求](https://learn.chatgpt.com/docs/app-server#approvals)时，任务历史会标记「等待审批」。发起任务的 Web 账号可打开任务查看操作详情，选择「允许本次」或「拒绝」。Codex 单独请求的权限最多授权到当前轮次。每条请求从到达执行端开始计时，10 分钟无回应自动拒绝。撤回请求或停止任务后，原审批按钮失效。
+
+审批面板的详情仅在执行进程中暂存，任务记录只保存权限模式和待处理请求的 ID。子代理自行输出的文字仍会保存到共享任务历史。Web 的选择不会修改 CLI 全局配置、MCP 派单规则或终端权限。
 
 ### TZ 的 Claude Code 和其他电脑上的 Agent
 
@@ -146,12 +193,21 @@ codex mcp add agenthub -- node "$HUB/dist/apps/client/cli.js" mcp "$HUB/vault-v2
 
 ### 响应式 Web 控制台
 
-在浏览器打开 `https://relay.example.com/`，选择 `web.secret.json` 配对。页面通过 Web Crypto 使用密钥，刷新后需重新选择文件。网页代码由 US 提供，只在你信任的服务器上部署。
+在浏览器打开 `https://relay.example.com/`，粘贴 `web.key` 里的整行 Key，点击「登录控制台」。服务地址须与初始化时的主机和端口一致。本机调试可配对 `ws://127.0.0.1:8765/ws` 并打开 `http://127.0.0.1:8765/`。刷新页面可以恢复有效会话。
 
-宽屏下，任务历史常驻左侧。窗口变窄时，点击顶部「历史」展开侧栏。两种布局共用同一页面和配对文件。
+- **未勾选「保持登录」**（默认）时，浏览器使用会话 Cookie。它的生命周期由浏览器决定。如果浏览器开启了会话恢复，重启后仍可能保留登录。在共用电脑上请主动退出。
+- **勾选「保持登录」** 时，浏览器保存有效期为 30 天的持久 Cookie。每次恢复登录都会续期。长时间打开控制台时，距上次续期满 24 小时后的首次请求会刷新 Cookie。
+- 服务端对两种会话都按最后一次有效请求计算，连续 30 天没有请求即撤销。设备列表和任务轮询会续期，WebSocket 心跳不会。会话记录保存在中转 `--library` 目录的 `sessions/` 下，重启服务后仍有效。
+- 点击「退出登录」会撤销当前浏览器会话，其他使用同一会话的标签页也会断开。其他浏览器的会话独立。轮换或撤销账号 Key 并更新、重启中转，会让该账号所有旧会话失效。
 
-1. 在顶部选电脑，进入「子代理」选客户端、模型和思考强度，添加附件后发任务。可粘贴图片。点历史任务会恢复当时的选择，续聊可以改强度。
-2. 「终端」可在已有任务运行时启动其他命令。历史记录里能看日志、复制完整 ID、停止进程和按 ID 查询。
+每个账号使用 32 字节随机秘密。页面在本地通过 HKDF 派生登录凭据和解密密钥。中转根据登录凭据的摘要验证身份，再返回对应账号的加密配置。浏览器用 AES-GCM 解开设备通信密钥与共享库密钥。浏览器通过 HttpOnly、SameSite=Strict Cookie 携带随机会话令牌，HTTPS 环境额外设置 Secure。中转只保存令牌摘要和会话元数据。浏览器在 IndexedDB 保存不可导出的解密密钥，退出时删除。清除站点数据后需重新登录。原始 Web Key 不写入 URL、Cookie 或站点存储。网页由中转提供，能控制页面内容的人也能读取输入。请确保域名、HTTPS 证书和中转主机均可信。
+
+宽屏下，历史记录常驻左侧，切换到终端时显示窗口列表。窗口变窄时，点击顶部「历史」展开侧栏。两种布局共用同一登录会话。
+
+设备菜单显示名称和客户端报告的系统，例如 `书房电脑 · macOS 26`、`Ubuntu 24.04` 或 `Windows 11`。点旁边的铅笔可以改名或恢复默认。显示名和最近一次上报的系统保存在中转的 `--library` 目录下的 `devices.json`，离线时也可见。名称对所有账号生效，命令行和 MCP 仍使用原始设备 ID。系统标签仅用于识别设备，执行端当前支持 macOS 和 Linux。
+
+1. 在顶部选电脑，进入「子代理」。切换输入框底部的 Harness（如 Codex、Claude Code）时，网页会选中目录里的第一个可用模型。点旁边的模型按钮可搜索模型、输入自定义 ID 或调整思考强度。支持 `persistent` 的模型会显示 ∞ 按钮。点左侧加号添加附件，也可直接粘贴图片。点右侧圆形上箭头发送任务。打开历史任务会恢复当时的选择，续聊时可调整强度。
+2. 「终端」中点击「新建窗口」打开独立 Shell。历史记录里可以接回运行中的窗口，或回看已关闭窗口的输出。
 3. 「文件」提供临时目录、电脑发件箱和共享库。支持从共享库发往目标电脑，也支持把电脑上的结果加入共享库。
 
 ## 查看实时输出、追加指令与续聊
@@ -159,15 +215,17 @@ codex mcp add agenthub -- node "$HUB/dist/apps/client/cli.js" mcp "$HUB/vault-v2
 用 **TZ 上的 Claude Code 调度笔记本的 Codex** 时，Claude 只需通过 MCP 调用下列工具。接收指令的电脑负责运行模型。在 Web 控制台选择同一台电脑，打开对应的历史记录即可接手。
 
 1. 用 `agent_spawn` 派单，保存返回的任务 `id`。通过 `agent_get` 查看 `status`、`output` 和最终 `result`。网页用任务状态版本和日志字节位置发起等待请求。出现新输出、状态变化或等待 12 秒后返回，断线后从上次位置接着读。上滚查看之前的文字时会暂停自动滚动。
-2. 运行中只有 `status.can_steer` 为真时，才向该任务发送 `agent_steer`。网页此时显示「追加指令」，可附本地图片或目标电脑的临时文件。保留 Hub 任务 ID、会话、模型和思考强度。Claude Code 可能在同一任务内开始下一轮。
-3. 当 `status.state` 是 `done` 时，用 `agent_resume` 或「继续对话」开始下一轮。它返回新的任务 ID，可调整模型和思考强度。
+2. 运行中只有 `status.can_steer` 为真时，才向该任务发送 `agent_steer`。此时点网页上的发送箭头可追加指令，也可附本地图片或目标电脑的临时文件。保留 Hub 任务 ID、会话、模型和思考强度。Claude Code 可能在同一任务内开始下一轮。
+3. 当 `status.state` 是 `done` 时，用 `agent_resume` 或在网页上点发送箭头继续对话。新一轮返回新的任务 ID，可调整模型和思考强度。
 4. 断网后用原 ID 查询。若追加时没有收到回执，先核对 `status.steer_count`、`last_steer` 和后续输出，避免重复发送。追加无法撤销已完成的操作。Codex 收到原轮次确认后才返回成功。Claude Code 和 agy 的发送与确认状态见下文。
 
-示例为 MCP 工具调用顺序。路径指向 MCP 所在的 TZ 机器，文件会自动传到笔记本。首次查询可能仍在排队，等 `can_steer` 为真再发送。
+示例假设目标机目录中有支持 `high` 的模型。路径指向 MCP 所在的 TZ 机器，文件会自动传到笔记本。首次查询可能仍在排队，等 `can_steer` 为真再发送。
 
 ```python
+codex = capabilities(device="mac-a", refresh=True)["agents"]["codex"]
+model = next(m for m in codex["models"] if "high" in codex["model_efforts"][m])
 job = agent_spawn(device="mac-a", agent="codex", prompt="检查页面，先汇报布局问题",
-                  model="gpt-5.5", effort="high")
+                  model=model, effort="high")
 page = agent_get(device="mac-a", id=job["id"])
 if page["status"]["can_steer"]:
     ack = agent_steer(device="mac-a", id=job["id"],
@@ -178,14 +236,14 @@ page = agent_wait(device="mac-a", id=job["id"], offset=page["offset"], timeout=1
 
 `offset` 是服务端返回的 UTF-8 字节位置。每页最多 96,000 字节，`more=true` 时用新的 `offset` 继续读。保存设备名、任务 ID 和位置可从断点恢复。模型日志最多 16 MiB，`result` 单独保存最后答复的前 60,000 个字符。正文只记录客户端公开的回复，跳过内部推理和原始工具事件。支持 MCP 进度通知的调用方给 `agent_wait` 传入进度令牌后，会在等待期间收到输出片段。最终返回的页面仍从原始 `offset` 开始，不要把通知和页面重复拼接。
 
-| 目标执行端 | 实时输出 | 在运行中追加 |
-| --- | --- | --- |
-| Codex | [App Server](https://learn.chatgpt.com/docs/app-server) 的公开消息增量 | 支持。使用 `turn/steer` 核对当前轮次，只有该轮返回确认才算成功 |
-| agy | 读取 ACP `session/update` 的公开文本块 | 支持。向同一会话发送新的 `session/prompt` |
-| Claude Code | [双向 stream-json](https://code.claude.com/docs/en/cli-reference) | 支持。按目标端的 `steer_priorities` 选择尽快、立即或下一轮 |
-| Ollama | [chat API](https://docs.ollama.com/api/chat) 的分块文本 | 完成后续聊 |
-| Gemini CLI | [stream-json](https://geminicli.com/docs/cli/headless/) | 完成后续聊 |
-| OpenCode | [JSON 事件](https://opencode.ai/v1/docs/cli/#run)，部分版本按整段返回 | 完成后续聊 |
+| 目标执行端  | 实时输出                                                               | 在运行中追加                                                   |
+| ----------- | ---------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Codex       | [App Server](https://learn.chatgpt.com/docs/app-server) 的公开消息增量 | 支持。使用 `turn/steer` 核对当前轮次，只有该轮返回确认才算成功 |
+| agy         | 读取 ACP `session/update` 的公开文本块                                 | 支持。向同一会话发送新的 `session/prompt`                      |
+| Claude Code | [双向 stream-json](https://code.claude.com/docs/en/cli-reference)      | 支持。按目标端的 `steer_priorities` 选择尽快、立即或下一轮     |
+| Ollama      | [chat API](https://docs.ollama.com/api/chat) 的分块文本                | 完成后续聊                                                     |
+| Gemini CLI  | [stream-json](https://geminicli.com/docs/cli/headless/)                | 完成后续聊                                                     |
+| OpenCode    | [JSON 事件](https://opencode.ai/v1/docs/cli/#run)，部分版本按整段返回  | 完成后续聊                                                     |
 
 执行端上用 `pnpm hub probe` 查看探测结果，控制端用 `capabilities(device="mac-a", refresh=True)`。每个客户端的 `streaming` 和 `supports_steer` 表示当前适配器能力。Codex 帮助中没有 `app-server --stdio` 时沿用 `codex exec`，只回传最终结果。其他 CLI 未声明流式选项时也会使用原来的执行方式。任务运行时以 `can_steer` 为准。完成、停止、轮次不匹配或不支持追加时会拒绝请求，不自动派新任务。
 
@@ -195,11 +253,11 @@ page = agent_wait(device="mac-a", id=job["id"], offset=page["offset"], timeout=1
 
 在 Web 控制台打开正在运行的任务，在输入框上方选优先级，可附带图片或文件。MCP 通过 `agent_steer` 的 `priority` 传入同一个选项。该选项只适用于 Claude Code，其他客户端请省略它。
 
-| 选项 | Claude Code 如何处理 |
-| --- | --- |
-| `next`（默认，尽快） | 等正在运行的工具结束后尽快读取。若本轮先结束，转到下一轮。 |
-| `now`（立即） | 优先读取新指令，可能中断当前工作。中断不能撤销已经发生的操作。 |
-| `later`（下一轮） | 等本轮完成再处理。追加后的回答仍通过原 Hub 任务 ID 查询。 |
+| 选项                 | Claude Code 如何处理                                           |
+| -------------------- | -------------------------------------------------------------- |
+| `next`（默认，尽快） | 等正在运行的工具结束后尽快读取。若本轮先结束，转到下一轮。     |
+| `now`（立即）        | 优先读取新指令，可能中断当前工作。中断不能撤销已经发生的操作。 |
+| `later`（下一轮）    | 等本轮完成再处理。追加后的回答仍通过原 Hub 任务 ID 查询。      |
 
 示例以正在执行的任务为前提。`expected_turn_id` 使用最新查询中的值。
 
@@ -231,47 +289,58 @@ if page["status"]["can_steer"]:
 
 - **模型与强度**。Hub 将 `agy models` 返回的变体拆成两个选项，也能识别目录中带强度后缀的完整 ID。先选模型，再从 ACP 返回的最新配置选 `thought_level`。可在 `status.active_model` 和 `status.active_effort` 查看会话回报的当前值。若所选组合不可用，任务在发送提示词前失败。
 - **追加与续聊**。[Antigravity 的同轮追加](https://antigravity.google/docs/ide/extensions/acp/#work-with-the-agent)使用同一会话上的多个请求。Hub 用本地 `turn_id` 拦截过期操作，ACP 没有 Codex 的服务端轮次校验。回执 `delivery=sent` 仅表示已写入客户端，`confirmed` 表示相应请求正常返回。用 `agent_get` 检查 `status.last_steer_delivery`，等待时不要重复发送。完成后续聊优先使用 `session/resume`，仅支持 `session/load` 时会过滤历史回放。停止时发送 `session/cancel`。
-- **权限**。默认沿用这台电脑的 agy 权限。Hub 当前不会弹出 ACP 工具授权对话框，仍需交互确认的工具请求会被取消并写入日志。若确实希望在自己隔离的执行环境里启用 Full Access，可在目标端的 `agent-defaults.json` 中加入 `"agy": {"full_access": true}`。此设置让 agy 自动批准工具请求，所有已配对控制端都可通过任务使用相应权限。远程派单参数不能修改这一设置。
+- Web 在「请求审批」和「沙箱模式」下处理 [ACP 的单次工具授权](https://agentclientprotocol.com/protocol/v1/tool-calls)。只提供永久授权的请求会被拒绝。MCP 派单默认拒绝需交互确认的操作。如果在目标端的 `agent-defaults.json` 设置 `"agy": {"full_access": true}`，支持该选项的 Web 客户端可选择「完全访问」，MCP 派发的 agy 任务也会使用完全访问。远程派单参数无法修改这项本机设置。
 
 ## 给子代理指定模型和思考强度
 
-在 TZ 调用 MCP 时，先用 `capabilities(device="mac-a", refresh=True)` 查看目标电脑。以 `agents.codex` 为例，`models` 是模型列表，`model_efforts[模型 ID]` 是该模型支持的强度。只有在缺少该模型条目时才参考通用的 `efforts` 候选值。空数组表示没有可选强度。`model_defaults` 是目录里的建议值。实际可用性受目标机客户端版本、账号权限和模型服务限制。
+在 TZ 调用 MCP 时，先用 `capabilities(device="mac-a", refresh=True)` 查看目标电脑。以 `agents.codex` 为例，`models` 是模型列表，`model_efforts[模型 ID]` 是该模型支持的强度。只有在缺少该模型条目时才参考通用的 `efforts` 候选值。空数组表示没有可选强度。实际可用性受目标机客户端版本、账号权限和模型服务限制。
 
-下面的 MCP 调用示例假定目标机支持这个组合。第一个任务完成后，第二个任务用它返回的 ID 续聊，只改强度。
+**所有连接器的新任务都需要指定具体模型。** 网页会自动填入选择，发送前可以手动修改。
+
+- 进入设备或切换 Harness 时，网页选中目录里的第一个有效模型。没有目录可选时可手动输入模型 ID。Ollama 只能选择本机已安装的模型。
+- 选中新模型时，网页按 High、Medium、Low 的顺序选用支持的档位。只有开关时选「开启」，其他模型按目录选择可用档位。固定强度的模型无需选择。手动调整后，重复点击同一模型或刷新目录会保留仍可用的选择。
+- 通过 MCP 或 `agent.start` 创建任务时，需传入 `model` 和该模型可调时的 `effort`。续聊时省略这两项可沿用上一轮的选择。更换模型时，需提供新模型支持的档位。空字符串或 `default` 不能代替必填值。
+- 执行端忽略 `agent-defaults.json` 中的模型和强度预设，仍读取其中的 `agy.full_access` 权限设置。
+
+Codex 在执行端启动时读取目录。切换账号或调整本机配置后，点击网页历史栏的「刷新」，或调用 `capabilities(device="mac-a", refresh=True)` 重新读取。若读取失败，目录留空，仍可手动输入模型 ID。
+
+下面的 MCP 调用示例假定目标机有同时支持 `high` 和 `medium` 的模型。第一个任务完成后，第二个任务用它返回的 ID 续聊，只改强度。
 
 ```python
-first = agent_spawn(device="mac-a", agent="codex", model="gpt-5.5", effort="high",
+codex = capabilities(device="mac-a", refresh=True)["agents"]["codex"]
+model = next(m for m in codex["models"] if {"high", "medium"} <= set(codex["model_efforts"][m]))
+first = agent_spawn(device="mac-a", agent="codex", model=model, effort="high",
                     prompt="检查登录模块的并发问题")
 # 等 agent_get 返回 status.state == "done" 后再继续
 agent_resume(device="mac-a", id=first["id"], effort="medium",
              prompt="针对刚才的问题补一个回归测试")
 ```
 
-只想配一次时，在**执行任务的电脑**上创建 `~/.agent-hub/v2/state/<设备名>/agent-defaults.json`。如果使用了 `--state`，把文件放在指定的状态目录。每台电脑仅保留需要的项。例如笔记本可保留 `codex`，TZ 可保留 `claude`。此配置只作用于由 Hub 派给这台电脑的任务，不修改正在发起调度的 Claude Code 会话。
+通过 `list_jobs` 和 `read_job` 的 `status` 可查看派单采用的 `model`、`effort`。执行端会拒绝已知不支持的强度。这些记录反映 Hub 提交的参数，不能证明服务商实际用了哪一档。
 
-```json
-{
-  "codex": {"model": "gpt-5.5", "effort": "high"},
-  "claude": {"model": "sonnet", "effort": "high"}
-}
-```
-
-- 单次显式参数优先。MCP 和 `agent.start` 省略参数或传 `null` 时，续聊沿用上一轮，新任务读取目标机预设。没有预设时交给客户端决定。切换到不同模型时不会自动带入原模型的强度。Ollama 需要明确的已安装模型。
-- 传 `""` 表示这一项不加 Hub 覆盖，客户端原生配置和已有会话设置仍可能生效。网页按当前选择提交两项。修改本地预设后重新打开页面可读取新值。
-- `list_jobs` 和 `read_job` 的 `status` 可查看派单采用的 `model`、`effort`。未知模型支持手动输入 ID，目标端拒绝已知不支持的强度。记录反映 Hub 提交的参数，不能证明服务商实际用了哪一档。
-
-| 客户端 | 如何传入强度 |
-| --- | --- |
-| [Codex](https://learn.chatgpt.com/docs/config-file/config-reference) | App Server 在 `turn/start` 传 `model` 与 `effort`。通过 `codex exec` 执行时使用 `--model` 和 `-c model_reasoning_effort=…`。 |
-| [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/#work-with-the-agent) | 通过 [session/set_config_option](https://agentclientprotocol.com/protocol/v1/session-config-options) 先设置 `model`，再设置 `thought_level`。 |
-| [Claude Code](https://code.claude.com/docs/en/model-config#adjust-effort-level) | 本机帮助列出 `--effort` 时可用。显式指定时同步设置该子进程的 `CLAUDE_CODE_EFFORT_LEVEL`。模型和组织策略可能限制档位。 |
-| [OpenCode](https://opencode.ai/docs/models/#variants) | 使用 `--model provider/model#high`。当本机 `run --help` 提供 [`--variant`](https://opencode.ai/v1/docs/cli/#run) 时单独传入。未列出具体变体的模型仅显示候选值，需由对应提供商支持。 |
-| [Ollama](https://docs.ollama.com/capabilities/thinking) | 按本机 `/api/show` 的 `thinking.values` 传 `think`。开关使用 `on` 或 `off`，命名档位使用返回的原值。 |
-| Gemini CLI | 当前 Hub 只传模型，思考强度沿用客户端设置。 |
+| 客户端                                                                                     | 如何传入强度                                                                                                                                                                        |
+| ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Codex](https://learn.chatgpt.com/docs/config-file/config-reference)                       | App Server 在 `turn/start` 传 `model` 与 `effort`。通过 `codex exec` 执行时使用 `--model` 和 `-c model_reasoning_effort=…`。                                                        |
+| [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/#work-with-the-agent) | 通过 [session/set_config_option](https://agentclientprotocol.com/protocol/v1/session-config-options) 先设置 `model`，再设置 `thought_level`。                                       |
+| [Claude Code](https://code.claude.com/docs/en/model-config#adjust-effort-level)            | 本机帮助列出 `--effort` 时可用。显式指定时同步设置该子进程的 `CLAUDE_CODE_EFFORT_LEVEL`。模型和组织策略可能限制档位。                                                               |
+| [OpenCode](https://opencode.ai/docs/models/#variants)                                      | 使用 `--model provider/model#high`。当本机 `run --help` 提供 [`--variant`](https://opencode.ai/v1/docs/cli/#run) 时单独传入。未列出具体变体的模型仅显示候选值，需由对应提供商支持。 |
+| [Ollama](https://docs.ollama.com/capabilities/thinking)                                    | 按本机 `/api/show` 的 `thinking.values` 传 `think`。开关使用 `on` 或 `off`，命名档位使用返回的原值。                                                                                |
+| Gemini CLI                                                                                 | 当前连接器只传模型，不提供思考强度选项。                                                                                                                                            |
 
 ## 终端与持久化
 
-「终端」可以并行运行多个非交互式后台进程。每次启动都会返回一个 32 位十六进制任务 ID，系统 PID 仅用于显示。模型可以通过接口直接启动目标端登记过的程序和参数。内置名称包括 `git-status`、`node-version`、`npm-test`、`npm-build` 和 `npm-dev`。只显示能找到相关可执行程序的项，项目是否定义对应测试或脚本仍需实际检查。
+### Web 交互式窗口
+
+选择设备后，打开「终端」并点击「新建窗口」。客户端在项目目录下启动本机交互式 Shell，优先使用 `$SHELL`，其次使用系统为当前用户配置的 Shell，最后尝试 `/bin/sh`。每个窗口有独立的伪终端、工作目录和环境变量。可以连续输入命令、使用 Tab 补全和方向键、按 Ctrl+C 中断前台程序。窄屏下可使用底部快捷键。
+
+- **返回窗口**。切换标签页、刷新浏览器或暂时断开网络后，运行中的 Shell 会保留。重新进入「终端」会优先连接活动窗口。从「历史」选择其他窗口，也可以输入最近列表中唯一的 ID 前缀，或用完整的 32 位 ID 查找更早的窗口。点击窗口标题旁的 ID 可复制完整值。
+- **释放窗口**。输入 `exit` 或点击「关闭窗口」可以结束 Shell。电脑端每分钟检查一次进程。连续 30 分钟没有输入、输出或检测到的活动程序时，自动释放窗口。查看历史和读取输出不会续期。前台程序、后台作业和无法确认的进程状态都会阻止回收。
+- **回看输出**。已关闭和自动释放的窗口都可以只读查看。每个窗口保留最近两个约 8 MiB 的输出分段，浏览器可回滚约 10,000 行。Hub 不单独保存按键，终端回显、程序输出以及 Shell 自身的命令历史仍可能包含敏感信息。
+- **访问范围**。中转验证 Web 会话，执行端按窗口所属账号校验读写、调整尺寸及关闭请求。每个 Web 账号都能以相同的本机用户身份新开 Shell。若要隔离不同操作者的文件和权限，请使用独立系统用户或执行环境。
+
+### MCP 后台命令
+
+MCP 的 `start_terminal` 继续按目标端登记的名称启动非交互式后台命令，返回 32 位十六进制任务 ID。可以用 `list_jobs`、`read_job` 和 `stop_job` 管理任务。MCP 的任务接口不提供交互窗口的读写和控制。内置名称包括 `git-status`、`node-version`、`npm-test`、`npm-build` 和 `npm-dev`。只显示能找到相关可执行程序的项，项目是否定义对应测试或脚本仍需实际检查。
 
 在目标电脑登记其他指令。下面两条分别展示构建和测试。注册会保存完整的参数数组，使用同名别名再次注册会更新命令。若客户端指定过 `--state`，登记时也在 `register` 后、配置文件名前加相同的 `--state`。
 
@@ -280,7 +349,11 @@ pnpm hub register vault-v2/mac-a.secret.json web-build -- npm run build
 pnpm hub register vault-v2/mac-a.secret.json unit-tests -- node --test
 ```
 
-任务参数、状态、最终结果和请求去重记录保存在状态目录的 `jobs.sqlite`，正文按字节追加至 `logs/<任务 ID>.log`。请把数据库和日志当作项目数据保护。登记内容保存在目标端的 `commands.json`，刷新设备列表即可读取。当前没有透传交互式 Shell、键盘输入或任意命令字符串。命令在选定项目中运行，不要把密钥写进命令参数。后台任务由独立的本机进程管理。切换网络、关闭网页、重启客户端不会主动重启任务。整台机器重启后可以查看记录，原进程不会自动恢复执行。每台同时最多 12 个活动任务。单个终端保留前 16 MiB 日志，最近 100 项在列表中可见。更早的任务可按完整 ID 查询。程序不自动清理日志、输入、结果或上传文件。
+登记内容保存在目标端的 `commands.json`。命令在选定项目中运行，不要把密钥写进命令参数。每条后台命令保留前 16 MiB 日志。
+
+### 记录与运行限制
+
+任务参数、状态、最终结果和请求去重记录保存在状态目录的 `jobs.sqlite`，输出保存在 `logs/`。请保护数据库和日志。每台电脑最多同时运行 12 个子代理任务、后台命令和交互窗口，按三类合计。各历史列表最多显示 100 项，更早的记录可按完整 ID 查询。每个任务或窗口由独立的本机进程管理。重启客户端不会重启这些进程。整台电脑重启后可以查看历史记录，原进程不会自动恢复。
 
 ## 文件怎么走
 
@@ -288,30 +361,30 @@ pnpm hub register vault-v2/mac-a.secret.json unit-tests -- node --test
 - **图片**。原图支持 PNG、JPEG 和 WebP 静态图，单张最多 20 MiB、4000 万像素。其余类型可作为普通文件传输，单个非空文件最大 64 MiB。HEIC 要作为视觉附件使用时先导出为支持的格式。
 - **取回结果**。让 Agent 在项目顶层创建 `.agent-outbox`，将要分享的文件写到里面。控制端只能通过导出接口获取该目录下的指定常规文件。`fetch_image` 额外回传不大于 4 MiB 的 MCP 内联原图。原图始终可以直接下载。
 - **共享库**。所有配对设备共享库密钥，可以在目标电脑离线时存取。服务器保存密文，发布者可以删除自己发布的文件。临时分块计入配额，最多 512 项及约 2 GiB 密文。中断的共享库上传需重试，异常退出留下的无 manifest 目录需要管理员核实后清理。
-- **访问范围**。电脑间的任务和直传使用每对设备独享的 AES-GCM 密钥。中转知道路由、时间、消息大小和在线状态。已配对的 Web 控制台和电脑均可向目标电脑派单。Codex 使用 [Full Access](https://learn.chatgpt.com/docs/sandboxing)，能访问其本机用户有权访问的其他文件和网络。项目目录只指定起点。配对文件和运行账户都应视为高权限凭据。请只在自己的授权设备中使用。
+- **访问范围**。电脑间的任务和直传使用每对设备独享的 AES-GCM 密钥。中转知道设备 ID、显示名、系统标签、路由、时间、消息大小和在线状态。已配对的 Web 控制台和电脑均可向目标电脑派单。Codex 处于 [Full Access](https://learn.chatgpt.com/docs/sandboxing) 时，能访问其本机用户有权访问的其他文件和网络。项目目录只指定起点。配对文件和运行账户都应视为高权限凭据。请只在自己的授权设备中使用。
 
 ## MCP 工具清单
 
-| 目的 | 工具与关键参数 |
-| --- | --- |
-| 找到设备 | `list_devices()`、`capabilities(device, refresh)` |
-| 启动子代理 | `agent_spawn(device, agent, prompt, model, effort, files, local_paths)` |
-| 查子代理 | `agent_list(device)`、`agent_get(device, id, offset)` |
-| 运行中追加 | `agent_steer(device, id, message, files, local_paths, expected_turn_id, priority)` |
-| 等待与停止 | `agent_wait(device, id, timeout, offset)`、`agent_stop(device, id)` |
-| 完成后续聊 | `agent_resume(device, id, prompt, model, effort, files, local_paths)` |
-| 后台命令 | `start_terminal(device, command)`，返回任务 ID |
-| 读状态和结果 | `list_jobs(device)`、`read_job(device, id, offset)`、`wait_job(device, id, seconds)`。offset 为字节位置，单次等待最长 120 秒，超时后进程继续运行。 |
-| 停止 | `stop_job(device, id)`，随后查看状态确认停止 |
-| 文件与图片 | `send_file(device, path)`、`list_files(device)`、`fetch_file(device, name, target)`、`fetch_image(device, name)`。fetch_file 的可选 target 用于转发到第三台设备。 |
-| 共享库 | `publish_file(path)`、`list_library()`、`get_shared(id, device)`、`delete_shared(id)` |
+| 目的         | 工具与关键参数                                                                                                                                                    |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 找到设备     | `list_devices()`、`capabilities(device, refresh)`                                                                                                                 |
+| 启动子代理   | `agent_spawn(device, agent, prompt, model, effort, files, local_paths)`                                                                                           |
+| 查子代理     | `agent_list(device)`、`agent_get(device, id, offset)`                                                                                                             |
+| 运行中追加   | `agent_steer(device, id, message, files, local_paths, expected_turn_id, priority)`                                                                                |
+| 等待与停止   | `agent_wait(device, id, timeout, offset)`、`agent_stop(device, id)`                                                                                               |
+| 完成后续聊   | `agent_resume(device, id, prompt, model, effort, files, local_paths)`                                                                                             |
+| 后台命令     | `start_terminal(device, command)`，返回任务 ID                                                                                                                    |
+| 读状态和结果 | `list_jobs(device)`、`read_job(device, id, offset)`、`wait_job(device, id, seconds)`。offset 为字节位置，单次等待最长 120 秒，超时后进程继续运行。                |
+| 停止         | `stop_job(device, id)`，随后查看状态确认停止                                                                                                                      |
+| 文件与图片   | `send_file(device, path)`、`list_files(device)`、`fetch_file(device, name, target)`、`fetch_image(device, name)`。fetch_file 的可选 target 用于转发到第三台设备。 |
+| 共享库       | `publish_file(path)`、`list_library()`、`get_shared(id, device)`、`delete_shared(id)`                                                                             |
 
 开发者可从终端走同一接口。客户端断线后先查列表，确认前一条请求是否执行，避免重复派单。
 
 ```bash
 pnpm hub query vault-v2/tz.secret.json
-pnpm hub query vault-v2/tz.secret.json catalog mac-a
-pnpm hub query vault-v2/tz.secret.json agent.start mac-a '{"agent":"codex","model":"gpt-5.5","effort":"high","prompt":"检查登录模块的并发问题"}'
+pnpm hub query vault-v2/tz.secret.json catalog mac-a '{"refresh":true}'
+pnpm hub query vault-v2/tz.secret.json agent.start mac-a '{"agent":"codex","model":"替换为目录中支持high的模型ID","effort":"high","prompt":"检查登录模块的并发问题"}'
 pnpm hub query vault-v2/tz.secret.json agent.list mac-a
 pnpm hub query vault-v2/tz.secret.json agent.get mac-a '{"id":"替换为任务ID","offset":0}'
 pnpm hub query vault-v2/tz.secret.json agent.steer mac-a '{"id":"替换为任务ID","expected_turn_id":"替换为当前轮次ID","message":"先检查窄屏布局"}'
@@ -321,13 +394,21 @@ pnpm hub query vault-v2/tz.secret.json job.list mac-a
 
 ## 验证
 
+[GitHub Actions](.github/workflows/ci.yml) 在提交到 `main`、创建或更新 PR 时运行，也支持手动触发。CI 使用 `package.json` 指定的 pnpm 版本和锁文件安装依赖。可在仓库根目录运行同样的检查。
+
 ```bash
+pnpm run format:check
+pnpm run lint
 pnpm check
-pnpm test
+(cd server && gofmt -l . && go mod tidy -diff && go vet ./...)
 pnpm exec playwright install chromium --only-shell
 pnpm run test:browser
-(cd server && go test -race ./... && go vet ./...)
+(cd server && go test -race ./...)
 ```
+
+用 `pnpm run format` 修复 Prettier 格式，用 `gofmt -w server` 修复 Go 格式。`gofmt -l` 应当没有输出。ESLint 检查 JavaScript、TypeScript 和 React Hooks。`eslint-suppressions.json` 只记录各文件中已有的显式 `any` 数量，超过记录会导致检查失败。减少后运行 `pnpm exec eslint . --prune-suppressions` 更新记录。
+
+`pnpm run test:browser` 包含 `pnpm test` 的全部步骤。Linux 上首次安装 Chromium 可加 `--with-deps` 安装系统依赖。
 
 `pnpm test` 包含协议和适配器测试、真实 Go 中转、两台本机 Node 客户端、独立 Runner、stdio MCP 和 Go 测试。用例覆盖任务进行中重启客户端、避免重复派单、并发读取与追加、会话恢复、UTF-8 跨页、停止、图片与文件收发。浏览器测试使用 Chromium 操作内嵌网页，检查不同窗口宽度下的响应式布局。设置 `HUB_TEST_SCREENSHOTS=/绝对路径` 可保留截图。
 

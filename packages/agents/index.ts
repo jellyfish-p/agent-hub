@@ -2,6 +2,7 @@ import { agy } from './agy.js';
 import { claude } from './claude.js';
 import { codex } from './codex.js';
 import { OLLAMA } from './catalog.js';
+import { isModelId } from '../protocol/jobs.js';
 import {
   check,
   image,
@@ -14,6 +15,8 @@ import {
   type Fields,
 } from './runtime.js';
 import { readStream } from './stream.js';
+import { claudePermissionArgs } from './nativePermissions.js';
+import { cliPermissionArgs } from './cliPermissions.js';
 
 export { discover, resolve } from './catalog.js';
 export type { AgentHooks, AgentSpec, Answer, Steer } from './runtime.js';
@@ -26,12 +29,16 @@ function invocation(s: AgentSpec) {
   const format = s.streaming || s.supports_steer ? 'stream-json' : 'json';
   switch (s.agent) {
     case 'codex':
+      check(
+        !s.permission || ['read-only', 'full'].includes(s.permission),
+        'Unsupported Codex exec permissions',
+      );
       args.push(
         '--ask-for-approval',
         'never',
         'exec',
         '--sandbox',
-        'danger-full-access',
+        s.permission === 'read-only' ? 'read-only' : 'danger-full-access',
         '--skip-git-repo-check',
         '--json',
         '--cd',
@@ -42,17 +49,23 @@ function invocation(s: AgentSpec) {
       for (const path of s.images) args.push('--image=' + path);
       break;
     case 'claude':
-      args.push('-p', '--output-format', format);
+      args.push('-p', '--output-format', format, ...claudePermissionArgs(s));
       if (s.effort) args.push('--effort', s.effort);
       if (s.session) args.push('--resume', s.session);
       if (format === 'stream-json') args.push('--verbose', '--include-partial-messages');
       break;
     case 'gemini':
-      args.push('--output-format', format, '--prompt', 'Read the supplied task from stdin.');
+      args.push(
+        '--output-format',
+        format,
+        ...cliPermissionArgs(s),
+        '--prompt',
+        'Read the supplied task from stdin.',
+      );
       if (s.session) args.push('--resume', s.session);
       break;
     case 'opencode':
-      args.push('run', '--format', 'json');
+      args.push('run', '--format', 'json', ...cliPermissionArgs(s));
       if (s.effort) {
         if (s.variant_mode === 'flag') args.push('--variant', s.effort);
         else model += '#' + s.effort;
@@ -63,7 +76,7 @@ function invocation(s: AgentSpec) {
     default:
       throw new Error('Unsupported agent');
   }
-  if (model) args.push('--model', model);
+  args.push('--model', model);
   if (s.agent === 'codex') args.push('-');
   return args;
 }
@@ -103,7 +116,6 @@ async function readFinal(agent: string, source: AsyncIterable<Buffer>): Promise<
 }
 
 async function ollama(spec: AgentSpec, hooks: AgentHooks): Promise<Answer> {
-  check(spec.model, 'Choose an installed Ollama model');
   const images = spec.images.map((path) => image(path).data);
   const res = await fetch(OLLAMA + '/api/chat', {
     method: 'POST',
@@ -126,6 +138,7 @@ async function ollama(spec: AgentSpec, hooks: AgentHooks): Promise<Answer> {
 
 export async function runAgent(spec: AgentSpec, hooks: AgentHooks): Promise<Answer> {
   hooks.signal.throwIfAborted();
+  check(isModelId(spec.model), `${spec.agent} requires an explicit model ID`);
   if (spec.agent === 'agy') return agy(spec, hooks);
   if (spec.agent === 'codex' && spec.supports_steer) return codex(spec, hooks);
   if (spec.agent === 'ollama') return ollama(spec, hooks);
