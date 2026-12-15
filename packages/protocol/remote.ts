@@ -37,8 +37,11 @@ export async function download(meta: Metadata, getChunk: (index: number) => Prom
 
 class PeerError extends Error {}
 export class UnknownOperation extends Error {
-  constructor(readonly operation_id: string) {
-    super('结果未知，请先查验操作 ' + operation_id);
+  constructor(
+    readonly operation_id: string,
+    readonly action?: string,
+  ) {
+    super('结果未知，请先查验操作 ' + (action ? action + ' ' : '') + operation_id);
   }
 }
 
@@ -70,7 +73,7 @@ export class Remote {
       receipt =
         'binding_id' in params && /^(agent|job)\./.test(action)
           ? await this.peer(to, 'control.call', { ...params, method: action })
-          : await this.peer(to, action, params);
+          : await this.peer(to, action === 'agent.steer' ? 'control.steer' : action, params);
     } catch (err) {
       if (err instanceof PeerError) throw err;
       receipt = await this.peer(to, 'control.operation.get', {
@@ -83,7 +86,7 @@ export class Remote {
       receipt.operation_id !== params.operation_id ||
       ['interrupted', 'unknown', 'processing'].includes(receipt.status)
     )
-      throw new UnknownOperation(params.operation_id);
+      throw new UnknownOperation(params.operation_id, action);
     if (receipt.error) throw new PeerError(receipt.error);
     return receipt;
   }

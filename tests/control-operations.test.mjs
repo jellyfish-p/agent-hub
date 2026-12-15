@@ -43,3 +43,18 @@ test('lost acknowledgements query the original receiver without replaying mutati
   assert.equal(db.get(op).status, 'interrupted');
   assert.throws(() => db.get({ ...op, actor: 'other' }));
 });
+
+test('bound steering cannot fall through to the standalone legacy action', async () => {
+  const remote = new Remote({}, () => {});
+  const calls = [];
+  remote.peer = async (to, action, args) => {
+    calls.push([to, action, args.method]);
+    return { operation_id: args.operation_id };
+  };
+  await remote.mutate('tz', 'agent.steer', { id: id() });
+  await remote.mutate('mac', 'agent.steer', { id: id(), binding_id: id() });
+  assert.deepEqual(calls, [
+    ['tz', 'control.steer', undefined],
+    ['mac', 'control.call', 'agent.steer'],
+  ]);
+});

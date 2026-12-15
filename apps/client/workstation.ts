@@ -479,6 +479,10 @@ export class Workstation {
 
   async route(actor: string, action: string, args: Args, web = false) {
     const control = this.control;
+    if (action === 'control.steer') {
+      check(web && this.jobs.status(args.id).remote_target, 'Bound Web conversation required');
+      action = 'agent.steer';
+    }
     if (action === 'control.call') {
       check(
         typeof args.method === 'string' &&
