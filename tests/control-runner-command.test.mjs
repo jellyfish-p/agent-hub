@@ -32,6 +32,7 @@ async function command(t, program, options = {}) {
   const server = await listen(async (msg) => {
     assert.equal(msg.id, jid);
     assert.equal(msg.binding_id, binding_id);
+    if (msg.op === 'job.validate') return state === 'allow';
     if (msg.op === 'command.cancel') cancelled = true;
     else assert.equal(msg.op, 'command.poll');
     return { state, approval_id };
@@ -160,4 +161,16 @@ test('a bound runner persists the committed delta before publishing the final jo
   assert.equal(saved.workspace, job.cwd);
   assert.match(saved.delta.limitation, /HEAD unavailable/);
   assert.equal(saved.delta.after.error, undefined);
+});
+
+test('after asynchronous HEAD capture a stale binding prevents launch even without manual approvals', async (t) => {
+  const job = await command(t, "console.log('not run')", {
+    wait_for_approval: false,
+    validate_binding: true,
+  });
+  job.decide('deny');
+  await job.end;
+  assert.equal(job.statusOf().state, 'failed');
+  assert.equal(job.statusOf().pid, null);
+  assert.match(job.statusOf().error, /no longer authorized/);
 });

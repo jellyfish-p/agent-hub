@@ -4,7 +4,7 @@ import { appendFileSync, unlinkSync } from 'node:fs';
 import { check, errorText, validId } from '../../packages/storage/common.js';
 import { head, saveHeadDelta, type Head } from '../../packages/storage/remote.js';
 import { Jobs, live, now, safeSession } from '../../packages/storage/jobs.js';
-import { listen } from '../../packages/transport/ipc.js';
+import { contact, listen } from '../../packages/transport/ipc.js';
 import { runAgent, type AgentHooks } from '../../packages/agents/index.js';
 import { quotaWindows, tokenSnapshot } from '../../packages/agents/metrics.js';
 import type { ShellRequest } from './shell.js';
@@ -183,6 +183,19 @@ async function supervise(root: string, jid: string) {
     // Capture a baseline only on the execution device. This is the change in
     // the shared tree over the job lifetime, not an attribution to the job.
     if (status.binding_id && !status.remote_target) before = await head(spec.cwd);
+    if (spec.wait_for_approval) {
+      check(bound && status.kind === 'terminal', 'Missing command approval channel');
+      await bound.command(abort.signal);
+    }
+    if (spec.validate_binding) {
+      const checkJob = { op: 'job.validate', id: jid, binding_id: status.binding_id };
+      check(
+        status.binding_id &&
+          spec.worker_socket &&
+          (await contact(spec.worker_socket, checkJob)) === true,
+        'Bound job is no longer authorized',
+      );
+    }
     if (jobs.stopRequested(jid)) return stop();
     if (status.kind === 'agent') {
       if (spec.agent === 'ollama' && status.parent)
@@ -206,14 +219,7 @@ async function supervise(root: string, jid: string) {
           stop();
         },
       );
-    } else {
-      if (spec.wait_for_approval) {
-        check(bound, 'Missing command approval channel');
-        await bound.command(abort.signal);
-        if (jobs.stopRequested(jid)) return stop();
-      }
-      await terminal(spec, hooks);
-    }
+    } else await terminal(spec, hooks);
     status.state = 'done';
   } catch (error) {
     if (!abort.signal.aborted) {
