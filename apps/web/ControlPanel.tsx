@@ -95,6 +95,9 @@ type Props = {
 
 const DEFAULT_REVIEW_PROMPT = '请只读审查当前工作区的代码变更，重点关注正确性、边界条件与潜在风险。';
 
+const MAX_LIVE_REFRESH_PAGES = 4;
+const MAX_LIVE_REFRESH_READS = 4;
+
 type JobListCursor = { id: string; started: number };
 type JobListPage = { items: Job[]; more: boolean; cursor?: JobListCursor };
 
@@ -108,6 +111,118 @@ function normalizeJobListPage(raw: JobListPage | Job[] | null | undefined): JobL
     return { items: raw.items, more: Boolean(raw.more && cursor), cursor };
   }
   return { items: [], more: false };
+}
+
+function isJobListCursorProgress(prev: JobListCursor, next: JobListCursor): boolean {
+  if (next.started > prev.started) return false;
+  if (next.started === prev.started && next.id === prev.id) return false;
+  return true;
+}
+
+export async function pollChildJobsWithLiveRefresh(
+  peer: (method: 'job.list' | 'job.read', args: Record<string, unknown>) => Promise<unknown>,
+  bindingId: string,
+  getExistingJobs: () => Job[],
+  signal: AbortSignal,
+  opts?: { maxExtraPages?: number; maxFallbackReads?: number },
+): Promise<{ firstPage: JobListPage; refreshedLive: Job[] } | null> {
+  const maxExtraPages = opts?.maxExtraPages ?? MAX_LIVE_REFRESH_PAGES;
+  const maxFallbackReads = opts?.maxFallbackReads ?? MAX_LIVE_REFRESH_READS;
+
+  const rawFirst = (await peer('job.list', {
+    binding_id: bindingId,
+    page: true,
+  })) as JobListPage | Job[] | null | undefined;
+  if (signal.aborted) return null;
+  const firstPage = normalizeJobListPage(rawFirst);
+
+  const firstPageIds = new Set(firstPage.items.map((item) => item.id));
+  const remainingLive = new Map<string, Job>();
+  for (const item of getExistingJobs()) {
+    if (live(item) && !firstPageIds.has(item.id)) {
+      remainingLive.set(item.id, item);
+    }
+  }
+  if (!remainingLive.size) {
+    return { firstPage, refreshedLive: [] };
+  }
+
+  const refreshedLive: Job[] = [];
+  const seenCursors = new Set<string>();
+  let cursor = firstPage.more ? firstPage.cursor : undefined;
+  let hasMore = firstPage.more;
+  let pagesScanned = 0;
+
+  while (
+    !signal.aborted &&
+    remainingLive.size > 0 &&
+    hasMore &&
+    cursor &&
+    pagesScanned < maxExtraPages
+  ) {
+    let anyAtOrBeforeCursor = false;
+    for (const item of remainingLive.values()) {
+      if (item.started <= cursor.started) {
+        anyAtOrBeforeCursor = true;
+        break;
+      }
+    }
+    if (!anyAtOrBeforeCursor) break;
+
+    const cursorKey = `${cursor.started}\0${cursor.id}`;
+    if (seenCursors.has(cursorKey)) break;
+    seenCursors.add(cursorKey);
+
+    const rawNext = (await peer('job.list', {
+      binding_id: bindingId,
+      page: true,
+      cursor,
+    })) as JobListPage | Job[] | null | undefined;
+    if (signal.aborted) return null;
+
+    pagesScanned++;
+    const nextPage = normalizeJobListPage(rawNext);
+    for (const item of nextPage.items) {
+      if (remainingLive.has(item.id)) {
+        refreshedLive.push(item);
+        remainingLive.delete(item.id);
+      }
+    }
+
+    if (!nextPage.more || !nextPage.cursor || !isJobListCursorProgress(cursor, nextPage.cursor)) {
+      hasMore = false;
+      cursor = undefined;
+      break;
+    }
+    cursor = nextPage.cursor;
+    hasMore = nextPage.more;
+  }
+
+  // Fallback to bounded job.read only for live children still beyond scanned pages (or non-paginated list).
+  if (!signal.aborted && remainingLive.size > 0 && (hasMore || !firstPage.cursor)) {
+    let reads = 0;
+    for (const stale of remainingLive.values()) {
+      if (signal.aborted || reads >= maxFallbackReads) break;
+      if (cursor && stale.started > cursor.started) continue;
+      reads++;
+      try {
+        const page = (await peer('job.read', {
+          binding_id: bindingId,
+          id: stale.id,
+          tail_lines: 1,
+        })) as JobPage | null | undefined;
+        if (signal.aborted) return null;
+        if (page?.status && page.status.id === stale.id) {
+          refreshedLive.push(page.status);
+          remainingLive.delete(stale.id);
+        }
+      } catch {
+        if (signal.aborted) return null;
+      }
+    }
+  }
+
+  return signal.aborted ? null : { firstPage, refreshedLive };
 }
 
 function mergeChildJobs(existing: Job[], incoming: Job[]): Job[] {
@@ -155,6 +270,51 @@ export type WorkspaceGitStatusResult = {
   nextCursor?: number;
   limitation?: string;
 };
+
+export type WorkspaceGitDiffState = {
+  scope: string;
+  snapshot: number;
+  file: { path: string; staged: boolean } | null;
+  text: string;
+  cursor?: number;
+  loading: boolean;
+  error: string;
+};
+
+export function emptyWorkspaceGitDiff(scope: string, snapshot: number): WorkspaceGitDiffState {
+  return { scope, snapshot, file: null, text: '', cursor: undefined, loading: false, error: '' };
+}
+
+export function applyWorkspaceGitDiffPage(
+  prev: WorkspaceGitDiffState,
+  req: { scope: string; snapshot: number; path: string; staged: boolean; cursor?: number },
+  page: Pick<GitPage, 'text' | 'next_cursor'>,
+): WorkspaceGitDiffState {
+  if (req.cursor !== undefined) {
+    const sameTarget =
+      prev.scope === req.scope &&
+      prev.snapshot === req.snapshot &&
+      prev.file?.path === req.path &&
+      prev.file?.staged === req.staged;
+    if (!sameTarget) return prev;
+    return {
+      ...prev,
+      text: prev.text + page.text,
+      cursor: page.next_cursor,
+      loading: false,
+      error: '',
+    };
+  }
+  return {
+    scope: req.scope,
+    snapshot: req.snapshot,
+    file: { path: req.path, staged: req.staged },
+    text: page.text,
+    cursor: page.next_cursor,
+    loading: false,
+    error: '',
+  };
+}
 
 export type WorkspaceGitStatusView = {
   kind:
@@ -383,6 +543,7 @@ export function ControlPanel({
   const [reviewEffort, setReviewEffort] = useState('');
   const [startingReview, setStartingReview] = useState(false);
   const loadedMoreJobsRef = useRef(false);
+  const childJobsRef = useRef<Job[]>([]);
   const activeBindingIdRef = useRef(binding.binding_id);
 
   // Approvals state
@@ -410,14 +571,9 @@ export function ControlPanel({
     scope: string;
     message: string;
   } | null>(null);
-  const [selectedGitFile, setSelectedGitFile] = useState<{
-    path: string;
-    staged: boolean;
-  } | null>(null);
-  const [gitDiffText, setGitDiffText] = useState('');
-  const [gitDiffCursor, setGitDiffCursor] = useState<number | undefined>();
-  const [gitDiffLoading, setGitDiffLoading] = useState(false);
-  const [gitDiffError, setGitDiffError] = useState('');
+  const [gitDiff, setGitDiff] = useState<WorkspaceGitDiffState>(() =>
+    emptyWorkspaceGitDiff(workspaceQueryKey, 0),
+  );
 
   // Committed git diff state
   const [committedJobId, setCommittedJobId] = useState('');
@@ -435,8 +591,15 @@ export function ControlPanel({
   const [committedFileLoading, setCommittedFileLoading] = useState(false);
   const [committedFileError, setCommittedFileError] = useState('');
   const gitReqRef = useRef({ status: 0, diff: 0, committed: 0, committedFile: 0 });
+  const gitStatusSnapshotRef = useRef(0);
   const activeWorkspaceKeyRef = useRef(workspaceQueryKey);
   const activeCommittedJobIdRef = useRef('');
+
+  const invalidateWorkspaceGitDiff = useCallback((bumpSnapshot = false) => {
+    if (bumpSnapshot) gitStatusSnapshotRef.current++;
+    gitReqRef.current.diff++;
+    setGitDiff(emptyWorkspaceGitDiff(activeWorkspaceKeyRef.current, gitStatusSnapshotRef.current));
+  }, []);
 
   // Tick every 5s to keep approval expiry countdowns fresh.
   useEffect(() => {
@@ -457,10 +620,15 @@ export function ControlPanel({
     }
   }, [codexSelection, reviewModel]);
 
+  useEffect(() => {
+    childJobsRef.current = childJobs;
+  }, [childJobs]);
+
   // Reset per-binding local states if binding changes.
   useEffect(() => {
     activeBindingIdRef.current = binding.binding_id;
     loadedMoreJobsRef.current = false;
+    childJobsRef.current = [];
     approvalReqRef.current = {};
     setChildJobs([]);
     setJobsCursor(undefined);
@@ -483,6 +651,7 @@ export function ControlPanel({
   // Reset Git states and invalidate in-flight Git requests when workspace/binding changes.
   useEffect(() => {
     activeWorkspaceKeyRef.current = workspaceQueryKey;
+    gitStatusSnapshotRef.current++;
     const reqs = gitReqRef.current;
     reqs.status++;
     reqs.diff++;
@@ -491,11 +660,7 @@ export function ControlPanel({
     setGitStatusResult(null);
     setGitStatusLoading(false);
     setGitStatusErrorState(null);
-    setSelectedGitFile(null);
-    setGitDiffText('');
-    setGitDiffCursor(undefined);
-    setGitDiffLoading(false);
-    setGitDiffError('');
+    setGitDiff(emptyWorkspaceGitDiff(workspaceQueryKey, gitStatusSnapshotRef.current));
     setCommittedJobId('');
     setCommittedResult(null);
     setCommittedLoading(false);
@@ -516,7 +681,7 @@ export function ControlPanel({
     reqs.committed++;
     reqs.committedFile++;
     setGitStatusLoading(false);
-    setGitDiffLoading(false);
+    setGitDiff((prev) => (prev.loading ? { ...prev, loading: false } : prev));
     setCommittedLoading(false);
     setCommittedFileLoading(false);
     return () => {
@@ -527,19 +692,20 @@ export function ControlPanel({
     };
   }, [gitSection]);
 
-  // Invalidate in-flight Git requests if target goes offline.
+  // Invalidate Git requests and workspace diff snapshot if target goes offline / reconnects.
   useEffect(() => {
     if (targetOnline) return;
     const reqs = gitReqRef.current;
     reqs.status++;
-    reqs.diff++;
     reqs.committed++;
     reqs.committedFile++;
+    setGitStatusResult(null);
     setGitStatusLoading(false);
-    setGitDiffLoading(false);
+    setGitStatusErrorState(null);
+    invalidateWorkspaceGitDiff(true);
     setCommittedLoading(false);
     setCommittedFileLoading(false);
-  }, [targetOnline]);
+  }, [targetOnline, invalidateWorkspaceGitDiff]);
 
   // Merge immediate snapshot activity from parent job status updates.
   useEffect(() => {
@@ -551,25 +717,37 @@ export function ControlPanel({
   // Poll child jobs on target (works even after revoke so active processes can be viewed & stopped).
   useEffect(() => {
     if (!targetOnline) return;
+    const requestBindingId = binding.binding_id;
     return watch(
       async (signal) => {
-        const raw = await remote.peer<JobListPage | Job[]>(binding.target, 'job.list', {
-          binding_id: binding.binding_id,
-          page: true,
-        });
-        if (signal.aborted) return;
-        const page = normalizeJobListPage(raw);
+        const result = await pollChildJobsWithLiveRefresh(
+          (method, args) => remote.peer(binding.target, method, args),
+          requestBindingId,
+          () => childJobsRef.current,
+          signal,
+        );
+        if (!result || signal.aborted || activeBindingIdRef.current !== requestBindingId) return;
+        const updates =
+          result.refreshedLive.length > 0
+            ? [...result.firstPage.items, ...result.refreshedLive]
+            : result.firstPage.items;
         setChildJobs((prev) =>
-          loadedMoreJobsRef.current ? mergeChildJobs(prev, page.items) : page.items,
+          loadedMoreJobsRef.current
+            ? mergeChildJobs(prev, updates)
+            : result.refreshedLive.length > 0
+              ? mergeChildJobs(result.firstPage.items, result.refreshedLive)
+              : result.firstPage.items,
         );
         if (!loadedMoreJobsRef.current) {
-          setJobsMore(page.more);
-          setJobsCursor(page.cursor);
+          setJobsMore(result.firstPage.more);
+          setJobsCursor(result.firstPage.cursor);
         }
         setJobsError('');
         return 2500;
       },
-      (err) => setJobsError(err),
+      (err) => {
+        if (activeBindingIdRef.current === requestBindingId) setJobsError(err);
+      },
     );
   }, [targetOnline, remote, binding.target, binding.binding_id, refreshTick]);
 
@@ -586,16 +764,13 @@ export function ControlPanel({
       });
       if (activeBindingIdRef.current !== requestBindingId) return;
       const page = normalizeJobListPage(raw);
-      const sameCursor =
-        page.cursor &&
-        page.cursor.id === requestCursor.id &&
-        page.cursor.started === requestCursor.started;
+      const progressed = Boolean(page.cursor && isJobListCursorProgress(requestCursor, page.cursor));
       loadedMoreJobsRef.current = true;
       if (page.items.length) {
         setChildJobs((prev) => mergeChildJobs(prev, page.items));
       }
-      setJobsMore(Boolean(page.more && page.cursor && !sameCursor));
-      setJobsCursor(page.more && !sameCursor ? page.cursor : undefined);
+      setJobsMore(Boolean(page.more && progressed));
+      setJobsCursor(page.more && progressed ? page.cursor : undefined);
       setJobsError('');
     } catch (error) {
       if (activeBindingIdRef.current === requestBindingId) {
@@ -886,6 +1061,7 @@ export function ControlPanel({
       setGitStatusErrorState(null);
       if (cursor === undefined) {
         setGitStatusResult(null);
+        invalidateWorkspaceGitDiff(true);
       }
       try {
         const page = await remote.peer<GitPage>(binding.target, 'remote.git', {
@@ -924,7 +1100,14 @@ export function ControlPanel({
         }
       }
     },
-    [targetOnline, remote, binding.target, binding.binding_id, workspaceQueryKey],
+    [
+      targetOnline,
+      remote,
+      binding.target,
+      binding.binding_id,
+      workspaceQueryKey,
+      invalidateWorkspaceGitDiff,
+    ],
   );
 
   useEffect(() => {
@@ -933,7 +1116,9 @@ export function ControlPanel({
     const reqs = gitReqRef.current;
     return () => {
       reqs.status++;
+      reqs.diff++;
       setGitStatusLoading(false);
+      setGitDiff((prev) => (prev.loading ? { ...prev, loading: false } : prev));
     };
   }, [activeTab, gitSection, targetOnline, loadGitStatus, refreshTick]);
 
@@ -941,14 +1126,34 @@ export function ControlPanel({
     if (!targetOnline) return;
     const reqBindingId = binding.binding_id;
     const reqScope = workspaceQueryKey;
-    const seq = ++gitReqRef.current.diff;
-    setSelectedGitFile({ path, staged });
-    setGitDiffLoading(true);
-    setGitDiffError('');
-    if (cursor === undefined) {
-      setGitDiffText('');
-      setGitDiffCursor(undefined);
+    const reqSnapshot = gitStatusSnapshotRef.current;
+    if (
+      cursor !== undefined &&
+      (gitDiff.scope !== reqScope ||
+        gitDiff.snapshot !== reqSnapshot ||
+        gitDiff.file?.path !== path ||
+        gitDiff.file?.staged !== staged)
+    ) {
+      return;
     }
+    const seq = ++gitReqRef.current.diff;
+    setGitDiff((prev) =>
+      cursor !== undefined &&
+      prev.scope === reqScope &&
+      prev.snapshot === reqSnapshot &&
+      prev.file?.path === path &&
+      prev.file?.staged === staged
+        ? { ...prev, loading: true, error: '' }
+        : {
+            scope: reqScope,
+            snapshot: reqSnapshot,
+            file: { path, staged },
+            text: '',
+            cursor: undefined,
+            loading: true,
+            error: '',
+          },
+    );
     try {
       const page = await remote.peer<GitPage>(binding.target, 'remote.git', {
         binding_id: reqBindingId,
@@ -957,15 +1162,48 @@ export function ControlPanel({
         staged,
         ...(cursor !== undefined ? { cursor } : {}),
       });
-      if (gitReqRef.current.diff !== seq || activeWorkspaceKeyRef.current !== reqScope) return;
-      setGitDiffText((prev) => (cursor !== undefined ? prev + (page.text ?? '') : (page.text ?? '')));
-      setGitDiffCursor(page.next_cursor);
+      if (
+        gitReqRef.current.diff !== seq ||
+        activeWorkspaceKeyRef.current !== reqScope ||
+        gitStatusSnapshotRef.current !== reqSnapshot
+      ) {
+        return;
+      }
+      if (!page || typeof page.text !== 'string') {
+        setGitDiff((prev) =>
+          prev.scope === reqScope && prev.snapshot === reqSnapshot
+            ? { ...prev, loading: false, error: '文件 Diff 返回格式无效' }
+            : prev,
+        );
+        return;
+      }
+      setGitDiff((prev) =>
+        applyWorkspaceGitDiffPage(
+          prev,
+          { scope: reqScope, snapshot: reqSnapshot, path, staged, cursor },
+          page,
+        ),
+      );
     } catch (error) {
-      if (gitReqRef.current.diff !== seq || activeWorkspaceKeyRef.current !== reqScope) return;
-      setGitDiffError(message(error));
+      if (
+        gitReqRef.current.diff !== seq ||
+        activeWorkspaceKeyRef.current !== reqScope ||
+        gitStatusSnapshotRef.current !== reqSnapshot
+      ) {
+        return;
+      }
+      setGitDiff((prev) =>
+        prev.scope === reqScope && prev.snapshot === reqSnapshot
+          ? { ...prev, loading: false, error: message(error) }
+          : prev,
+      );
     } finally {
-      if (gitReqRef.current.diff === seq && activeWorkspaceKeyRef.current === reqScope) {
-        setGitDiffLoading(false);
+      if (
+        gitReqRef.current.diff === seq &&
+        activeWorkspaceKeyRef.current === reqScope &&
+        gitStatusSnapshotRef.current === reqSnapshot
+      ) {
+        setGitDiff((prev) => (prev.loading ? { ...prev, loading: false } : prev));
       }
     }
   }
@@ -1136,6 +1374,11 @@ export function ControlPanel({
     gitStatusErrorState && gitStatusErrorState.scope === workspaceQueryKey
       ? gitStatusErrorState.message
       : '';
+  const selectedGitFile = gitDiff.scope === workspaceQueryKey ? gitDiff.file : null;
+  const gitDiffText = gitDiff.scope === workspaceQueryKey ? gitDiff.text : '';
+  const gitDiffCursor = gitDiff.scope === workspaceQueryKey ? gitDiff.cursor : undefined;
+  const gitDiffLoading = gitDiff.scope === workspaceQueryKey && gitDiff.loading;
+  const gitDiffError = gitDiff.scope === workspaceQueryKey ? gitDiff.error : '';
   const parsedStatus = useMemo(
     () => parseGitStatusPorcelain(currentGitStatus?.text ?? ''),
     [currentGitStatus?.text],
@@ -1946,14 +2189,7 @@ export function ControlPanel({
                         variant="ghost"
                         size="icon-xs"
                         aria-label="关闭 Diff 预览"
-                        onClick={() => {
-                          gitReqRef.current.diff++;
-                          setGitDiffLoading(false);
-                          setGitDiffError('');
-                          setSelectedGitFile(null);
-                          setGitDiffText('');
-                          setGitDiffCursor(undefined);
-                        }}
+                        onClick={() => invalidateWorkspaceGitDiff()}
                       >
                         <X className="size-3.5" />
                       </Button>
