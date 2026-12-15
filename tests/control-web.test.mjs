@@ -100,8 +100,10 @@ test('mode mapping, confirmation requirements, and target capabilities gating', 
 
   assert.match(control.controlModeHint('ask'), /Hub 直接/);
   assert.match(control.controlModeHint('ask'), /只读 Codex/);
+  assert.doesNotMatch(control.controlModeHint('ask'), /进程输入/);
   assert.match(control.controlModeHint('server'), /Hub 直接/);
   assert.match(control.controlModeHint('server'), /只读 Codex/);
+  assert.doesNotMatch(control.controlModeHint('server'), /进程输入/);
 
   assert.deepEqual(control.availableModesForTarget(baseTargetCatalog.control_v1), [
     'read-only',

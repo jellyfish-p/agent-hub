@@ -209,7 +209,7 @@ export function controlModeHint(mode: WebControlMode) {
     case 'read-only':
       return '仅限工作区读取、搜索、只读 Git 和只读 Review';
     case 'ask':
-      return 'Hub 直接读取免审，Hub 直接写入、命令与进程输入逐次交本人确认；默认仅允许只读 Codex';
+      return 'Hub 直接读取免审，Hub 直接写入与命令逐次交本人确认；默认仅允许只读 Codex';
     case 'server':
       return 'Hub 直接写入、命令等先经本机检查，再由中转模型评估或转人工；默认仅允许只读 Codex';
     case 'yolo':

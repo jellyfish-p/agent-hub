@@ -434,8 +434,9 @@ test('RemoteTargetBar and ModeConfirmDetails render native Codex dev opt-in disc
   );
   assert.match(askFullOptInHtml, /data-confirm-native-dev="true"/);
   assert.match(askFullOptInHtml, /data-confirm-native-dev-warning="true"/);
-  assert.match(askFullOptInHtml, /Hub 直接写入、命令执行和进程输入/);
-  assert.doesNotMatch(askFullOptInHtml, /所有写入、命令执行和进程输入/);
+  assert.match(askFullOptInHtml, /Hub 直接写入与命令执行仍需逐次经由你审批确认/);
+  assert.doesNotMatch(askFullOptInHtml, /所有写入/);
+  assert.doesNotMatch(askFullOptInHtml, /进程输入/);
   assert.match(askFullOptInHtml, /workspace-write \/ on-request/);
   assert.match(askFullOptInHtml, /不经过逐次 Hub 审批/);
   assert.match(askFullOptInHtml, /整轮权限始终交本人手动确认/);

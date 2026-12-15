@@ -1017,11 +1017,7 @@ export function RemoteTargetBar({
                         ? 'Hub 直接工具限定在所选真实目录；开放受限文件与 Git，停用 Hub 通用命令'
                         : 'Hub 直接读写与执行限定在所选真实目录内',
                     ],
-                    [
-                      'full',
-                      '跨目录访问',
-                      'Hub 直接跨目录读取免审，Hub 直接写入、命令和进程输入仍按当前模式审批',
-                    ],
+                    ['full', '跨目录访问', 'Hub 直接跨目录读取免审，Hub 直接写入与命令仍按当前模式审批'],
                   ] as [ControlScope, string, string][]
                 ).map(([value, title, desc]) => {
                   const checked = draft.scope === value;
@@ -1077,7 +1073,7 @@ export function RemoteTargetBar({
             </p>
             <p>
               · 目标机 Hub 直接操作：按上方「{controlModeLabel(currentMode)}」执行与审批（仅作用于 Hub
-              直接读写、命令与进程输入）。
+              直接读写与命令）。
             </p>
             <p>
               {currentMode === 'read-only'
@@ -1229,7 +1225,7 @@ export function ModeConfirmDetails({
             >
               当前访问范围为<strong>跨目录访问</strong>
               ：目标机 Hub 直接操作可免审读取工作区以外的文件，Hub
-              直接写入、命令执行与进程输入将先交由代审模型评估或转人工确认。
+              直接写入与命令执行将先交由代审模型评估或转人工确认。
             </p>
           )}
           {isNativeDev ? (
@@ -1260,7 +1256,7 @@ export function ModeConfirmDetails({
           {isFullScope && (
             <p data-confirm-full-warning="true">
               跨目录访问允许在目标机通过 Hub 直接读取工作区以外的文件（读取免审），Hub
-              直接写入、命令执行和进程输入仍需逐次经由你审批确认。
+              直接写入与命令执行仍需逐次经由你审批确认。
             </p>
           )}
           {isNativeDev ? (

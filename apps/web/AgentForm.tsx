@@ -588,7 +588,10 @@ export function AgentForm({
     if (!enabled) return;
     if (remoteControlActive) {
       if (!prompt.trim()) return toast('请输入任务内容');
-      if (!bound && needsModeConfirmation(controlDraft.mode, controlDraft.scope)) {
+      if (
+        !bound &&
+        needsModeConfirmation(controlDraft.mode, controlDraft.scope, controlDraft.allowNativeDev)
+      ) {
         setConfirmOpen(true);
         return;
       }
