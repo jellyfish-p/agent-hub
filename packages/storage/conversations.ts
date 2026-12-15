@@ -3,6 +3,37 @@ import type { Conversation, HistoryMessage, Job, WorkspaceInfo } from '../protoc
 import { check, validId } from './common.js';
 import { basename } from 'node:path';
 
+// Leave room for the response envelope, cursor and authenticated encryption
+// before the base64-encoded frame reaches the one-million-character limit.
+export const frameBudget = 720000;
+export function boundedItems<T>(rows: T[], limit: number) {
+  let bytes = 2,
+    count = 0;
+  for (const row of rows) {
+    bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
+    if (count >= limit || bytes > frameBudget) break;
+    count++;
+  }
+  check(!rows.length || count > 0, 'Item too large');
+  return rows.slice(0, count);
+}
+
+// Keep navigation and permission state. Files, change sets, timeline entries
+// and the confirmed goal are details retrieved with job.read or catalog.
+export function jobSummary(job: Job): Job {
+  const summary = { ...job };
+  for (const [key, value] of Object.entries(summary)) {
+    if (
+      value &&
+      typeof value === 'object' &&
+      !['usage', 'parent_orchestrator', 'remote_target', 'steer_priorities'].includes(key)
+    )
+      delete summary[key as keyof Job];
+  }
+  if (job.remote_target) summary.remote_target = { ...job.remote_target, goal: '' };
+  return summary;
+}
+
 export function workspaceInfo(path: string, last_used?: number): WorkspaceInfo {
   return { path, name: basename(path) || path, last_used };
 }
@@ -63,6 +94,7 @@ export class Conversations {
     offset: number,
     limit: number,
     current: (id: string) => Job,
+    cursor?: { started: number; id: string },
   ): Conversation[] {
     // Rank before filtering so a match in an earlier turn still opens the latest one.
     const rows = this.db
@@ -78,11 +110,21 @@ export class Conversations {
         max(instr(lower(title || ' ' || id),lower(?))) OVER (PARTITION BY root) AS matched
       FROM runs
     ) SELECT id,title,turns FROM threads WHERE rank=1 AND matched>0
+      AND (? IS NULL OR (started,id)<(?,?))
       ORDER BY started DESC,id DESC LIMIT ? OFFSET ?`,
       )
-      .all(project, workspace, query, limit, offset);
+      .all(
+        project,
+        workspace,
+        query,
+        cursor?.started ?? null,
+        cursor?.started ?? null,
+        cursor?.id ?? null,
+        limit,
+        offset,
+      );
     return rows.map((row) => {
-      const { files, ...job } = current(String(row.id));
+      const job = jobSummary(current(String(row.id)));
       return {
         source: 'hub',
         id: job.id,

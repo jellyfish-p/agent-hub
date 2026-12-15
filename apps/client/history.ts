@@ -5,6 +5,7 @@ import { nativeList, nativeRead } from '../../packages/agents/history.js';
 import type { SavedSession } from '../../packages/agents/transcripts.js';
 import {
   nativeSources,
+  type Conversation,
   type ConversationList,
   type ConversationPage,
   type HistoryMessage,
@@ -13,7 +14,7 @@ import {
   type WorkspaceList,
 } from '../../packages/protocol/jobs.js';
 import { check } from '../../packages/storage/common.js';
-import { workspaceInfo } from '../../packages/storage/conversations.js';
+import { boundedItems, workspaceInfo } from '../../packages/storage/conversations.js';
 import { safeSession, type Jobs } from '../../packages/storage/jobs.js';
 
 type Args = Record<string, unknown>;
@@ -163,21 +164,38 @@ export class History {
           }),
       );
     }
-    return { workspaces: [...workspaces.values()], ...(Object.keys(errors).length && { errors }) };
+    return {
+      workspaces: boundedItems([...workspaces.values()], 500),
+      ...(Object.keys(errors).length && { errors }),
+    };
   }
 
   async list(args: Args): Promise<ConversationList> {
     const workspace = this.path(args.workspace);
     const source = args.source;
-    const skip = offset(args.cursor);
+    // The previous offset-only cursor remains valid. New Hub cursors are
+    // anchored to the last row so concurrent new conversations cannot shift pages.
+    const anchor =
+      source === 'hub' &&
+      typeof args.cursor === 'string' &&
+      /^(\d+(?:\.\d+)?):([a-f0-9]{32})$/.exec(args.cursor);
+    const cursor = anchor ? { started: Number(anchor[1]), id: anchor[2] } : undefined;
+    if (cursor) check(Number.isFinite(cursor.started), '无效的历史分页');
+    const skip = cursor ? 0 : offset(args.cursor);
     const query = args.query ?? '';
     check(typeof query === 'string' && query.length <= 256, '搜索内容过长');
     const term = query.trim().toLowerCase();
     if (source !== 'hub') nativeSource(source);
-    const items =
+    const rows: Conversation[] =
       source === 'hub'
-        ? this.jobs.conversations.list(workspace, this.project, term, skip, pageSize + 1, (id) =>
-            this.jobs.status(id),
+        ? this.jobs.conversations.list(
+            workspace,
+            this.project,
+            term,
+            skip,
+            pageSize + 1,
+            (id) => this.jobs.status(id),
+            cursor,
           )
         : (await this.sessions(source, workspace, args.refresh === true))
             .filter(
@@ -186,9 +204,13 @@ export class History {
             )
             .slice(skip, skip + pageSize + 1)
             .map(({ id, updated, title }) => ({ source, agent: source, id, updated, title, workspace }));
+    const items = boundedItems(rows, pageSize);
+    const last = items.at(-1)?.job;
     return {
-      items: items.slice(0, pageSize),
-      ...(items.length > pageSize && { cursor: String(skip + pageSize) }),
+      items,
+      ...(items.length < rows.length && {
+        cursor: last ? last.started + ':' + last.id : String(skip + items.length),
+      }),
     };
   }
 

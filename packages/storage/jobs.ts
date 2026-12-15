@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, openSync, readSync, closeSync, fstatSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { id } from '../protocol/index.js';
-import { Conversations } from './conversations.js';
+import { boundedItems, Conversations, jobSummary } from './conversations.js';
 import { check, directory, validId } from './common.js';
 
 import {
@@ -175,6 +175,16 @@ export class Jobs {
     bindingId?: string,
     cursor?: { started: number; id: string },
   ) {
+    return this.listPage(agentsOnly, limit, workspace, bindingId, cursor).items;
+  }
+  listPage(
+    agentsOnly: boolean,
+    limit = 100,
+    workspace?: string,
+    bindingId?: string,
+    cursor?: { started: number; id: string },
+  ) {
+    check(Number.isSafeInteger(limit) && limit > 0, 'Invalid job page size');
     const filters = [agentsOnly ? "kind='agent'" : "json_extract(status,'$.interactive') IS NULL"];
     const params: (string | number)[] = [];
     if (workspace) {
@@ -190,16 +200,17 @@ export class Jobs {
       filters.push('(started,id)<(?,?)');
       params.push(cursor.started, validId(cursor.id));
     }
-    return this.db
+    const rows = this.db
       .prepare(
         `SELECT status,stop FROM jobs WHERE ${filters.join(' AND ')}
         ORDER BY started DESC,id DESC LIMIT ?`,
       )
-      .all(...params, limit)
-      .map((r) => {
-        const { files, ...status } = this.current(r);
-        return status;
-      });
+      .all(...params, limit + 1)
+      .map((r) => jobSummary(this.current(r)));
+    const items = boundedItems(rows, limit);
+    const last = items.at(-1);
+    const more = items.length < rows.length;
+    return { items, more, ...(more && last && { cursor: { started: last.started, id: last.id } }) };
   }
   recordActivity(jid: string, event: ToolActivity) {
     this.db
@@ -211,10 +222,15 @@ export class Jobs {
     const rows = this.db
       .prepare('SELECT seq,event FROM tool_activity WHERE job=? AND seq>? ORDER BY seq LIMIT 101')
       .all(validId(jid), cursor);
-    const more = rows.length > 100;
-    if (more) rows.pop();
-    const items = rows.map((row) => JSON.parse(String(row.event)) as ToolActivity);
-    return { items, cursor: Number(rows.at(-1)?.seq ?? cursor), more };
+    const items = boundedItems(
+      rows.map((row) => JSON.parse(String(row.event)) as ToolActivity),
+      100,
+    );
+    return {
+      items,
+      cursor: Number(rows[items.length - 1]?.seq ?? cursor),
+      more: items.length < rows.length,
+    };
   }
   usageDays(periods: UsagePeriod[]): UsageDay[] {
     check(Array.isArray(periods) && periods.length === 7, 'Expected seven calendar days');
