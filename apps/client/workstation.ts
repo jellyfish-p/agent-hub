@@ -495,7 +495,7 @@ export class Workstation {
         action: args.action,
         operation_id: args.operation_id,
       });
-      if (!web) {
+      if (!web && args.action !== 'agent.review') {
         const binding = control.store.get(receipt.binding_id, actor);
         check(!args.binding_id || args.binding_id === binding.binding_id, 'Wrong operation binding');
       }
@@ -711,6 +711,11 @@ export class Workstation {
       case 'file.temp':
         check(web, 'Web login required');
         return this.files.exportTemp(args.id, args.offset);
+      case 'agent.review':
+        check(control && !args.remote_target && !args.binding_id, 'Review unavailable');
+        return control.store.operations.run(actor, action, args, async () =>
+          this.start(actor, 'agent', { ...args, review: true }, web),
+        );
       case 'agent.start':
         check(
           args.remote_target === undefined && args.binding_id === undefined,

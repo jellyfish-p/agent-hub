@@ -627,6 +627,24 @@ test('MCP shortcuts across paired devices', { timeout: 90000 }, async (t) => {
     }
   });
 
+  await t.test('standalone MCP review and resumes retain the verified read-only sandbox', async () => {
+    const device = 'mac-b';
+    const options = {
+      device,
+      agent: 'codex',
+      model: 'fixture-model',
+      effort: 'high',
+      review: true,
+      prompt: '当前权限',
+    };
+    const quick = await call('quick_dispatch', { ...options, wait_seconds: 8 });
+    assert.equal(quick.result, 'read-only');
+    const child = await call('agent_spawn', options);
+    const read = await call('agent_wait', { device, id: child.id });
+    assert.equal(read.result, 'read-only');
+    const resume = await call('agent_resume', { device, id: child.id, prompt: '当前权限' });
+    assert.equal((await call('agent_wait', { device, id: resume.id })).result, 'read-only');
+  });
   await t.test('offline entries stay visible but cannot receive work', async () => {
     await offline('mac-b');
     const list = await overview();

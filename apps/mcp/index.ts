@@ -48,7 +48,11 @@ const swarm = z
     'agy only, requires supports_swarm. Send this task with /swarm (preview, higher quota usage). Defaults to false, including on resume.',
   );
 const prompt = { ...files, prompt: s, effort: s.nullish().describe(effortHint), speed, swarm };
-const spawn = { ...device, ...prompt, agent: s, model: s.min(1) };
+const review = z
+  .boolean()
+  .optional()
+  .describe('Start a fresh Codex Review under verified read-only permissions.');
+const spawn = { ...device, ...prompt, agent: s, model: s.min(1), review };
 
 const expand = (path: string) => (path.startsWith('~/') ? join(homedir(), path.slice(2)) : path);
 
@@ -145,6 +149,8 @@ export async function mcp(config: Profile) {
         ids.push((await send(device, path)).id);
       }
       ctx.signal.throwIfAborted();
+      if (op === 'agent.start' && args.review)
+        return c.mutate<Job>(device, 'agent.review', { ...args, files: ids });
       return c.peer(device, op, { ...args, files: ids });
     };
   }
@@ -198,15 +204,20 @@ export async function mcp(config: Profile) {
       effort: s.min(1).optional().describe(effortHint),
       speed,
       swarm,
+      review,
       wait_seconds: z.int().min(0).max(120).optional(),
     },
-    async ({ device, prompt, files, local_paths, wait_seconds, ...options }, ctx) => {
+    async ({ device, prompt, files, local_paths, wait_seconds, review, ...options }, ctx) => {
       check(prompt.trim() && Array.from(prompt).length <= 48000, 'Empty or oversized message');
       const catalog = await c.peer<Catalog>(device, 'catalog');
       // Native tools retain the target's policy. Never pass a Web permission override.
+      if (review) {
+        check(!options.agent || options.agent === 'codex', 'Review requires Codex');
+        options.agent = 'codex';
+      }
       const { agent, model, effort, speed, swarm } = quickSelection(catalog, options);
       const status: Job = await submit('agent.start')(
-        { device, prompt, files, local_paths, agent, model, effort, speed, swarm },
+        { device, prompt, files, local_paths, agent, model, effort, speed, swarm, review },
         ctx,
       );
       const receipt = {
