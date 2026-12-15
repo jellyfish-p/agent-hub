@@ -151,6 +151,11 @@ async function ollama(spec: AgentSpec, hooks: AgentHooks): Promise<Answer> {
 export async function runAgent(spec: AgentSpec, hooks: AgentHooks): Promise<Answer> {
   hooks.signal.throwIfAborted();
   check(isModelId(spec.model), `${spec.agent} requires an explicit model ID`);
+  if (spec.binding_id)
+    check(
+      spec.agent === 'codex' && spec.supports_steer,
+      'Bound agents require Codex app-server verification',
+    );
   if (spec.agent === 'agy') return agy(spec, hooks);
   if (spec.agent === 'codex' && spec.supports_steer) return codex(spec, hooks);
   if (spec.agent === 'ollama') return ollama(spec, hooks);

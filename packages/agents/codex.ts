@@ -168,6 +168,13 @@ function approvalPreview(method: string, params: Fields, item?: Fields) {
 }
 
 export function codex(spec: AgentSpec, hooks: AgentHooks) {
+  if (spec.binding_id) {
+    check(
+      spec.permission && ['read-only', 'ask', 'full'].includes(spec.permission),
+      'Missing or unsupported bound Codex permission',
+    );
+    check(!spec.images.length, 'Local attachments unavailable on bound Codex');
+  }
   const mode = spec.permission ?? 'full';
   // Omission preserves the CLI's settings. An explicit standard speed clears a
   // previous accelerated tier even when resuming an existing thread.
@@ -289,6 +296,18 @@ export function codex(spec: AgentSpec, hooks: AgentHooks) {
       await initializeCodex(rpc, approvalPolicy === 'on-request' && !!hooks.approve);
       const thread = await rpc.call(spec.session ? 'thread/resume' : 'thread/start', {
         cwd: spec.cwd,
+        ...(spec.binding_id &&
+          mode === 'ask' && {
+            runtimeWorkspaceRoots: [spec.cwd],
+            config: {
+              sandbox_workspace_write: {
+                network_access: false,
+                writable_roots: [],
+                exclude_tmpdir_env_var: true,
+                exclude_slash_tmp: true,
+              },
+            },
+          }),
         approvalPolicy,
         approvalsReviewer,
         sandbox,
@@ -304,6 +323,22 @@ export function codex(spec: AgentSpec, hooks: AgentHooks) {
           (!approvalsReviewer || thread.approvalsReviewer === approvalsReviewer),
         'Codex did not apply the requested permission mode',
       );
+      if (spec.binding_id) {
+        const policy = thread.sandbox;
+        const matches = (paths?: string[]) =>
+          paths === undefined || (Array.isArray(paths) && paths.every((path) => path === spec.cwd));
+        check(
+          (thread.cwd === undefined || thread.cwd === spec.cwd) &&
+            (thread.thread.cwd === undefined || thread.thread.cwd === spec.cwd) &&
+            (mode === 'full' ||
+              (policy.networkAccess !== true &&
+                matches(thread.runtimeWorkspaceRoots) &&
+                matches(policy.writableRoots) &&
+                policy.excludeTmpdirEnvVar !== false &&
+                policy.excludeSlashTmp !== false)),
+          'Codex returned a different workspace or sandbox scope',
+        );
+      }
       const { turn } = await rpc.call('turn/start', {
         threadId,
         input: inputs(spec.prompt, spec.images),
@@ -318,6 +353,7 @@ export function codex(spec: AgentSpec, hooks: AgentHooks) {
           !state.finished && req.turn === turnId && !hooks.signal.aborted,
           'No matching active Codex turn',
         );
+        check(!spec.binding_id || !req.images.length, 'Local attachments unavailable on bound Codex');
         check(outstanding.size < 16, 'Too many outstanding Codex requests');
         const id = rpc.request('turn/steer', {
           threadId,
