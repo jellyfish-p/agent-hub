@@ -672,3 +672,85 @@ test(
     await historyChecks(fixture);
   },
 );
+
+test(
+  'strict Claude over WSS uses bound stdio MCP, keeps its target across turns and fails closed after revoke',
+  { timeout: 45000 },
+  async (t) => {
+    const fixture = await stack(t);
+    const remote = await webController(t, fixture);
+    const { root } = fixture;
+    const target = 'mac-b',
+      orchestrator = 'mac-a',
+      workspace = join(root, target);
+    const config = join(root, '.agent-hub/v2');
+    mkdirSync(config, { recursive: true });
+    atomic(join(config, 'control.json'), { remote_control: true, allow_yolo: true });
+    const caps = await remote.peer(orchestrator, 'catalog');
+    assert.equal(caps.control_v1.strict_remote, true);
+    const open = () =>
+      remote.mutate(target, 'control.open', {
+        orchestrator,
+        workspace,
+        control_mode: 'yolo',
+        reviewer: 'none',
+        goal: 'verify',
+        confirmed: true,
+      });
+    const { binding_id } = await open();
+    async function turn(calls, parent) {
+      const job = await remote.mutate(orchestrator, 'control.start', {
+        agent: 'claude',
+        model: 'sonnet',
+        effort: 'high',
+        target,
+        binding_id,
+        parent,
+        prompt: JSON.stringify(calls),
+      });
+      assert.equal(job.remote_target.binding_id, binding_id);
+      const page = await until(async () => {
+        const page = await remote.peer(orchestrator, 'job.read', { id: job.id });
+        if (page.status.state === 'failed') assert.fail(page.status.error + ' ' + page.output);
+        return page.status.state === 'done' ? page : null;
+      });
+      return { id: job.id, results: JSON.parse(page.result) };
+    }
+    const first = await turn([
+      ['remote_write', { path: 'target-only', content: 'demo' }],
+      ['remote_read', { path: 'target-only', device: 'mac-a' }],
+      ['remote_exec', { command: 'echo ok' }],
+      ['agent_spawn', { review: true, prompt: '当前权限' }],
+    ]);
+    assert.equal(first.results[0].status, 'done');
+    assert.match(first.results[1].error, /device/);
+    assert.equal(first.results[2].output, 'ok\n');
+    assert.equal(first.results[3].permission, 'read-only');
+    assert.equal(readFileSync(join(workspace, 'target-only'), 'utf8'), 'demo');
+    assert.throws(() => readFileSync(join(root, orchestrator, 'target-only')));
+    const activity = await remote.peer(orchestrator, 'job.activity', { id: first.id });
+    assert(activity.items.length >= 4);
+    assert.doesNotMatch(JSON.stringify(activity), /demo|target-only|echo ok/);
+    await until(async () => {
+      const page = await remote.peer(target, 'job.read', { binding_id, id: first.results[3].id });
+      if (page.status.state === 'failed') assert.fail(page.status.error);
+      return page.status.state === 'done';
+    });
+    await fixture.restart(target);
+    const second = await turn(
+      [
+        ['remote_read', { path: 'target-only' }],
+        ['agent_wait', { id: first.results[3].id }],
+      ],
+      first.id,
+    );
+    assert.equal(second.results[0].text, 'demo');
+    assert.equal(second.results[1].result, 'read-only');
+    await remote.mutate(target, 'control.revoke', { binding_id });
+    await assert.rejects(turn([['remote_read', { path: 'example' }]], second.id), /Binding/);
+    await assert.rejects(
+      remote.peer(orchestrator, 'agent.start', { parent: second.id, prompt: 'fallback' }),
+      /context/,
+    );
+  },
+);

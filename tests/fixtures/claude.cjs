@@ -15,6 +15,9 @@ async function main() {
       '--permission-mode <mode> (choices: "acceptEdits", "auto", "bypassPermissions", "dontAsk", "manual", "plan")',
     );
     console.log('--permission-prompt-tool <tool>');
+    console.log(
+      '--tools --allowedTools --mcp-config --strict-mcp-config --setting-sources --disable-slash-commands --append-system-prompt',
+    );
     console.log('--settings <file-or-json>');
     return console.log('--effort <level> (choices: low, medium, high, xhigh, max)');
   }
@@ -46,6 +49,77 @@ async function main() {
     });
   const echo = ({ uuid, message }) =>
     send({ type: 'user', isReplay: true, uuid, parent_tool_use_id: null, message });
+  if (args.includes('--strict-mcp-config')) {
+    const { command, args: argv } = JSON.parse(flag('--mcp-config')).mcpServers.hub;
+    const child = require('node:child_process').spawn(command, argv, {
+      stdio: ['pipe', 'pipe', 'inherit'],
+    });
+    const responses = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    let counter = 0;
+    async function invoke(method, params) {
+      const id = ++counter;
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+      for (;;) {
+        const frame = JSON.parse((await responses.next()).value);
+        if (frame.id !== id) continue;
+        assert(!frame.error, JSON.stringify(frame.error));
+        return frame.result;
+      }
+    }
+    try {
+      await invoke('initialize', {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'test', version: '1.0' },
+      });
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+      const { tools } = await invoke('tools/list', {});
+      const names = tools.map((tool) => 'mcp__hub__' + tool.name);
+      send({
+        type: 'system',
+        subtype: 'init',
+        tools: names,
+        mcp_servers: [{ name: 'hub', status: 'connected' }],
+      });
+      for await (const line of createInterface({ input: process.stdin })) {
+        const req = JSON.parse(line);
+        if (req.type !== 'user') continue;
+        echo(req);
+        const calls = JSON.parse(req.message.content[0].text);
+        const outputs = [];
+        for (const [name, parameters] of calls) {
+          const id = 'tool_' + counter;
+          send({
+            type: 'assistant',
+            message: {
+              content: [{ type: 'tool_use', id, name: 'mcp__hub__' + name, input: parameters }],
+            },
+          });
+          const result = await invoke('tools/call', { name, arguments: parameters });
+          send({
+            type: 'user',
+            message: {
+              content: [
+                {
+                  type: 'tool_result',
+                  tool_use_id: id,
+                  is_error: !!result.isError,
+                  content: result.content,
+                },
+              ],
+            },
+          });
+          outputs.push(
+            result.isError ? { error: result.content[0].text } : JSON.parse(result.content[0].text),
+          );
+        }
+        return end(JSON.stringify(outputs));
+      }
+    } finally {
+      child.stdin.end();
+    }
+    return;
+  }
   send({ type: 'system', subtype: 'init', uuid: randomUUID() });
   if (!args.includes('--input-format')) {
     process.stdin.setEncoding('utf8');
