@@ -96,7 +96,7 @@ type Props = {
 const DEFAULT_REVIEW_PROMPT = '请只读审查当前工作区的代码变更，重点关注正确性、边界条件与潜在风险。';
 
 const MAX_LIVE_REFRESH_PAGES = 4;
-const MAX_LIVE_REFRESH_READS = 4;
+const MAX_LIVE_REFRESH_READS = 12;
 
 type JobListCursor = { id: string; started: number };
 type JobListPage = { items: Job[]; more: boolean; cursor?: JobListCursor };
