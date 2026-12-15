@@ -10,7 +10,8 @@ type State = { approval_id?: string; reviewing?: boolean };
 // request IDs and exposes the oldest manual request to long-poll readers.
 export class BoundApproval {
   private requests = new Map<string, State>();
-  private visible: State = {};
+  // The queued Job can already be marked pending before our first poll.
+  private visible?: State;
   private closed = new AbortController();
   constructor(
     private socket: string,
@@ -30,7 +31,11 @@ export class BoundApproval {
     const states = [...this.requests.values()];
     const approval_id = states.find((s) => s.approval_id)?.approval_id;
     const reviewing = states.some((s) => s.reviewing) || undefined;
-    if (this.visible.approval_id !== approval_id || this.visible.reviewing !== reviewing)
+    if (
+      !this.visible ||
+      this.visible.approval_id !== approval_id ||
+      this.visible.reviewing !== reviewing
+    )
       this.publish((this.visible = { approval_id, reviewing }));
   }
 

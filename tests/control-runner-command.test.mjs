@@ -21,7 +21,7 @@ async function waitFor(test) {
   }
 }
 
-async function command(t, program, options = {}) {
+async function command(t, program, options = {}, initial = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'hub-bound-runner-'));
   const jobs = new Jobs(cwd);
   const jid = id(),
@@ -44,6 +44,7 @@ async function command(t, program, options = {}) {
     state: 'queued',
     started: Date.now() / 1000,
     pid: null,
+    ...initial,
   };
   jobs.create(status, {
     cwd,
@@ -173,4 +174,16 @@ test('after asynchronous HEAD capture a stale binding prevents launch even witho
   assert.equal(job.statusOf().state, 'failed');
   assert.equal(job.statusOf().pid, null);
   assert.match(job.statusOf().error, /no longer authorized/);
+});
+
+test('a fast grant clears the approval already shown on the queued job', async (t) => {
+  for (const initial of [{ approval_id: id() }, { reviewing: true }]) {
+    const job = await command(t, 'setInterval(()=>{},1000)', {}, initial);
+    job.decide('allow');
+    await waitFor(() => job.statusOf().pid);
+    assert.equal(job.statusOf().approval_id, undefined);
+    assert.equal(job.statusOf().reviewing, undefined);
+    await job.stop();
+    await job.end;
+  }
 });
