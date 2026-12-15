@@ -74,7 +74,7 @@ export class Operations {
     }
     try {
       const value = await execute(op);
-      return this.save(op, value);
+      return this.save(op, { ...(args.binding_id && { binding_id: args.binding_id }), ...value });
     } catch (error) {
       this.save(op, { ...initial, status: 'failed', error: errorText(error) });
       throw error;

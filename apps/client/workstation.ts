@@ -7,6 +7,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { discover, resolve } from '../../packages/agents/index.js';
 import { id } from '../../packages/protocol/index.js';
 import { initialPermission, type FleetStatus, type UsageSummary } from '../../packages/protocol/jobs.js';
+import type { Profile } from '../../packages/transport/profile.js';
+import type { Binding } from '../../packages/protocol/jobs.js';
+import { Control, checkBoundArgs, checkRunnerJob, boundPermission } from './control.js';
+import { quickSelection } from '../../packages/protocol/jobs.js';
+import { validId } from '../../packages/storage/common.js';
 import { History } from './history.js';
 import { Quotas } from './quotas.js';
 import { atomic, check, directory, errorText, load } from '../../packages/storage/common.js';
@@ -15,6 +20,7 @@ import { Jobs, live, now, safeSession, type Status } from '../../packages/storag
 import { contact } from '../../packages/transport/ipc.js';
 
 type Args = Record<string, any>;
+type Context = { binding: Binding; tools?: string[]; parent_job?: string };
 const runner = fileURLToPath(new URL('../runner/index.js', import.meta.url));
 
 export function defaults(): Record<string, string[]> {
@@ -85,6 +91,13 @@ export class Workstation {
   readonly jobs: Jobs;
   readonly project: string;
   readonly commandsPath: string;
+  private control?: Control;
+  async enableControl(cfg: Profile, config?: string) {
+    const control = new Control(cfg, this.project, this.state, this.jobs, config);
+    await control.listen();
+    this.control = control;
+    return control;
+  }
   private history: History;
   private quotas: Quotas;
   constructor(
@@ -147,7 +160,13 @@ export class Workstation {
     return { prompt, images, files };
   }
 
-  private start(owner: string, kind: Status['kind'] | 'shell', args: Args, web = false) {
+  private start(
+    owner: string,
+    kind: Status['kind'] | 'shell',
+    args: Args,
+    web = false,
+    context?: Context,
+  ) {
     const active = this.jobs.active();
     check(active.length < 12, '12 local jobs already running');
     const jid = id();
@@ -168,6 +187,20 @@ export class Workstation {
     );
     const workspace = this.history.path(args.workspace);
     const spec: Args = { cwd: workspace };
+    if (context) {
+      const { binding, tools, parent_job } = context;
+      checkBoundArgs(args);
+      if (tools) {
+        status.remote_target = binding;
+        spec.remote_mcp = this.control!.mcp(jid, binding, tools);
+        spec.strict_remote = true;
+      } else {
+        status.binding_id = spec.binding_id = binding.binding_id;
+        spec.worker_socket = this.control!.socket;
+        if (parent_job)
+          status.parent_orchestrator = { device: binding.orchestrator, job_id: validId(parent_job) };
+      }
+    }
     status.workspace = workspace;
     if (kind === 'shell') {
       const shell = [process.env.SHELL, userInfo().shell, '/bin/sh'].find(
@@ -244,7 +277,25 @@ export class Workstation {
           'This session is already running. Use agent_steer.',
         );
       const prior = prev ?? (linked ? this.jobs.status(linked.id) : null);
-      check(!prior?.binding_id && !prior?.remote_target, 'Bound conversation requires control context');
+      if (context?.tools && prior) {
+        const last = this.jobs.bound(prior.session_root ?? prior.id);
+        check(
+          last?.id === prior.id &&
+            prior.remote_target?.binding_id === context.binding.binding_id &&
+            prior.remote_target?.target === context.binding.target,
+          'Stale orchestration turn',
+        );
+      } else if (context && prior) {
+        check(
+          prior.binding_id === context.binding.binding_id && agent === 'codex',
+          'Invalid bound parent',
+        );
+      } else if (prior) {
+        check(
+          !prior.binding_id && !prior.remote_target && !this.jobs.bound(prior.session_root ?? prior.id),
+          'Bound conversation requires control context',
+        );
+      }
       const [model, effort, speed] = resolve(agent, entry, args, prev);
       const modes: string[] = entry.permission_modes ?? [];
       check(web || args.permission === undefined, 'Only the Web console can select permissions');
@@ -351,8 +402,9 @@ export class Workstation {
 
   private async read(args: Args) {
     const { id, offset = 0, wait_ms = 0, version } = args;
-    const page = this.jobs.read(id, offset);
+    const page = this.jobs.read(id, offset, args.tail_lines);
     if (
+      args.tail_lines !== undefined ||
       !Number.isSafeInteger(wait_ms) ||
       wait_ms <= 0 ||
       !live(page.status.state) ||
@@ -372,6 +424,104 @@ export class Workstation {
   }
 
   async route(actor: string, action: string, args: Args, web = false) {
+    const control = this.control;
+    if (action === 'control.call') {
+      check(
+        typeof args.method === 'string' &&
+          args.binding_id &&
+          /^(catalog$|agent\.|job\.|remote\.|control\.operation\.get$)/.test(args.method),
+        'Invalid bound method',
+      );
+      action = args.method;
+    }
+    if (action === 'control.operation.get') {
+      check(control && typeof args.action === 'string', 'Missing action');
+      const receipt = control.store.operations.get({
+        actor,
+        action: args.action,
+        operation_id: args.operation_id,
+      });
+      if (!web) {
+        const binding = control.store.get(receipt.binding_id, actor);
+        check(!args.binding_id || args.binding_id === binding.binding_id, 'Wrong operation binding');
+      }
+      return receipt;
+    }
+    if (action.startsWith('approval.')) {
+      check(web && control, 'Web login required');
+      if (action === 'approval.decide' && args.operation_id)
+        return control.store.operations.run(actor, action, args, async () =>
+          control.decisions.web(action, args),
+        );
+      return control.decisions.web(action, args);
+    }
+    if (action === 'control.open' || action === 'control.revoke' || action === 'control.start') {
+      check(web && control, 'Web login required');
+      return control.store.operations.run(actor, action, args, async () => {
+        if (action === 'control.open')
+          return control.store.open(args, this.history.path(args.workspace));
+        if (action === 'control.revoke') {
+          const result = control.store.revoke(args.binding_id);
+          control.decisions.sweep();
+          return result;
+        }
+        checkBoundArgs(args);
+        check(
+          args.agent === 'claude' && this.agents().claude?.strict_remote,
+          'Strict remote Claude unavailable',
+        );
+        const context = await control.preflight(args.target, args.binding_id);
+        return this.start(actor, 'agent', { ...args, permission: 'default' }, true, context);
+      });
+    }
+    if (args.binding_id !== undefined && action !== 'catalog') {
+      check(control, 'Remote control unavailable');
+      const key = validId(args.binding_id);
+      const management =
+        web &&
+        ['job.read', 'job.stop', 'job.list', 'agent.list', 'agent.get', 'agent.stop'].includes(action);
+      const binding = management ? undefined : control.store.get(key, web ? undefined : actor);
+      if (['job.read', 'job.stop', 'agent.get', 'agent.stop', 'agent.steer'].includes(action))
+        checkRunnerJob(this.jobs, key, args.id);
+      if (action === 'agent.start' && binding) {
+        return control.store.operations.run(actor, action, args, async () => {
+          checkBoundArgs(args);
+          check(
+            (!args.agent || args.agent === 'codex') && !args.permission && !args.workspace,
+            'Incompatible Codex control options',
+          );
+          const prev = args.parent ? checkRunnerJob(this.jobs, key, args.parent) : undefined;
+          const agents = this.agents();
+          check(agents.codex?.supports_steer, 'Cannot verify Codex sandbox');
+          const permission = boundPermission(binding, args.review === true, prev?.permission);
+          const selection = prev
+            ? {}
+            : quickSelection(
+                { agents, project: this.project, commands: [] },
+                { ...args, agent: 'codex' },
+              );
+          return this.start(
+            actor,
+            'agent',
+            { ...args, ...selection, agent: 'codex', workspace: binding.workspace, permission },
+            true,
+            { binding, parent_job: args.parent_job },
+          );
+        });
+      }
+      check(
+        [
+          'job.read',
+          'job.stop',
+          'job.list',
+          'agent.list',
+          'agent.get',
+          'agent.stop',
+          'agent.steer',
+        ].includes(action),
+        'Unavailable control tool',
+      );
+    }
     if (action.startsWith('shell.')) {
       check(web, 'Web login required');
       if (action === 'shell.open') return this.start(actor, 'shell', args, web);
@@ -396,6 +546,23 @@ export class Workstation {
       check(!this.jobs.status(args.id).interactive, 'Unknown job ID');
     if (action === 'agent.get' || action === 'agent.stop')
       check(this.jobs.status(args.id).kind === 'agent', 'Not an agent job');
+    if (['job.read', 'agent.get', 'agent.stop', 'job.stop', 'agent.steer'].includes(action)) {
+      const st = this.jobs.status(args.id);
+      if (st.binding_id)
+        check(
+          args.binding_id === st.binding_id || (web && action !== 'agent.steer'),
+          'Bound job requires control context',
+        );
+      if (st.remote_target) check(web, 'Web login required');
+      if ((st.binding_id || st.remote_target) && action === 'agent.steer') {
+        checkBoundArgs(args);
+        check(args.expected_turn_id && args.expected_turn_id === st.turn_id, 'Mismatched turn ID');
+        if (st.remote_target) {
+          check(control, 'Control unavailable');
+          await control.preflight(st.remote_target.target, st.remote_target.binding_id);
+        }
+      }
+    }
     switch (action) {
       case 'workspace.list':
         check(web, 'Web login required');
@@ -449,6 +616,13 @@ export class Workstation {
         }
         return {
           device: this.name,
+          ...(control && { control_v1: control.store.capabilities(!!agents.claude?.strict_remote) }),
+          ...(args.binding_id !== undefined && {
+            binding: (() => {
+              check(control, 'Control unavailable');
+              return control.store.get(args.binding_id, web ? undefined : actor);
+            })(),
+          }),
           project: this.project,
           workspace_history: true,
           commands: Object.keys(this.commands()),
@@ -480,7 +654,10 @@ export class Workstation {
       case 'agent.approval':
       case 'agent.approve': {
         const st = this.jobs.status(args.id);
-        check(web && st.kind === 'agent' && st.owner === actor, '只有发起任务的 Web 账号可以审批');
+        check(
+          web && st.kind === 'agent' && !st.binding_id && (st.owner === actor || !!st.remote_target),
+          '只有发起任务的 Web 账号可以审批',
+        );
         check(
           st.state === 'running' && st.approval_id && st.approval_id === args.approval_id,
           '审批请求已结束',
@@ -495,6 +672,8 @@ export class Workstation {
       case 'terminal.start':
         return this.start(actor, 'terminal', args, web);
       case 'agent.steer':
+        if (control && (args.binding_id || args.operation_id))
+          return control.store.operations.run(actor, action, args, async () => this.steer(args));
         return this.steer(args);
       case 'job.list':
       case 'agent.list':
@@ -502,6 +681,8 @@ export class Workstation {
           action === 'agent.list',
           100,
           web && args.workspace !== undefined ? this.history.path(args.workspace) : undefined,
+          args.binding_id,
+          args.cursor,
         );
       case 'job.read':
       case 'agent.get':
@@ -510,11 +691,16 @@ export class Workstation {
       case 'shell.close':
       case 'agent.stop': {
         const st = this.jobs.status(args.id);
-        check(live(st.state), 'Job already ended');
-        this.jobs.requestStop(st.id);
-        const socket = this.jobs.socket(st.id);
-        if (socket) await contact(socket, { op: 'stop' });
-        return { id: st.id, requested: true };
+        const stop = async () => {
+          if (!live(st.state)) return { id: st.id, state: st.state, requested: false };
+          this.jobs.requestStop(st.id);
+          control?.decisions.stop(st.id);
+          const socket = this.jobs.socket(st.id);
+          if (socket) await contact(socket, { op: 'stop' });
+          return { id: st.id, requested: true };
+        };
+        if (control && args.operation_id) return control.store.operations.run(actor, action, args, stop);
+        return stop();
       }
       default:
         throw Error('Unsupported tool');

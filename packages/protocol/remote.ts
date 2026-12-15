@@ -66,6 +66,8 @@ export class Remote {
   async mutate<T = any>(to: string, action: string, args: object = {}): Promise<T> {
     const params = { operation_id: id(), ...args };
     try {
+      if ('binding_id' in params && /^(agent|job)\./.test(action))
+        return await this.peer<T>(to, 'control.call', { ...params, method: action });
       return await this.peer<T>(to, action, params);
     } catch (err) {
       if (err instanceof PeerError) throw err;

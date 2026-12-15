@@ -44,7 +44,8 @@ async function respond(ws: WebSocket, cfg: Profile, host: Workstation, frame: an
       typeof action === 'string' && args && typeof args === 'object' && !Array.isArray(args),
       'Invalid request',
     );
-    if (mutations.has(action)) host.jobs.claim(rid, request.time);
+    if (mutations.has(action) || args.operation_id !== undefined || action === 'approval.decide')
+      host.jobs.claim(rid, request.time);
     reply = { value: await host.route(sender, action, args, frame.web === true) };
   } catch (error) {
     reply = { error: errorText(error) };
@@ -66,10 +67,13 @@ export async function work(
   const agents = await discover(project);
   signal?.throwIfAborted();
   const host = new Workstation(cfg.name, project, state, agents);
+  const control = await host.enableControl(cfg);
   const label = '[' + name + ']';
   const pending = new Set<Promise<void>>();
   function receive(connection: WebSocket, frame: { op: string }) {
-    if (signal?.aborted || frame.op !== 'call') return;
+    if (signal?.aborted) return;
+    if (frame.op === 'review.result') return control.store.reviews.receive(connection, frame);
+    if (frame.op !== 'call') return;
     if (pending.size >= 64) {
       connection.terminate();
       return;
@@ -84,7 +88,10 @@ export async function work(
     console.log(label, 'Registered commands', Object.keys(host.commands()));
     while (!signal?.aborted) {
       try {
-        const ws = await connect(cfg, true, receive, signal);
+        const ws = await connect(cfg, true, receive, signal, (socket, ready) => {
+          control.store.reviews.ready(socket, ready.review_v1);
+          control.online();
+        });
         console.log(label, cfg.name, 'online');
         await new Promise<void>((resolve) => ws.once('close', () => resolve()));
       } catch (error) {
@@ -98,6 +105,7 @@ export async function work(
     }
   } finally {
     await Promise.allSettled(pending);
+    control.close();
     host.jobs.close();
   }
 }

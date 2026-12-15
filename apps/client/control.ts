@@ -1,0 +1,185 @@
+import { fileURLToPath } from 'node:url';
+import { check, validId } from '../../packages/storage/common.js';
+import { type Jobs, live } from '../../packages/storage/jobs.js';
+import { type Fields } from '../../packages/storage/operations.js';
+import type { Binding, Catalog } from '../../packages/protocol/jobs.js';
+import { listen } from '../../packages/transport/ipc.js';
+import type { Profile } from '../../packages/transport/profile.js';
+import { Controller } from '../../packages/transport/socket.js';
+import { Bindings } from './bindings.js';
+import { Decisions } from './decisions.js';
+
+const entry = fileURLToPath(new URL('../mcp/control.js', import.meta.url));
+const tools = [
+  'capabilities',
+  'remote_read',
+  'remote_search',
+  'remote_git_status',
+  'read_job',
+  'list_jobs',
+  'wait_job',
+  'stop_job',
+  'agent_list',
+  'agent_get',
+  'agent_stop',
+  'agent_wait',
+  'agent_wait_many',
+  'control_operation_get',
+];
+const actions = new Set([
+  'catalog',
+  'remote.read',
+  'remote.git',
+  'remote.search',
+  'remote.edit',
+  'remote.write',
+  'remote.upload',
+  'remote.exec',
+  'job.list',
+  'job.read',
+  'job.stop',
+  'agent.start',
+  'agent.list',
+  'agent.get',
+  'agent.steer',
+  'agent.stop',
+  'control.operation.get',
+]);
+const mutating = new Set([
+  'remote.edit',
+  'remote.write',
+  'remote.exec',
+  'job.stop',
+  'agent.start',
+  'agent.steer',
+  'agent.stop',
+]);
+
+export function boundTools(binding: Binding, catalog: Catalog) {
+  const list = [...tools];
+  if (binding.control_mode !== 'read-only') list.push('remote_edit', 'remote_write');
+  if (binding.control_mode === 'full' || binding.control_mode === 'yolo') list.push('remote_exec');
+  if (
+    catalog.agents.codex?.supports_steer &&
+    catalog.agents.codex.permission_modes?.includes('read-only')
+  )
+    list.push('agent_spawn', 'agent_resume', 'quick_dispatch', 'agent_steer');
+  return list;
+}
+
+export class Control {
+  readonly store: Bindings;
+  readonly decisions: Decisions;
+  readonly controller: Controller;
+  private ipc?: Awaited<ReturnType<typeof listen>>;
+  private interval?: NodeJS.Timeout;
+  constructor(
+    private cfg: Profile,
+    project: string,
+    state: string,
+    private jobs: Jobs,
+    config?: string,
+  ) {
+    this.store = new Bindings(state, project, cfg, config);
+    this.decisions = new Decisions(this.store, jobs);
+    this.controller = new Controller(cfg);
+  }
+  async listen() {
+    this.ipc = await listen(async (msg) => {
+      if (msg.op === 'mcp') return this.forward(msg);
+      return this.decisions.runner(msg);
+    });
+  }
+  online() {
+    if (!this.interval) {
+      this.store.operations.recover();
+      this.interval = setInterval(() => this.decisions.sweep(), 1000);
+      this.interval.unref();
+    }
+    this.store.recheck();
+  }
+  get socket() {
+    check(this.ipc, 'Worker unavailable');
+    return this.ipc.path;
+  }
+  close() {
+    clearInterval(this.interval);
+    this.decisions.sweep(true);
+    this.ipc?.close();
+    this.controller.close();
+    this.store.operations.close();
+  }
+  async preflight(target: string, key: string) {
+    validId(key);
+    check(
+      typeof target === 'string' && target !== this.cfg.name && Object.hasOwn(this.cfg.peers, target),
+      'Unpaired target',
+    );
+    const catalog = await this.controller.remote.peer<Catalog>(target, 'catalog', { binding_id: key });
+    const binding = catalog.binding;
+    check(
+      catalog.control_v1?.enabled &&
+        binding?.binding_id === key &&
+        binding.target === target &&
+        binding.orchestrator === this.cfg.name,
+      'Unable to verify control_v1 binding',
+    );
+    return { binding, tools: boundTools(binding, catalog) };
+  }
+  mcp(job: string, binding: Binding, tools: string[]) {
+    return {
+      command: process.execPath,
+      args: [entry, this.socket, job, tools.join(',')],
+      tools,
+      target: binding.target,
+      workspace: binding.workspace,
+    };
+  }
+  private async forward({ id, action, args }: Fields) {
+    check(actions.has(action), 'Unavailable MCP action');
+    const job = this.jobs.status(id);
+    const binding = job.remote_target;
+    check(binding && job.state === 'running' && !this.jobs.stopRequested(id), 'Inactive orchestrator');
+    check(
+      args &&
+        args.files === undefined &&
+        args.local_paths === undefined &&
+        args.device === undefined &&
+        args.target === undefined &&
+        args.workspace === undefined &&
+        args.binding_id === undefined,
+      'Conflicting routing context',
+    );
+    const request = { ...args, binding_id: binding.binding_id, parent_job: id };
+    const remote = this.controller.remote;
+    // Never send agent.start to a legacy worker. The dedicated envelope
+    // fails closed even when the receiver changes version after preflight.
+    if (mutating.has(action)) return remote.mutate(binding.target, action, request);
+    return remote.peer(binding.target, 'control.call', { ...request, method: action });
+  }
+}
+
+export function checkBoundArgs(args: Fields) {
+  check(
+    !args.files?.length &&
+      !args.local_paths &&
+      !args.native_session &&
+      !args.remote_target &&
+      !args.images,
+    'Local attachments and native sessions are unavailable in strict remote mode',
+  );
+}
+
+export function boundPermission(binding: Binding, review: boolean, previous?: string) {
+  if (review || previous === 'read-only' || binding.control_mode === 'read-only') return 'read-only';
+  return binding.control_mode === 'yolo' ? 'full' : 'ask';
+}
+
+export function checkRunnerJob(jobs: Jobs, key: string, id: string, requireLive = false) {
+  const job = jobs.status(id);
+  check(
+    job.binding_id === key && (!requireLive || live(job.state)),
+    'Job is outside the active binding',
+  );
+  return job;
+}
