@@ -36,6 +36,10 @@ export class Jobs {
       );
       CREATE INDEX IF NOT EXISTS by_date ON jobs(started DESC);
       CREATE INDEX IF NOT EXISTS by_state ON jobs(state);
+      CREATE INDEX IF NOT EXISTS by_binding ON jobs(json_extract(status,'$.binding_id'),started DESC,id DESC)
+        WHERE json_extract(status,'$.binding_id') IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS by_remote_session ON jobs(json_extract(status,'$.session_root'),started DESC,id DESC)
+        WHERE json_extract(status,'$.remote_target') IS NOT NULL;
       CREATE TABLE IF NOT EXISTS quota_events (
         agent TEXT NOT NULL, label TEXT NOT NULL, observed REAL NOT NULL, snapshot TEXT NOT NULL,
         PRIMARY KEY (agent, label)
@@ -145,17 +149,44 @@ export class Jobs {
       .map((r) => this.current(r))
       .filter((s) => live(s.state));
   }
-  list(agentsOnly: boolean, limit = 100, workspace?: string) {
+  bound(root: string) {
+    const row = this.db
+      .prepare(
+        `SELECT status,stop FROM jobs WHERE json_extract(status,'$.session_root')=?
+       AND json_extract(status,'$.remote_target') IS NOT NULL
+       ORDER BY started DESC,id DESC LIMIT 1`,
+      )
+      .get(validId(root));
+    return row ? this.current(row) : null;
+  }
+  list(
+    agentsOnly: boolean,
+    limit = 100,
+    workspace?: string,
+    bindingId?: string,
+    cursor?: { started: number; id: string },
+  ) {
+    const filters = [agentsOnly ? "kind='agent'" : "json_extract(status,'$.interactive') IS NULL"];
+    const params: (string | number)[] = [];
+    if (workspace) {
+      filters.push("coalesce(json_extract(status,'$.workspace'), json_extract(spec,'$.cwd'))=?");
+      params.push(workspace);
+    }
+    if (bindingId !== undefined) {
+      filters.push("json_extract(status,'$.binding_id')=?");
+      params.push(validId(bindingId));
+    }
+    if (cursor !== undefined) {
+      check(Number.isFinite(cursor?.started), 'Invalid job cursor');
+      filters.push('(started,id)<(?,?)');
+      params.push(cursor.started, validId(cursor.id));
+    }
     return this.db
       .prepare(
-        'SELECT status,stop FROM jobs ' +
-          (agentsOnly ? "WHERE kind='agent' " : "WHERE json_extract(status,'$.interactive') IS NULL ") +
-          (workspace
-            ? "AND coalesce(json_extract(status,'$.workspace'), json_extract(spec,'$.cwd'))=? "
-            : '') +
-          'ORDER BY started DESC LIMIT ?',
+        `SELECT status,stop FROM jobs WHERE ${filters.join(' AND ')}
+        ORDER BY started DESC,id DESC LIMIT ?`,
       )
-      .all(...(workspace ? [workspace, limit] : [limit]))
+      .all(...params, limit)
       .map((r) => {
         const { files, ...status } = this.current(r);
         return status;
