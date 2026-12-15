@@ -81,3 +81,55 @@ test('target authenticates target binding and holds a read-only Codex review thr
   await assert.rejects(web('agent.start', { binding_id, parent: first.id, prompt: 'try' }), /Binding/);
   assert.equal((await web('job.read', { binding_id, id: first.id }, 'phone')).result, 'read-only');
 });
+
+test('frozen writes allow cross-account consent once, recheck conflicts and never fall back after revoke', async (t) => {
+  const { dir, open, web, host } = await target(t);
+  const { binding_id } = await open();
+  const path = join(dir, 'note');
+  const args = { binding_id, path, content: 'new', operation_id: id() };
+  const run = () => host.route('tz', 'remote.write', args);
+  const pending = await run();
+  assert.equal(pending.status, 'pending');
+  assert.deepEqual(await run(), pending);
+  const [item] = await web('approval.list', { binding_id }, 'phone');
+  assert.equal(item.id, pending.approval_id);
+  const { action_digest } = await web('approval.get', { id: item.id }, 'phone');
+  const decide = { id: item.id, action_digest, allow: true };
+  await assert.rejects(host.route('tz', 'approval.decide', decide), /Web/);
+  const result = await Promise.allSettled([
+    web('approval.decide', decide, 'phone'),
+    web('approval.decide', decide),
+  ]);
+  assert.equal(result.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(readFileSync(path, 'utf8'), 'new');
+  const { sha256 } = await host.route('tz', 'remote.read', { binding_id, path });
+  assert.equal((await run()).sha256, sha256);
+  const edit = () =>
+    host.route('tz', 'remote.edit', {
+      binding_id,
+      path,
+      expected_sha256: sha256,
+      edits: [{ old_text: 'new', new_text: 'updated' }],
+      operation_id: id(),
+    });
+  await edit();
+  const [second] = await web('approval.list', { binding_id });
+  writeFileSync(path, 'changed');
+  await assert.rejects(web('approval.decide', { ...second, allow: true }), /conflict/);
+  assert.equal(readFileSync(path, 'utf8'), 'changed');
+  await web('control.revoke', { binding_id });
+  await assert.rejects(run(), /Binding/);
+  await assert.rejects(
+    host.route('tz', 'remote.write', { ...args, binding_id: undefined }),
+    /Unsupported/,
+  );
+  const yolo = await open('yolo', 'none');
+  const response = await host.route('tz', 'remote.write', {
+    ...args,
+    path: 'ok',
+    binding_id: yolo.binding_id,
+    operation_id: id(),
+  });
+  assert.equal(response.status, 'done');
+  assert.deepEqual(await web('approval.list', yolo), []);
+});

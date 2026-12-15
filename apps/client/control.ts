@@ -5,6 +5,7 @@ import { type Fields } from '../../packages/storage/operations.js';
 import type { Binding, Catalog } from '../../packages/protocol/jobs.js';
 import { listen } from '../../packages/transport/ipc.js';
 import type { Profile } from '../../packages/transport/profile.js';
+import { RemoteFiles } from '../../packages/storage/remote.js';
 import { Controller } from '../../packages/transport/socket.js';
 import { Bindings } from './bindings.js';
 import { Decisions } from './decisions.js';
@@ -69,6 +70,7 @@ export function boundTools(binding: Binding, catalog: Catalog) {
 
 export class Control {
   readonly store: Bindings;
+  readonly files: RemoteFiles;
   readonly decisions: Decisions;
   readonly controller: Controller;
   private ipc?: Awaited<ReturnType<typeof listen>>;
@@ -80,6 +82,7 @@ export class Control {
     private jobs: Jobs,
     config?: string,
   ) {
+    this.files = new RemoteFiles(state);
     this.store = new Bindings(state, project, cfg, config);
     this.decisions = new Decisions(this.store, jobs);
     this.controller = new Controller(cfg);
@@ -134,6 +137,21 @@ export class Control {
       target: binding.target,
       workspace: binding.workspace,
     };
+  }
+  file(actor: string, binding: Binding, action: string, args: Fields) {
+    if (action === 'remote.git' && args.mode === 'committed')
+      checkRunnerJob(this.jobs, binding.binding_id, args.job_id);
+    if (action !== 'remote.write' && action !== 'remote.edit')
+      return this.files.query(binding, action, args);
+    return this.store.operations.run(actor, action, args, async (operation) => {
+      const frozen = this.files.prepare(binding, action, args);
+      const commit = () => this.files.commit(this.store.get(binding.binding_id), frozen);
+      if (binding.control_mode === 'yolo') return commit();
+      const { content, action: kind, binding_id: scope, ...parameters } = frozen;
+      check(scope === binding.binding_id, 'Mismatched write binding');
+      const evidence = kind === 'remote.edit' ? parameters : { ...parameters, content };
+      return this.decisions.open(binding, action, evidence, { operation }, commit);
+    });
   }
   private async forward({ id, action, args }: Fields) {
     check(actions.has(action), 'Unavailable MCP action');

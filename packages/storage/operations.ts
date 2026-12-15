@@ -50,10 +50,11 @@ export class Operations {
   }
   save(op: Operation, value: Fields) {
     const result = { status: 'done', ...value, operation_id: op.operation_id };
+    const json = JSON.stringify(result);
     this.db
       .prepare('UPDATE operations SET receipt=? WHERE relay=? AND actor=? AND action=? AND op=?')
-      .run(JSON.stringify(result), ...this.key(op));
-    return result;
+      .run(json, ...this.key(op));
+    return JSON.parse(json) as Fields;
   }
   async run(actor: string, action: string, args: Fields, execute: (op: Operation) => Promise<Fields>) {
     const op = { actor, action, operation_id: validId(args.operation_id) };

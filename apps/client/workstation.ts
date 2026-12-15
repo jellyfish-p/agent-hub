@@ -483,6 +483,7 @@ export class Workstation {
       const binding = management ? undefined : control.store.get(key, web ? undefined : actor);
       if (['job.read', 'job.stop', 'agent.get', 'agent.stop', 'agent.steer'].includes(action))
         checkRunnerJob(this.jobs, key, args.id);
+      if (binding && action.startsWith('remote.')) return control.file(actor, binding, action, args);
       if (action === 'agent.start' && binding) {
         return control.store.operations.run(actor, action, args, async () => {
           checkBoundArgs(args);
