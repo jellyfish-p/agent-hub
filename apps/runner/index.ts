@@ -67,8 +67,8 @@ async function supervise(root: string, jid: string) {
   function emit(text: string) {
     if (!text) return;
     let bytes = Buffer.from(text);
-    if (status.interactive) {
-      // Rotate at PTY chunk boundaries. Keep two segments with absolute byte
+    if (status.kind === 'terminal') {
+      // Rotate at UTF-8 chunk boundaries. Keep two segments with absolute byte
       // offsets so a long-running shell never stops showing fresh output.
       const segment = status.log_segment ?? 0;
       if (size - segment >= 8 * 1024 ** 2) {

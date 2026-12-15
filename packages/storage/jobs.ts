@@ -256,21 +256,49 @@ export class Jobs {
       .all(owner, workspace ?? null, workspace ?? null)
       .map((row) => this.current(row));
   }
-  read(jid: string, offset = 0): JobPage {
+  // Search backwards across the retained segments. A trailing newline terminates
+  // the last line, and a segment boundary is not itself a line break.
+  private tail(status: Status, lines: number) {
+    check(Number.isSafeInteger(lines) && lines > 0 && lines <= 10000, 'Invalid tail_lines');
+    const start = status.log_start ?? 0;
+    const current = status.log_segment ?? 0;
+    const buf = Buffer.allocUnsafe(65536);
+    let end = true;
+    for (const segment of new Set([current, start])) {
+      const fd = openSync(this.log(status.id, segment), 'r');
+      try {
+        let position = fstatSync(fd).size;
+        while (position) {
+          const length = Math.min(position, buf.length);
+          position -= length;
+          check(readSync(fd, buf, 0, length, position) === length, 'Log changed while reading');
+          for (let i = length - 1; i >= 0; i--) {
+            if (!end && buf[i] === 10 && --lines === 0) return segment + position + i + 1;
+            end = false;
+          }
+        }
+      } finally {
+        closeSync(fd);
+      }
+    }
+    // Preserve the usual truncation flag if the requested range was rotated out.
+    return 0;
+  }
+  read(jid: string, offset = 0, tailLines?: number): JobPage {
     check(Number.isSafeInteger(offset) && offset >= 0, 'Invalid log offset');
     const status = this.status(jid);
     const start = status.log_start ?? 0;
     const current = status.log_segment ?? 0;
-    const truncated = offset < start;
-    if (truncated) offset = start;
-    const segment = offset < current ? start : current;
-    let fd;
+    let fd, segment, truncated;
     try {
+      if (tailLines !== undefined) offset = this.tail(status, tailLines);
+      truncated = offset < start;
+      if (truncated) offset = start;
+      segment = offset < current ? start : current;
       fd = openSync(this.log(jid, segment), 'r');
     } catch (error) {
       // The runner may have rotated out the older segment since status().
-      if (status.interactive && (this.status(jid).log_start ?? 0) > segment)
-        return this.read(jid, offset);
+      if ((this.status(jid).log_start ?? 0) > start) return this.read(jid, offset, tailLines);
       throw error;
     }
     try {
