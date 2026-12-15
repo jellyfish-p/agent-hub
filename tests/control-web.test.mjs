@@ -347,6 +347,35 @@ test('openAndStartControlled opens fresh binding, revokes on confirmed control.s
   assert.equal(calls[1].action, 'control.start');
   assert.equal(calls[1].args.agent, 'claude');
   assert.equal(calls[1].args.binding_id, binding.binding_id);
+  assert.equal(Object.hasOwn(calls[1].args, 'speed'), false);
+
+  // 1b. Speed (including explicit 'standard' to clear 'fast') is forwarded to control.start.
+  for (const speed of ['fast', 'standard']) {
+    const speedCalls = [];
+    const speedRemote = {
+      mutate: async (to, action, args) => {
+        speedCalls.push({ to, action, args });
+        if (action === 'control.start') {
+          return { id: '2'.repeat(32), state: 'running', remote_target: binding, speed };
+        }
+        throw Error('unexpected ' + action);
+      },
+    };
+    await control.openAndStartControlled({
+      remote: speedRemote,
+      orchestrator: 'tz',
+      orchestratorWorkspace: '/srv/tz',
+      prompt: '继续',
+      model: 'sonnet',
+      effort: 'high',
+      speed,
+      parentJobId: '2'.repeat(32),
+      existingBinding: binding,
+    });
+    assert.equal(speedCalls.length, 1);
+    assert.equal(speedCalls[0].action, 'control.start');
+    assert.equal(speedCalls[0].args.speed, speed);
+  }
 
   // 2. Confirmed error from control.start must revoke the fresh binding.
   const revokedCalls = [];

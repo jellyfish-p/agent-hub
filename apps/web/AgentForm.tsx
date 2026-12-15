@@ -560,6 +560,7 @@ export function AgentForm({
         prompt,
         model,
         effort,
+        speed,
         parentJobId: job?.id,
         existingBinding,
         draft: bound ? undefined : controlDraft,

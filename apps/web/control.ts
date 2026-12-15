@@ -7,6 +7,7 @@ import type {
   Device,
   Job,
   ReviewService,
+  Speed,
   ToolActivity,
 } from '../../packages/protocol/jobs.js';
 
@@ -465,6 +466,7 @@ export async function openAndStartControlled(params: {
   prompt: string;
   model: string;
   effort: string;
+  speed?: Speed;
   parentJobId?: string;
   existingBinding?: Binding;
   draft?: ControlDraft;
@@ -477,6 +479,7 @@ export async function openAndStartControlled(params: {
     prompt,
     model,
     effort,
+    speed,
     parentJobId,
     existingBinding,
     draft,
@@ -530,6 +533,7 @@ export async function openAndStartControlled(params: {
       prompt,
       model,
       effort,
+      ...(speed ? { speed } : {}),
       workspace: orchestratorWorkspace,
       ...(parentJobId ? { parent: parentJobId } : {}),
       agent: 'claude',
