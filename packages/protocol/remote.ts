@@ -65,25 +65,27 @@ export class Remote {
   // Transport failures are ambiguous. Look up the original request, never reissue it.
   async mutate<T = any>(to: string, action: string, args: object = {}): Promise<T> {
     const params = { operation_id: id(), ...args };
+    let receipt;
     try {
-      if ('binding_id' in params && /^(agent|job)\./.test(action))
-        return await this.peer<T>(to, 'control.call', { ...params, method: action });
-      return await this.peer<T>(to, action, params);
+      receipt =
+        'binding_id' in params && /^(agent|job)\./.test(action)
+          ? await this.peer(to, 'control.call', { ...params, method: action })
+          : await this.peer(to, action, params);
     } catch (err) {
       if (err instanceof PeerError) throw err;
-      const receipt = await this.peer(to, 'control.operation.get', {
+      receipt = await this.peer(to, 'control.operation.get', {
         action,
         operation_id: params.operation_id,
       }).catch(() => null);
-      if (
-        !receipt ||
-        receipt.operation_id !== params.operation_id ||
-        ['interrupted', 'unknown', 'processing'].includes(receipt.status)
-      )
-        throw new UnknownOperation(params.operation_id);
-      if (receipt.error) throw new PeerError(receipt.error);
-      return receipt;
     }
+    if (
+      !receipt ||
+      receipt.operation_id !== params.operation_id ||
+      ['interrupted', 'unknown', 'processing'].includes(receipt.status)
+    )
+      throw new UnknownOperation(params.operation_id);
+    if (receipt.error) throw new PeerError(receipt.error);
+    return receipt;
   }
 
   async send(to: string, name: string, bytes: Uint8Array, progress?: Progress): Promise<Receipt> {
