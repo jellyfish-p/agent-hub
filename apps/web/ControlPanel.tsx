@@ -193,12 +193,25 @@ export function ControlPanel({
 }: Props) {
   const { remote, target: orchestrator, available: orchestratorAvailable, toast } = session;
   const fleet = useFleet();
-  const binding = verification.binding ?? job.remote_target!;
+  const snapshot = job.remote_target!;
+  const verifiedBinding =
+    verification.binding &&
+    verification.binding.binding_id === snapshot.binding_id &&
+    verification.binding.target === snapshot.target
+      ? verification.binding
+      : undefined;
+  const effectiveStatus =
+    verification.binding && !verifiedBinding
+      ? 'verifying'
+      : verification.status === 'valid' && !verifiedBinding
+        ? 'verifying'
+        : verification.status;
+  const binding = verifiedBinding ?? snapshot;
   const targetDevice = fleet.devices.find((d) => d.name === binding.target);
   const targetCatalog = fleet.catalog(binding.target);
   const targetOnline = fleet.connected && Boolean(targetDevice?.online);
   const targetLabel = targetDevice?.alias || binding.target;
-  const bindingValid = verification.status === 'valid';
+  const bindingValid = effectiveStatus === 'valid' && Boolean(verifiedBinding);
   const { mode } = fromBindingSpec(binding);
   const isYolo = mode === 'yolo';
   const sharedOwner = job.owner && job.owner !== remote.cfg.name ? job.owner : '';
@@ -264,6 +277,7 @@ export function ControlPanel({
   const [committedFileDiff, setCommittedFileDiff] = useState('');
   const [committedFileCursor, setCommittedFileCursor] = useState<number | undefined>();
   const [committedFileLoading, setCommittedFileLoading] = useState(false);
+  const gitReqRef = useRef({ status: 0, diff: 0, committed: 0, committedFile: 0 });
 
   // Tick every 5s to keep approval expiry countdowns fresh.
   useEffect(() => {
@@ -289,6 +303,10 @@ export function ControlPanel({
     activeBindingIdRef.current = binding.binding_id;
     loadedMoreJobsRef.current = false;
     approvalReqRef.current = {};
+    gitReqRef.current.status++;
+    gitReqRef.current.diff++;
+    gitReqRef.current.committed++;
+    gitReqRef.current.committedFile++;
     setChildJobs([]);
     setJobsCursor(undefined);
     setJobsMore(false);
@@ -305,17 +323,43 @@ export function ControlPanel({
     setActivityMore(false);
     setGitStatusText('');
     setGitStatusCursor(undefined);
+    setGitStatusLoading(false);
+    setGitStatusError('');
     setSelectedGitFile(null);
     setGitDiffText('');
     setGitDiffCursor(undefined);
+    setGitDiffLoading(false);
+    setGitDiffError('');
     setCommittedJobId('');
     setCommittedPage(null);
+    setCommittedLoading(false);
+    setCommittedError('');
     setCommittedFilePath('');
     setCommittedFileDiff('');
     setCommittedFileCursor(undefined);
+    setCommittedFileLoading(false);
     setUnknownOp(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [binding.binding_id, job.id]);
+
+  // Invalidate any in-flight Git requests when switching Git sections or unmounting.
+  useEffect(() => {
+    const reqs = gitReqRef.current;
+    reqs.status++;
+    reqs.diff++;
+    reqs.committed++;
+    reqs.committedFile++;
+    setGitStatusLoading(false);
+    setGitDiffLoading(false);
+    setCommittedLoading(false);
+    setCommittedFileLoading(false);
+    return () => {
+      reqs.status++;
+      reqs.diff++;
+      reqs.committed++;
+      reqs.committedFile++;
+    };
+  }, [gitSection]);
 
   // Merge immediate snapshot activity from parent job status updates.
   useEffect(() => {
@@ -655,22 +699,28 @@ export function ControlPanel({
   const loadGitStatus = useCallback(
     async (cursor?: number) => {
       if (!targetOnline) return;
+      const reqBindingId = binding.binding_id;
+      const seq = ++gitReqRef.current.status;
       setGitStatusLoading(true);
       setGitStatusError('');
       try {
         const page = await remote.peer<GitPage>(binding.target, 'remote.git', {
-          binding_id: binding.binding_id,
+          binding_id: reqBindingId,
           mode: 'status',
           ...(cursor !== undefined ? { cursor } : {}),
         });
+        if (gitReqRef.current.status !== seq || activeBindingIdRef.current !== reqBindingId) return;
         setGitStatusText((prev) =>
           cursor !== undefined ? prev + (page.text ?? '') : (page.text ?? ''),
         );
         setGitStatusCursor(page.next_cursor);
       } catch (error) {
+        if (gitReqRef.current.status !== seq || activeBindingIdRef.current !== reqBindingId) return;
         setGitStatusError(message(error));
       } finally {
-        setGitStatusLoading(false);
+        if (gitReqRef.current.status === seq && activeBindingIdRef.current === reqBindingId) {
+          setGitStatusLoading(false);
+        }
       }
     },
     [targetOnline, remote, binding.target, binding.binding_id],
@@ -684,6 +734,8 @@ export function ControlPanel({
 
   async function loadGitFileDiff(path: string, staged: boolean, cursor?: number) {
     if (!targetOnline) return;
+    const reqBindingId = binding.binding_id;
+    const seq = ++gitReqRef.current.diff;
     setSelectedGitFile({ path, staged });
     setGitDiffLoading(true);
     setGitDiffError('');
@@ -693,18 +745,22 @@ export function ControlPanel({
     }
     try {
       const page = await remote.peer<GitPage>(binding.target, 'remote.git', {
-        binding_id: binding.binding_id,
+        binding_id: reqBindingId,
         mode: 'diff',
         path,
         staged,
         ...(cursor !== undefined ? { cursor } : {}),
       });
+      if (gitReqRef.current.diff !== seq || activeBindingIdRef.current !== reqBindingId) return;
       setGitDiffText((prev) => (cursor !== undefined ? prev + (page.text ?? '') : (page.text ?? '')));
       setGitDiffCursor(page.next_cursor);
     } catch (error) {
+      if (gitReqRef.current.diff !== seq || activeBindingIdRef.current !== reqBindingId) return;
       setGitDiffError(message(error));
     } finally {
-      setGitDiffLoading(false);
+      if (gitReqRef.current.diff === seq && activeBindingIdRef.current === reqBindingId) {
+        setGitDiffLoading(false);
+      }
     }
   }
 
@@ -724,28 +780,36 @@ export function ControlPanel({
   const loadCommittedDiff = useCallback(
     async (jobId: string, cursor?: number) => {
       if (!targetOnline || !jobId) return;
+      const reqBindingId = binding.binding_id;
+      const seq = ++gitReqRef.current.committed;
       setCommittedLoading(true);
       setCommittedError('');
       if (cursor === undefined) {
+        gitReqRef.current.committedFile++;
+        setCommittedFileLoading(false);
         setCommittedFilePath('');
         setCommittedFileDiff('');
         setCommittedFileCursor(undefined);
       }
       try {
         const page = await remote.peer<GitPage>(binding.target, 'remote.git', {
-          binding_id: binding.binding_id,
+          binding_id: reqBindingId,
           mode: 'committed',
           job_id: jobId,
           ...(cursor !== undefined ? { cursor } : {}),
         });
+        if (gitReqRef.current.committed !== seq || activeBindingIdRef.current !== reqBindingId) return;
         setCommittedPage((prev) =>
           cursor !== undefined && prev ? { ...page, text: prev.text + (page.text ?? '') } : page,
         );
       } catch (error) {
+        if (gitReqRef.current.committed !== seq || activeBindingIdRef.current !== reqBindingId) return;
         setCommittedError(message(error));
         if (cursor === undefined) setCommittedPage(null);
       } finally {
-        setCommittedLoading(false);
+        if (gitReqRef.current.committed === seq && activeBindingIdRef.current === reqBindingId) {
+          setCommittedLoading(false);
+        }
       }
     },
     [targetOnline, remote, binding.target, binding.binding_id],
@@ -759,6 +823,8 @@ export function ControlPanel({
 
   async function loadCommittedFileDiff(jobId: string, path: string, cursor?: number) {
     if (!targetOnline || !jobId || !path) return;
+    const reqBindingId = binding.binding_id;
+    const seq = ++gitReqRef.current.committedFile;
     setCommittedFilePath(path);
     setCommittedFileLoading(true);
     if (cursor === undefined) {
@@ -767,20 +833,24 @@ export function ControlPanel({
     }
     try {
       const page = await remote.peer<GitPage>(binding.target, 'remote.git', {
-        binding_id: binding.binding_id,
+        binding_id: reqBindingId,
         mode: 'committed',
         job_id: jobId,
         path,
         ...(cursor !== undefined ? { cursor } : {}),
       });
+      if (gitReqRef.current.committedFile !== seq || activeBindingIdRef.current !== reqBindingId) return;
       setCommittedFileDiff((prev) =>
         cursor !== undefined ? prev + (page.text ?? '') : (page.text ?? ''),
       );
       setCommittedFileCursor(page.next_cursor);
     } catch (error) {
+      if (gitReqRef.current.committedFile !== seq || activeBindingIdRef.current !== reqBindingId) return;
       toast(message(error));
     } finally {
-      setCommittedFileLoading(false);
+      if (gitReqRef.current.committedFile === seq && activeBindingIdRef.current === reqBindingId) {
+        setCommittedFileLoading(false);
+      }
     }
   }
 
@@ -837,7 +907,7 @@ export function ControlPanel({
             >
               <RefreshCw className="size-3.5" />
             </Button>
-            {verification.status !== 'revoked' && (
+            {effectiveStatus !== 'revoked' && (
               <Button
                 type="button"
                 variant="ghost"
@@ -847,7 +917,7 @@ export function ControlPanel({
                 onClick={() => setRevokeDialogOpen(true)}
               >
                 <Unlink2 className="size-3" aria-hidden="true" />
-                <span>{verification.status === 'revoke_unconfirmed' ? '重试解除' : '解除绑定'}</span>
+                <span>{effectiveStatus === 'revoke_unconfirmed' ? '重试解除' : '解除绑定'}</span>
               </Button>
             )}
             {onClose && (
@@ -883,15 +953,14 @@ export function ControlPanel({
             variant="outline"
             className={cn(
               'h-5 rounded-full px-2 text-[10px]',
-              verification.status === 'valid' &&
-                'border-emerald-600/30 bg-emerald-500/10 text-emerald-800',
-              (verification.status === 'invalid' || verification.status === 'revoked') &&
+              effectiveStatus === 'valid' && 'border-emerald-600/30 bg-emerald-500/10 text-emerald-800',
+              (effectiveStatus === 'invalid' || effectiveStatus === 'revoked') &&
                 'border-destructive/30 bg-destructive/10 text-destructive',
-              (verification.status === 'offline' || verification.status === 'revoke_unconfirmed') &&
+              (effectiveStatus === 'offline' || effectiveStatus === 'revoke_unconfirmed') &&
                 'border-amber-600/35 bg-amber-500/15 text-amber-900',
             )}
           >
-            {bindingStatusLabel(verification.status)}
+            {bindingStatusLabel(effectiveStatus)}
           </Badge>
           {sharedOwner && (
             <span className="inline-flex items-center gap-1 text-[10px] text-muted-foreground">
@@ -1490,6 +1559,9 @@ export function ControlPanel({
                         size="icon-xs"
                         aria-label="关闭 Diff 预览"
                         onClick={() => {
+                          gitReqRef.current.diff++;
+                          setGitDiffLoading(false);
+                          setGitDiffError('');
                           setSelectedGitFile(null);
                           setGitDiffText('');
                           setGitDiffCursor(undefined);
@@ -1552,7 +1624,17 @@ export function ControlPanel({
                       <select
                         id="committedJobSelect"
                         value={activeCommittedJobId}
-                        onChange={(e) => setCommittedJobId(e.target.value)}
+                        onChange={(e) => {
+                          gitReqRef.current.committed++;
+                          gitReqRef.current.committedFile++;
+                          setCommittedPage(null);
+                          setCommittedError('');
+                          setCommittedFilePath('');
+                          setCommittedFileDiff('');
+                          setCommittedFileCursor(undefined);
+                          setCommittedFileLoading(false);
+                          setCommittedJobId(e.target.value);
+                        }}
                         className="h-8 w-full rounded-xl border border-input bg-background px-2.5 text-xs"
                       >
                         {finishedChildren.map((child) => (
@@ -1674,6 +1756,8 @@ export function ControlPanel({
                                 size="icon-xs"
                                 aria-label="关闭提交文件 Diff"
                                 onClick={() => {
+                                  gitReqRef.current.committedFile++;
+                                  setCommittedFileLoading(false);
                                   setCommittedFilePath('');
                                   setCommittedFileDiff('');
                                   setCommittedFileCursor(undefined);
