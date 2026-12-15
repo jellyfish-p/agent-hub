@@ -113,7 +113,7 @@ export class Decisions {
     const key = id(),
       expires_at = Math.min(binding.expires_at, now() + 600);
     const { goal, workspace, control_mode, binding_id } = binding;
-    const material = { goal, workspace, control_mode, action, parameters };
+    const material = { goal, workspace, control_mode, action, parameters: structuredClone(parameters) };
     const text = JSON.stringify({
       ...material,
       binding_id,

@@ -101,7 +101,10 @@ export class Control {
   online() {
     if (!this.interval) {
       this.store.operations.recover();
-      this.interval = setInterval(() => this.decisions.sweep(), 1000);
+      this.interval = setInterval(() => {
+        this.store.recheck();
+        this.decisions.sweep();
+      }, 1000);
       this.interval.unref();
     }
     this.store.recheck();
