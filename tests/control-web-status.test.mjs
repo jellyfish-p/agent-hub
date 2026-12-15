@@ -8,6 +8,7 @@ let server;
 let FleetContext;
 let ControlPanelMod;
 let JobDisplayMod;
+let RemoteTargetBarMod;
 
 test.before(async () => {
   server = await createServer({
@@ -19,6 +20,7 @@ test.before(async () => {
   ({ FleetContext } = await server.ssrLoadModule('/fleet.ts'));
   ControlPanelMod = await server.ssrLoadModule('/ControlPanel.tsx');
   JobDisplayMod = await server.ssrLoadModule('/JobDisplay.tsx');
+  RemoteTargetBarMod = await server.ssrLoadModule('/RemoteTargetBar.tsx');
 });
 
 test.after(async () => {
@@ -447,4 +449,246 @@ test('Git commit comparison scopes to active child and refuses no-changes claim 
   assert.equal(formatGitHeadLabel({ commit: 'abcdef1234', branch: null }, 'after'), '分离 HEAD@abcdef1');
   assert.equal(formatGitHeadLabel({ commit: null, branch: 'main' }, 'before'), 'main@空树');
   assert.equal(formatGitHeadLabel({ commit: null, branch: 'main' }, 'after'), 'main@无提交');
+});
+
+test('workspace Git diff invalidates across refreshes and never appends stale pages to a new snapshot', () => {
+  const { emptyWorkspaceGitDiff, applyWorkspaceGitDiffPage } = ControlPanelMod;
+  const scope = 'mac-a\0' + 'b'.repeat(32) + '\0/Users/dev/project';
+
+  const initial = emptyWorkspaceGitDiff(scope, 1);
+  assert.equal(initial.file, null);
+  assert.equal(initial.text, '');
+  assert.equal(initial.cursor, undefined);
+  assert.equal(initial.loading, false);
+  assert.equal(initial.error, '');
+
+  const page1 = applyWorkspaceGitDiffPage(
+    initial,
+    { scope, snapshot: 1, path: 'src/app.ts', staged: false },
+    { text: '@@ -1 +1 @@\n-old\n', next_cursor: 42 },
+  );
+  assert.deepEqual(page1.file, { path: 'src/app.ts', staged: false });
+  assert.equal(page1.text, '@@ -1 +1 @@\n-old\n');
+  assert.equal(page1.cursor, 42);
+
+  // Matching snapshot/file appends paginated diff cleanly
+  const page2 = applyWorkspaceGitDiffPage(
+    page1,
+    { scope, snapshot: 1, path: 'src/app.ts', staged: false, cursor: 42 },
+    { text: '+new\n', next_cursor: undefined },
+  );
+  assert.equal(page2.text, '@@ -1 +1 @@\n-old\n+new\n');
+  assert.equal(page2.cursor, undefined);
+
+  // Refresh/reconnect bumps snapshot and clears selected file, diff, cursor, loading, error
+  const refreshed = emptyWorkspaceGitDiff(scope, 2);
+  assert.equal(refreshed.file, null);
+  assert.equal(refreshed.text, '');
+  assert.equal(refreshed.cursor, undefined);
+  assert.equal(refreshed.loading, false);
+  assert.equal(refreshed.error, '');
+
+  // Stale paginated response from snapshot 1 must NOT append after refresh
+  const afterStale = applyWorkspaceGitDiffPage(
+    refreshed,
+    { scope, snapshot: 1, path: 'src/app.ts', staged: false, cursor: 42 },
+    { text: '+stale\n' },
+  );
+  assert.equal(afterStale, refreshed);
+  assert.equal(afterStale.text, '');
+  assert.equal(afterStale.file, null);
+
+  // Even if the same file is re-selected on snapshot 2, snapshot 1 pagination must not append
+  const newSnapPage1 = applyWorkspaceGitDiffPage(
+    refreshed,
+    { scope, snapshot: 2, path: 'src/app.ts', staged: false },
+    { text: '@@ -1 +1 @@\n-v2\n', next_cursor: 10 },
+  );
+  const crossSnapshotAppend = applyWorkspaceGitDiffPage(
+    newSnapPage1,
+    { scope, snapshot: 1, path: 'src/app.ts', staged: false, cursor: 42 },
+    { text: '+wrong-snapshot\n' },
+  );
+  assert.equal(crossSnapshotAppend, newSnapPage1);
+  assert.equal(crossSnapshotAppend.text, '@@ -1 +1 @@\n-v2\n');
+});
+
+test('child job polling refreshes previously loaded live children off page 1 and respects cursor progress and aborts', async () => {
+  const { pollChildJobsWithLiveRefresh } = ControlPanelMod;
+  const bindingId = 'b'.repeat(32);
+  const makeJob = (id, started, state = 'done') => ({
+    id,
+    title: id,
+    kind: 'terminal',
+    state,
+    pid: state === 'running' ? 123 : null,
+    version: `${id}-${state}`,
+    device: 'mac-a',
+    owner: 'web-phone',
+    started,
+    binding_id: bindingId,
+  });
+
+  // 1. No off-page live children -> only fetches page 1
+  const calls1 = [];
+  const res1 = await pollChildJobsWithLiveRefresh(
+    async (method, args) => {
+      calls1.push({ method, args });
+      return {
+        items: [makeJob('j-new', 300, 'done')],
+        more: true,
+        cursor: { id: 'j-new', started: 300 },
+      };
+    },
+    bindingId,
+    () => [makeJob('j-old-done', 100, 'done')],
+    new AbortController().signal,
+  );
+  assert.equal(calls1.length, 1);
+  assert.equal(res1.refreshedLive.length, 0);
+
+  // 2. Live child on page 2 -> pages only as far as page 2, refreshes to terminal, skips page 3
+  const calls2 = [];
+  const res2 = await pollChildJobsWithLiveRefresh(
+    async (method, args) => {
+      calls2.push({ method, args });
+      if (!args.cursor) {
+        return {
+          items: [makeJob('j-3', 300, 'done')],
+          more: true,
+          cursor: { id: 'j-3', started: 300 },
+        };
+      }
+      if (args.cursor.id === 'j-3') {
+        return {
+          items: [makeJob('j-2', 200, 'done')],
+          more: true,
+          cursor: { id: 'j-2', started: 200 },
+        };
+      }
+      throw new Error('should not fetch page 3 once all live children are refreshed');
+    },
+    bindingId,
+    () => [makeJob('j-3', 300, 'done'), makeJob('j-2', 200, 'running'), makeJob('j-1', 100, 'done')],
+    new AbortController().signal,
+  );
+  assert.equal(calls2.length, 2);
+  assert.equal(res2.refreshedLive.length, 1);
+  assert.equal(res2.refreshedLive[0].id, 'j-2');
+  assert.equal(res2.refreshedLive[0].state, 'done');
+
+  // 3. Stops when cursor fails to make progress (does not loop)
+  const calls3 = [];
+  await pollChildJobsWithLiveRefresh(
+    async (method, args) => {
+      calls3.push({ method, args });
+      return {
+        items: [makeJob('j-3', 300, 'done')],
+        more: true,
+        cursor: { id: 'j-3', started: 300 },
+      };
+    },
+    bindingId,
+    () => [makeJob('j-old', 100, 'running')],
+    new AbortController().signal,
+    { maxExtraPages: 4, maxFallbackReads: 0 },
+  );
+  assert.equal(calls3.length, 2);
+
+  // 4. Falls back to bounded job.read when live child is beyond maxExtraPages
+  const calls4 = [];
+  const res4 = await pollChildJobsWithLiveRefresh(
+    async (method, args) => {
+      calls4.push({ method, args });
+      if (method === 'job.list') {
+        if (!args.cursor) {
+          return {
+            items: [makeJob('j-3', 300, 'done')],
+            more: true,
+            cursor: { id: 'j-3', started: 300 },
+          };
+        }
+        return {
+          items: [makeJob('j-2', 200, 'done')],
+          more: true,
+          cursor: { id: 'j-2', started: 200 },
+        };
+      }
+      if (method === 'job.read' && args.id === 'j-deep') {
+        return { status: makeJob('j-deep', 50, 'failed'), output: '', offset: 0, more: false };
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+    bindingId,
+    () => [makeJob('j-deep', 50, 'running')],
+    new AbortController().signal,
+    { maxExtraPages: 1, maxFallbackReads: 2 },
+  );
+  assert.deepEqual(
+    calls4.map((c) => c.method),
+    ['job.list', 'job.list', 'job.read'],
+  );
+  assert.equal(res4.refreshedLive.length, 1);
+  assert.equal(res4.refreshedLive[0].state, 'failed');
+
+  // 5. Respects navigation aborts immediately
+  const abortCtrl = new AbortController();
+  const calls5 = [];
+  const res5 = await pollChildJobsWithLiveRefresh(
+    async (method, args) => {
+      calls5.push({ method, args });
+      abortCtrl.abort();
+      return {
+        items: [makeJob('j-3', 300, 'done')],
+        more: true,
+        cursor: { id: 'j-3', started: 300 },
+      };
+    },
+    bindingId,
+    () => [makeJob('j-old', 100, 'running')],
+    abortCtrl.signal,
+  );
+  assert.equal(res5, null);
+  assert.equal(calls5.length, 1);
+});
+
+test('ModeConfirmDetails supports scrolling and line-breaking for long goals with server+full+native opt-in', () => {
+  const { ModeConfirmDetails } = RemoteTargetBarMod;
+  const longGoal = 'superlongunbrokensegment'.repeat(8);
+  const html = renderToStaticMarkup(
+    React.createElement(ModeConfirmDetails, {
+      draft: {
+        target: 'mac-a',
+        workspace: '/Users/dev/' + 'nested-workspace-directory-'.repeat(4),
+        mode: 'server',
+        scope: 'full',
+        goal: longGoal,
+        allowNativeDev: true,
+      },
+      prompt: longGoal,
+      targetDevice: { name: 'mac-a', alias: '工作站', online: true, os: 'darwin' },
+      targetCatalog: {
+        project: '/Users/dev/project',
+        commands: [],
+        control_v1: {
+          enabled: true,
+          strict_remote: false,
+          allow_yolo: true,
+          system_user: 'dev',
+          workspace_roots: ['/Users/dev/project'],
+          workspace_exec: true,
+          review_v1: {
+            provider: 'openai',
+            model: 'gpt-5-mini',
+            fingerprint: '0123456789abcdef0123456789abcdef',
+          },
+        },
+        agents: {},
+      },
+    }),
+  );
+  assert.match(html, /overflow-y-auto/);
+  assert.match(html, /wrap-anywhere/);
+  assert.match(html, /minmax\(0,1fr\)/);
+  assert.match(html, new RegExp(longGoal));
 });
