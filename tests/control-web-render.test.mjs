@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 
 let server;
+let MemoryRouter;
 let FleetContext;
 let RemoteTargetBar;
 let ModeConfirmDetails;
@@ -21,6 +22,7 @@ test.before(async () => {
     server: { middlewareMode: true, hmr: false },
     appType: 'custom',
   });
+  ({ MemoryRouter } = await server.ssrLoadModule('react-router'));
   ({ FleetContext } = await server.ssrLoadModule('/fleet.ts'));
   ({ RemoteTargetBar, ModeConfirmDetails, modeConfirmTitle } =
     await server.ssrLoadModule('/RemoteTargetBar.tsx'));
@@ -94,7 +96,11 @@ function makeFleetValue(overrides = {}) {
 
 function renderWithFleet(element, fleetOverrides = {}) {
   return renderToStaticMarkup(
-    React.createElement(FleetContext.Provider, { value: makeFleetValue(fleetOverrides) }, element),
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(FleetContext.Provider, { value: makeFleetValue(fleetOverrides) }, element),
+    ),
   );
 }
 
