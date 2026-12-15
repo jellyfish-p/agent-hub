@@ -773,3 +773,17 @@ test(
     );
   },
 );
+
+test(
+  'Web bound control on desktop and mobile',
+  { skip: !process.env.HUB_BROWSER, timeout: 90000 },
+  async (t) => {
+    const fixture = await stack(t);
+    const config = join(fixture.root, '.agent-hub/v2');
+    mkdirSync(config, { recursive: true });
+    atomic(join(config, 'control.json'), { remote_control: true, allow_yolo: true });
+    await fixture.restart('mac-b');
+    const { controlWebChecks } = await import('./control-web-browser.mjs');
+    await controlWebChecks(fixture);
+  },
+);

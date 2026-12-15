@@ -14,7 +14,7 @@ export default defineConfig(
   },
   {
     // Playwright evaluates callbacks inside the browser.
-    files: ['tests/browser.mjs'],
+    files: ['tests/browser.mjs', 'tests/control-web-browser.mjs'],
     languageOptions: { globals: globals.browser },
   },
   {
