@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { devNull } from 'node:os';
 import { promisify } from 'node:util';
 import { check, atomic, load, directory, validId } from './common.js';
@@ -69,7 +69,7 @@ async function checkTree(workspace: string) {
   const stat = lstatSync(marker, { throwIfNoEntry: false });
   if (stat?.isDirectory()) {
     check(dir === marker, invalid);
-    return;
+    return root;
   }
   const backlink = join(dir, 'gitdir');
   const info = lstatSync(backlink, { throwIfNoEntry: false });
@@ -80,10 +80,11 @@ async function checkTree(workspace: string) {
       resolve(dir, readFileSync(backlink, 'utf8').trimEnd()) === marker,
     invalid,
   );
+  return root;
 }
 
 async function checkFilters(workspace: string) {
-  await checkTree(workspace);
+  const root = await checkTree(workspace);
   // Even status may invoke a "clean" filter while comparing the working tree.
   const keys = await git(workspace, 'config', '--includes', '--name-only', '-z', '--list');
   check(
@@ -93,6 +94,7 @@ async function checkFilters(workspace: string) {
       .some((key) => /^filter\..+\.(clean|smudge|process)$/i.test(key)),
     'External Git filters are unavailable',
   );
+  return root;
 }
 
 const flags = ['--no-renames', '--ignore-submodules=all'];
@@ -112,6 +114,16 @@ function diff(workspace: string, path: string, range: string[]) {
   );
 }
 
+// A partial filename is not a usable path for opening a diff.
+function linePage(bytes: Buffer, cursor: unknown) {
+  const result = page(bytes, cursor);
+  if (result.next_cursor !== undefined && !result.text.endsWith('\n')) {
+    const end = bytes.lastIndexOf(10, result.next_cursor - 1) + 1;
+    if (end > result.next_cursor - Buffer.byteLength(result.text)) return page(bytes, cursor, end);
+  }
+  return result;
+}
+
 export async function gitQuery(state: string, binding: FileBinding, args: FileArgs) {
   const { workspace } = binding;
   const path = gitPath(binding, args.path ?? '.');
@@ -129,29 +141,42 @@ export async function gitQuery(state: string, binding: FileBinding, args: FileAr
         bytes = Buffer.from(await diff(workspace, path, commits));
       } else bytes = Buffer.alloc(0);
     }
-    return { before, after, limitation, ...page(bytes, args.cursor) };
+    return {
+      before,
+      after,
+      limitation,
+      ...(args.path === undefined ? linePage(bytes, args.cursor) : page(bytes, args.cursor)),
+    };
   }
   check(mode === 'status' || mode === 'diff', 'Invalid Git mode');
   check(args.staged === undefined || typeof args.staged === 'boolean', 'Invalid staged flag');
-  await checkFilters(workspace);
-  const bytes =
-    mode === 'status'
-      ? await git(
-          workspace,
-          '-c',
-          'status.relativePaths=true',
-          '-c',
-          'color.status=false',
-          'status',
-          '--short',
-          '--no-branch',
-          '--untracked-files=all',
-          ...flags,
-          '--',
-          path,
-        )
-      : await diff(workspace, path, args.staged ? ['--cached'] : []);
-  return page(bytes, args.cursor);
+  const root = await checkFilters(workspace);
+  if (mode === 'diff')
+    return page(await diff(workspace, path, args.staged ? ['--cached'] : []), args.cursor);
+  // -z leaves spaces and quotes untouched, but always reports paths from
+  // the repository root. Return names that can be passed directly to diff.
+  const status = await git(
+    workspace,
+    'status',
+    '--short',
+    '-z',
+    '--no-branch',
+    '--untracked-files=all',
+    ...flags,
+    '--',
+    path,
+  );
+  const prefix = root === workspace ? '' : relative(root, workspace) + sep;
+  const lines = status
+    .toString()
+    .split('\0')
+    .map((row) => {
+      if (!row) return '';
+      check(row.startsWith(prefix, 3), 'Git path outside workspace');
+      const name = row.slice(3 + prefix.length);
+      return row.slice(0, 3) + (/[\r\n]/.test(name) ? JSON.stringify(name) : name);
+    });
+  return linePage(Buffer.from(lines.join('\n')), args.cursor);
 }
 
 export type Head = { commit: string | null; branch: string | null; error?: string };
@@ -210,7 +235,9 @@ export async function headDelta(workspace: string, before: Head): Promise<Delta>
       if (before.commit && (await ref(workspace, 'merge-base', '--is-ancestor', ...commits)) === null)
         notices.push('Non-linear or rewritten history');
       await checkFilters(workspace);
-      delta.text = (await diff(workspace, '.', ['--stat', '--stat-width=120', ...commits])).toString();
+      delta.text = (
+        await diff(workspace, '.', ['--stat', '--stat-width=4200', '--stat-graph-width=48', ...commits])
+      ).toString();
     }
   } catch {
     notices.push('Commit changes unavailable');

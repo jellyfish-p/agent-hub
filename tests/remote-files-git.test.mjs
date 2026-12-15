@@ -153,3 +153,21 @@ test('Git rejects unrelated repository redirects and accepts genuine linked work
   git('config', 'core.worktree', other);
   await assert.rejects(query({}), /Git metadata/);
 });
+
+test('spaces, double quotes and long filenames round-trip from status into a staged diff', async (t) => {
+  const { workspace, git, write, query } = repo(t);
+  const before = await head(workspace);
+  const path = 'Folder ' + 'a'.repeat(150) + ' "file".ts';
+  write(path, 'test file\n');
+  const untracked = await query({});
+  assert.equal(untracked.text, '?? ' + path + '\n');
+  git('add', '--', path);
+  const staged = await query({});
+  const reported = staged.text.slice(3, -1);
+  assert.equal(reported, path);
+  const diff = await query({ mode: 'diff', staged: true, path: reported });
+  assert.match(diff.text, /\+test file/);
+  git('commit', '-qm', 'first');
+  const delta = await headDelta(workspace, before);
+  assert.ok(delta.text.includes('a'.repeat(150)));
+});
