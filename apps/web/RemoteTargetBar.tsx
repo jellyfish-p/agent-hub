@@ -120,6 +120,281 @@ type Props = {
   onRetryVerify?: () => void;
 };
 
+type TargetWorkspacePickerProps = {
+  remote: Session['remote'];
+  draft: ControlDraft;
+  setDraft: (next: ControlDraft) => void;
+  targetDevice?: Device;
+  targetCatalog?: Catalog;
+  targetOnline: boolean;
+  disabled: boolean;
+};
+
+function TargetWorkspacePicker({
+  remote,
+  draft,
+  setDraft,
+  targetDevice,
+  targetCatalog,
+  targetOnline,
+  disabled,
+}: TargetWorkspacePickerProps) {
+  const targetCaps = targetCatalog?.control_v1;
+  const draftTarget = draft.target;
+  const [wsOpen, setWsOpen] = useState(false);
+  const [remoteWorkspaces, setRemoteWorkspaces] = useState<WorkspaceInfo[]>([]);
+  const [loadingWs, setLoadingWs] = useState(false);
+  const [wsError, setWsError] = useState('');
+  const [customPath, setCustomPath] = useState('');
+  const wsSeq = useRef({ seq: 0 });
+  const draftRef = useRef(draft);
+  const setDraftRef = useRef(setDraft);
+  const targetCapsRef = useRef(targetCaps);
+  const targetProjectRef = useRef(targetCatalog?.project);
+
+  useEffect(() => {
+    draftRef.current = draft;
+    setDraftRef.current = setDraft;
+    targetCapsRef.current = targetCaps;
+    targetProjectRef.current = targetCatalog?.project;
+  });
+
+  function applyWorkspace(nextWorkspace: string) {
+    const nextDraft = { ...draftRef.current, workspace: nextWorkspace };
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
+  }
+
+  // Fetch target workspaces when selecting a remote target in draft mode.
+  useEffect(() => {
+    const tracker = wsSeq.current;
+    const seq = ++tracker.seq;
+    if (!draftTarget || !targetOnline || !targetCaps?.enabled) {
+      setRemoteWorkspaces([]);
+      setWsError('');
+      setLoadingWs(false);
+      return () => {
+        tracker.seq += 1;
+      };
+    }
+    setLoadingWs(true);
+    setWsError('');
+    void remote
+      .peer<WorkspaceList>(draftTarget, 'workspace.list', {})
+      .then((res) => {
+        if (seq !== tracker.seq) return;
+        const list = res?.workspaces ?? [];
+        setRemoteWorkspaces(list);
+        const latestDraft = draftRef.current;
+        if (latestDraft.target === draftTarget && !latestDraft.workspace) {
+          const suggested =
+            list[0]?.path ||
+            targetCapsRef.current?.workspace_roots?.[0] ||
+            targetProjectRef.current ||
+            '';
+          if (suggested) {
+            const nextDraft = { ...latestDraft, workspace: suggested };
+            draftRef.current = nextDraft;
+            setDraftRef.current(nextDraft);
+          }
+        }
+      })
+      .catch((err) => {
+        if (seq !== tracker.seq) return;
+        setWsError(message(err));
+        const latestDraft = draftRef.current;
+        if (latestDraft.target === draftTarget && !latestDraft.workspace) {
+          const fallback = targetCapsRef.current?.workspace_roots?.[0] || targetProjectRef.current || '';
+          if (fallback) {
+            const nextDraft = { ...latestDraft, workspace: fallback };
+            draftRef.current = nextDraft;
+            setDraftRef.current(nextDraft);
+          }
+        }
+      })
+      .finally(() => {
+        if (seq === tracker.seq) setLoadingWs(false);
+      });
+    return () => {
+      tracker.seq += 1;
+    };
+  }, [draftTarget, targetOnline, targetCaps?.enabled, remote]);
+
+  const workspaceChoices = useMemo(() => {
+    const byPath = new Map<string, WorkspaceInfo>();
+    for (const item of remoteWorkspaces) {
+      if (item.path) byPath.set(item.path, item);
+    }
+    for (const root of targetCaps?.workspace_roots ?? []) {
+      if (root && !byPath.has(root)) {
+        byPath.set(root, { path: root, name: basenameOf(root) || root });
+      }
+    }
+    const defProject = targetCatalog?.project;
+    if (defProject && !byPath.has(defProject)) {
+      byPath.set(defProject, { path: defProject, name: basenameOf(defProject) || defProject });
+    }
+    if (draft.workspace && !byPath.has(draft.workspace)) {
+      byPath.set(draft.workspace, {
+        path: draft.workspace,
+        name: basenameOf(draft.workspace) || draft.workspace,
+      });
+    }
+    return [...byPath.values()];
+  }, [remoteWorkspaces, targetCaps?.workspace_roots, targetCatalog?.project, draft.workspace]);
+
+  function refreshTargetWorkspaces() {
+    if (!draftTarget || !targetOnline || !targetCaps?.enabled) return;
+    const tracker = wsSeq.current;
+    const seq = ++tracker.seq;
+    setLoadingWs(true);
+    setWsError('');
+    void remote
+      .peer<WorkspaceList>(draftTarget, 'workspace.list', {})
+      .then((res) => {
+        if (seq !== tracker.seq) return;
+        setRemoteWorkspaces(res?.workspaces ?? []);
+      })
+      .catch((err) => {
+        if (seq !== tracker.seq) return;
+        setWsError(message(err));
+      })
+      .finally(() => {
+        if (seq === tracker.seq) setLoadingWs(false);
+      });
+  }
+
+  return (
+    <div className="flex min-w-0 items-center gap-1.5">
+      <Label htmlFor="controlWorkspace" className="shrink-0 text-xs font-medium text-muted-foreground">
+        工作区
+      </Label>
+      <Popover open={wsOpen} onOpenChange={setWsOpen}>
+        <PopoverTrigger asChild>
+          <Button
+            id="controlWorkspace"
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={disabled || !targetOnline}
+            data-value={draft.workspace}
+            title={draft.workspace || '选择或输入目标工作区'}
+            className="h-8 min-w-[9rem] max-w-[16rem] justify-between gap-1.5 rounded-xl bg-background px-2.5 font-mono text-xs font-normal"
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="truncate">
+                {draft.workspace ? basenameOf(draft.workspace) || draft.workspace : '选择工作区…'}
+              </span>
+            </span>
+            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent
+          align="start"
+          sideOffset={6}
+          className="w-[min(23rem,calc(100vw-20px))] rounded-2xl p-3"
+        >
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-foreground">
+              {targetDevice?.alias || draftTarget} · 目标工作区
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="刷新目标工作区列表"
+              disabled={loadingWs}
+              onClick={refreshTargetWorkspaces}
+            >
+              <RefreshCw className={cn('size-3.5', loadingWs && 'motion-safe:animate-spin')} />
+            </Button>
+          </div>
+          <div className="mb-2 flex items-center gap-1.5">
+            <Input
+              id="controlWorkspaceInput"
+              aria-label="输入目标机工作区路径"
+              placeholder="输入目标机路径（由目标机解析）…"
+              value={customPath}
+              onChange={(e) => setCustomPath(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  const trimmed = customPath.trim();
+                  if (trimmed) {
+                    applyWorkspace(trimmed);
+                    setCustomPath('');
+                    setWsOpen(false);
+                  }
+                }
+              }}
+              className="h-8 font-mono text-xs"
+            />
+            <Button
+              type="button"
+              size="sm"
+              className="h-8 shrink-0 px-2.5 text-xs"
+              disabled={!customPath.trim()}
+              onClick={() => {
+                const trimmed = customPath.trim();
+                if (!trimmed) return;
+                applyWorkspace(trimmed);
+                setCustomPath('');
+                setWsOpen(false);
+              }}
+            >
+              采用
+            </Button>
+          </div>
+          {wsError && (
+            <p role="alert" className="mb-2 text-[11px] wrap-anywhere text-destructive">
+              工作区列表读取失败：{wsError}（仍可手动输入路径交由目标机解析）
+            </p>
+          )}
+          <div className="flex max-h-52 flex-col gap-0.5 overflow-y-auto">
+            {loadingWs && !workspaceChoices.length && (
+              <div className="flex items-center gap-1.5 py-3 text-xs text-muted-foreground">
+                <LoaderCircle className="size-3.5 motion-safe:animate-spin" />
+                <span>正在获取目标工作区…</span>
+              </div>
+            )}
+            {workspaceChoices.map((item) => {
+              const selected = item.path === draft.workspace;
+              return (
+                <button
+                  key={item.path}
+                  type="button"
+                  data-target-workspace={item.path}
+                  onClick={() => {
+                    applyWorkspace(item.path);
+                    setWsOpen(false);
+                  }}
+                  className={cn(
+                    'flex w-full min-w-0 flex-col items-start rounded-xl px-2.5 py-1.5 text-left transition-colors',
+                    selected ? 'bg-secondary/85 text-foreground' : 'hover:bg-muted/80',
+                  )}
+                >
+                  <span className="truncate text-xs font-medium">
+                    {item.name || basenameOf(item.path) || item.path}
+                  </span>
+                  <span className="w-full truncate font-mono text-[11px] text-muted-foreground">
+                    {item.path}
+                  </span>
+                </button>
+              );
+            })}
+            {!loadingWs && !workspaceChoices.length && (
+              <p className="py-2 text-xs text-muted-foreground">
+                暂无预设工作区，请在上方输入目标机目录路径。
+              </p>
+            )}
+          </div>
+        </PopoverContent>
+      </Popover>
+    </div>
+  );
+}
+
 export function RemoteTargetBar({
   session,
   orchestratorCatalog,
@@ -140,13 +415,7 @@ export function RemoteTargetBar({
   const { remote, target: orchestrator } = session;
   const fleet = useFleet();
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [wsOpen, setWsOpen] = useState(false);
-  const [remoteWorkspaces, setRemoteWorkspaces] = useState<WorkspaceInfo[]>([]);
-  const [loadingWs, setLoadingWs] = useState(false);
-  const [wsError, setWsError] = useState('');
-  const [customPath, setCustomPath] = useState('');
   const [revokeDialogOpen, setRevokeDialogOpen] = useState(false);
-  const wsSeq = useRef(0);
 
   const boundSnapshot = job?.remote_target;
   const liveBinding = verification?.binding ?? boundSnapshot;
@@ -173,87 +442,6 @@ export function RemoteTargetBar({
   const selectedTargetCatalog = selectedTargetName ? fleet.catalog(selectedTargetName) : undefined;
   const targetCaps = selectedTargetCatalog?.control_v1;
   const targetOnline = fleet.connected && Boolean(selectedTargetDevice?.online);
-
-  // Fetch target workspaces when selecting a remote target in draft mode.
-  useEffect(() => {
-    if (bound || !draft.target || !targetOnline || !targetCaps?.enabled) {
-      setRemoteWorkspaces([]);
-      setWsError('');
-      setLoadingWs(false);
-      return;
-    }
-    const seq = ++wsSeq.current;
-    setLoadingWs(true);
-    setWsError('');
-    void remote
-      .peer<WorkspaceList>(draft.target, 'workspace.list', {})
-      .then((res) => {
-        if (seq !== wsSeq.current) return;
-        const list = res?.workspaces ?? [];
-        setRemoteWorkspaces(list);
-        if (!draft.workspace) {
-          const suggested =
-            list[0]?.path || targetCaps.workspace_roots?.[0] || selectedTargetCatalog?.project || '';
-          if (suggested) setDraft({ ...draft, workspace: suggested });
-        }
-      })
-      .catch((err) => {
-        if (seq !== wsSeq.current) return;
-        setWsError(message(err));
-        if (!draft.workspace) {
-          const fallback = targetCaps.workspace_roots?.[0] || selectedTargetCatalog?.project || '';
-          if (fallback) setDraft({ ...draft, workspace: fallback });
-        }
-      })
-      .finally(() => {
-        if (seq === wsSeq.current) setLoadingWs(false);
-      });
-    // Only re-fetch when target device / online / enabled state changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bound, draft.target, targetOnline, targetCaps?.enabled, remote]);
-
-  const workspaceChoices = useMemo(() => {
-    const byPath = new Map<string, WorkspaceInfo>();
-    for (const item of remoteWorkspaces) {
-      if (item.path) byPath.set(item.path, item);
-    }
-    for (const root of targetCaps?.workspace_roots ?? []) {
-      if (root && !byPath.has(root)) {
-        byPath.set(root, { path: root, name: basenameOf(root) || root });
-      }
-    }
-    const defProject = selectedTargetCatalog?.project;
-    if (defProject && !byPath.has(defProject)) {
-      byPath.set(defProject, { path: defProject, name: basenameOf(defProject) || defProject });
-    }
-    if (draft.workspace && !byPath.has(draft.workspace)) {
-      byPath.set(draft.workspace, {
-        path: draft.workspace,
-        name: basenameOf(draft.workspace) || draft.workspace,
-      });
-    }
-    return [...byPath.values()];
-  }, [remoteWorkspaces, targetCaps?.workspace_roots, selectedTargetCatalog?.project, draft.workspace]);
-
-  function refreshTargetWorkspaces() {
-    if (!draft.target || !targetOnline) return;
-    const seq = ++wsSeq.current;
-    setLoadingWs(true);
-    setWsError('');
-    void remote
-      .peer<WorkspaceList>(draft.target, 'workspace.list', {})
-      .then((res) => {
-        if (seq !== wsSeq.current) return;
-        setRemoteWorkspaces(res?.workspaces ?? []);
-      })
-      .catch((err) => {
-        if (seq !== wsSeq.current) return;
-        setWsError(message(err));
-      })
-      .finally(() => {
-        if (seq === wsSeq.current) setLoadingWs(false);
-      });
-  }
 
   // Render locked persistent binding banner when viewing a bound conversation.
   if (bound && liveBinding) {
@@ -635,141 +823,16 @@ export function RemoteTargetBar({
 
           {targetSelected && (
             <>
-              <div className="flex min-w-0 items-center gap-1.5">
-                <Label
-                  htmlFor="controlWorkspace"
-                  className="shrink-0 text-xs font-medium text-muted-foreground"
-                >
-                  工作区
-                </Label>
-                <Popover open={wsOpen} onOpenChange={setWsOpen}>
-                  <PopoverTrigger asChild>
-                    <Button
-                      id="controlWorkspace"
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={disabled || !targetOnline}
-                      data-value={draft.workspace}
-                      title={draft.workspace || '选择或输入目标工作区'}
-                      className="h-8 min-w-[9rem] max-w-[16rem] justify-between gap-1.5 rounded-xl bg-background px-2.5 font-mono text-xs font-normal"
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                        <span className="truncate">
-                          {draft.workspace
-                            ? basenameOf(draft.workspace) || draft.workspace
-                            : '选择工作区…'}
-                        </span>
-                      </span>
-                      <ChevronDown
-                        className="size-3.5 shrink-0 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent
-                    align="start"
-                    sideOffset={6}
-                    className="w-[min(23rem,calc(100vw-20px))] rounded-2xl p-3"
-                  >
-                    <div className="mb-2 flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-foreground">
-                        {selectedTargetDevice?.alias || draft.target} · 目标工作区
-                      </span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label="刷新目标工作区列表"
-                        disabled={loadingWs}
-                        onClick={refreshTargetWorkspaces}
-                      >
-                        <RefreshCw className={cn('size-3.5', loadingWs && 'motion-safe:animate-spin')} />
-                      </Button>
-                    </div>
-                    <div className="mb-2 flex items-center gap-1.5">
-                      <Input
-                        id="controlWorkspaceInput"
-                        aria-label="输入目标机工作区路径"
-                        placeholder="输入目标机路径（由目标机解析）…"
-                        value={customPath}
-                        onChange={(e) => setCustomPath(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            const trimmed = customPath.trim();
-                            if (trimmed) {
-                              setDraft({ ...draft, workspace: trimmed });
-                              setCustomPath('');
-                              setWsOpen(false);
-                            }
-                          }
-                        }}
-                        className="h-8 font-mono text-xs"
-                      />
-                      <Button
-                        type="button"
-                        size="sm"
-                        className="h-8 shrink-0 px-2.5 text-xs"
-                        disabled={!customPath.trim()}
-                        onClick={() => {
-                          const trimmed = customPath.trim();
-                          if (!trimmed) return;
-                          setDraft({ ...draft, workspace: trimmed });
-                          setCustomPath('');
-                          setWsOpen(false);
-                        }}
-                      >
-                        采用
-                      </Button>
-                    </div>
-                    {wsError && (
-                      <p role="alert" className="mb-2 text-[11px] wrap-anywhere text-destructive">
-                        工作区列表读取失败：{wsError}（仍可手动输入路径交由目标机解析）
-                      </p>
-                    )}
-                    <div className="flex max-h-52 flex-col gap-0.5 overflow-y-auto">
-                      {loadingWs && !workspaceChoices.length && (
-                        <div className="flex items-center gap-1.5 py-3 text-xs text-muted-foreground">
-                          <LoaderCircle className="size-3.5 motion-safe:animate-spin" />
-                          <span>正在获取目标工作区…</span>
-                        </div>
-                      )}
-                      {workspaceChoices.map((item) => {
-                        const selected = item.path === draft.workspace;
-                        return (
-                          <button
-                            key={item.path}
-                            type="button"
-                            data-target-workspace={item.path}
-                            onClick={() => {
-                              setDraft({ ...draft, workspace: item.path });
-                              setWsOpen(false);
-                            }}
-                            className={cn(
-                              'flex w-full min-w-0 flex-col items-start rounded-xl px-2.5 py-1.5 text-left transition-colors',
-                              selected ? 'bg-secondary/85 text-foreground' : 'hover:bg-muted/80',
-                            )}
-                          >
-                            <span className="truncate text-xs font-medium">
-                              {item.name || basenameOf(item.path) || item.path}
-                            </span>
-                            <span className="w-full truncate font-mono text-[11px] text-muted-foreground">
-                              {item.path}
-                            </span>
-                          </button>
-                        );
-                      })}
-                      {!loadingWs && !workspaceChoices.length && (
-                        <p className="py-2 text-xs text-muted-foreground">
-                          暂无预设工作区，请在上方输入目标机目录路径。
-                        </p>
-                      )}
-                    </div>
-                  </PopoverContent>
-                </Popover>
-              </div>
+              <TargetWorkspacePicker
+                key={draft.target}
+                remote={remote}
+                draft={draft}
+                setDraft={setDraft}
+                targetDevice={selectedTargetDevice}
+                targetCatalog={selectedTargetCatalog}
+                targetOnline={targetOnline}
+                disabled={disabled}
+              />
 
               <div className="flex min-w-0 items-center gap-1.5">
                 <Label
