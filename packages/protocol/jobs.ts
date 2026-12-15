@@ -240,7 +240,14 @@ export type JobPage = {
   result: string | null;
 };
 
-export type FleetStatus = { project: string; jobs: Job[] };
+export type FileApproval = {
+  id: string;
+  binding_id: string;
+  action: string;
+  action_digest: string;
+  expires_at: number;
+};
+export type FleetStatus = { project: string; jobs: Job[]; file_approvals?: FileApproval[] };
 
 /** Resolve only at the controller. Routing and encryption always use the immutable name. */
 export function resolveDevice(devices: Device[], input: string): Device {

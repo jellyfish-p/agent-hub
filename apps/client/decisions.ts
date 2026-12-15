@@ -1,5 +1,5 @@
 import { id } from '../../packages/protocol/index.js';
-import type { Binding } from '../../packages/protocol/jobs.js';
+import type { Binding, FileApproval } from '../../packages/protocol/jobs.js';
 import { check, errorText, sha, validId } from '../../packages/storage/common.js';
 import { live, now, type Jobs } from '../../packages/storage/jobs.js';
 import type { Fields, Operation } from '../../packages/storage/operations.js';
@@ -145,6 +145,20 @@ export class Decisions {
   }
   stop(job: string) {
     for (const p of this.queue.values()) if (p.job_id === job) this.settle(p, 'interrupted');
+  }
+  // Direct file operations have no Job. Web clients fetch the frozen material
+  // only after opening a pending approval, even when its parent has exited.
+  fileApprovals(): FileApproval[] {
+    this.sweep();
+    return [...this.queue.values()]
+      .filter((p) => !p.job_id && p.state === 'pending')
+      .map(({ id, binding_id, action, action_digest, expires_at }) => ({
+        id,
+        binding_id,
+        action,
+        action_digest,
+        expires_at,
+      }));
   }
   web(action: string, args: Fields) {
     this.sweep();

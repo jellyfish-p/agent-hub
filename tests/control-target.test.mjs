@@ -93,6 +93,16 @@ test('frozen writes allow cross-account consent once, recheck conflicts and neve
   assert.deepEqual(await run(), pending);
   const [item] = await web('approval.list', { binding_id }, 'phone');
   assert.equal(item.id, pending.approval_id);
+  assert.deepEqual((await web('fleet.status', {}, 'phone')).file_approvals, [
+    {
+      id: item.id,
+      binding_id,
+      action: 'remote.write',
+      action_digest: item.action_digest,
+      expires_at: item.expires_at,
+    },
+  ]);
+  assert.equal((await host.route('tz', 'fleet.status', {})).file_approvals, undefined);
   const { action_digest } = await web('approval.get', { id: item.id }, 'phone');
   const decide = { id: item.id, action_digest, allow: true };
   await assert.rejects(host.route('tz', 'approval.decide', decide), /Web/);
@@ -101,6 +111,7 @@ test('frozen writes allow cross-account consent once, recheck conflicts and neve
     web('approval.decide', decide),
   ]);
   assert.equal(result.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.deepEqual((await web('fleet.status', {}, 'phone')).file_approvals, []);
   assert.equal(readFileSync(path, 'utf8'), 'new');
   const { sha256 } = await host.route('tz', 'remote.read', { binding_id, path });
   assert.equal((await run()).sha256, sha256);

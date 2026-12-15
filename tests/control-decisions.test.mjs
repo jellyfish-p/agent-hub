@@ -82,6 +82,19 @@ test('only disclosable material goes to server and revoked in-flight decisions c
   queue.sweep();
   assert.equal(results.filter((r) => r.status === 'interrupted').length, 3);
 });
+test('a server handoff becomes visible across Web sessions until revoked', async () => {
+  const { queue, store, write, revoke } = fixture();
+  store.reviews.submit = async () => 'needs_user';
+  const { approval_id } = write('update');
+  assert.deepEqual(queue.fileApprovals(), []);
+  await tick();
+  assert.deepEqual(
+    queue.fileApprovals().map((item) => item.id),
+    [approval_id],
+  );
+  revoke();
+  assert.deepEqual(queue.fileApprovals(), []);
+});
 test('manual material is byte-exact across pages and decisions can be claimed only once', () => {
   const { binding, write, queue, results } = fixture();
   binding.reviewer = 'user';

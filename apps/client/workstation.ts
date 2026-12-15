@@ -681,6 +681,7 @@ export class Workstation {
       case 'fleet.status':
         return {
           project: this.project,
+          ...(web && control && { file_approvals: control.decisions.fileApprovals() }),
           jobs: this.jobs
             .active()
             .filter((job) => !job.interactive)
