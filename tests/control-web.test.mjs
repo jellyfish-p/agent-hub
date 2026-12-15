@@ -625,6 +625,7 @@ test('openAndStartControlled enforces explicit allow_native_dev opt-in and verif
         goal: '',
         allowNativeDev: true,
       },
+      ...(mode === 'yolo' ? { confirmedSystemUser: 'dev' } : {}),
     });
     assert.equal(Object.hasOwn(unchangedCalls[0].args, 'allow_native_dev'), false);
     assert.deepEqual(
@@ -632,6 +633,128 @@ test('openAndStartControlled enforces explicit allow_native_dev opt-in and verif
       ['mac-a:control.open', 'tz:control.start'],
     );
   }
+});
+
+test('openAndStartControlled verifies fresh YOLO system_user before start and skips re-confirmation for verified existing binding', async () => {
+  const yoloDraft = {
+    target: 'mac-a',
+    workspace: '/Users/dev/app',
+    mode: 'yolo',
+    scope: 'full',
+    goal: 'YOLO 任务',
+  };
+  const yoloBinding = {
+    binding_id: 'f'.repeat(32),
+    orchestrator: 'tz',
+    target: 'mac-a',
+    workspace: '/Users/dev/app',
+    system_user: 'dev',
+    control_mode: 'yolo',
+    reviewer: 'none',
+    goal: 'YOLO 任务',
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+  };
+
+  // 1. Missing or blank confirmedSystemUser fails before control.open.
+  for (const confirmedSystemUser of [undefined, '', '   ']) {
+    const calls = [];
+    await assert.rejects(
+      control.openAndStartControlled({
+        remote: {
+          mutate: async (to, action, args) => {
+            calls.push({ to, action, args });
+            throw Error('must not call ' + action);
+          },
+        },
+        orchestrator: 'tz',
+        orchestratorWorkspace: '/srv/tz',
+        prompt: '运行任务',
+        model: 'sonnet',
+        effort: 'high',
+        draft: yoloDraft,
+        confirmedSystemUser,
+      }),
+      /YOLO 系统用户/,
+    );
+    assert.equal(calls.length, 0);
+  }
+
+  // 2. Exact matching system_user proceeds through control.open -> control.start.
+  const okCalls = [];
+  const started = await control.openAndStartControlled({
+    remote: {
+      mutate: async (to, action, args) => {
+        okCalls.push({ to, action, args });
+        if (action === 'control.open') return yoloBinding;
+        if (action === 'control.start') return { id: 'e'.repeat(32), state: 'running' };
+        throw Error('unexpected ' + action);
+      },
+    },
+    orchestrator: 'tz',
+    orchestratorWorkspace: '/srv/tz',
+    prompt: '运行任务',
+    model: 'sonnet',
+    effort: 'high',
+    draft: yoloDraft,
+    confirmedSystemUser: 'dev',
+  });
+  assert.equal(started.binding.system_user, 'dev');
+  assert.deepEqual(
+    okCalls.map((c) => `${c.to}:${c.action}`),
+    ['mac-a:control.open', 'tz:control.start'],
+  );
+
+  // 3. Changed or missing system_user on reply rolls back fresh binding and never calls control.start.
+  for (const returnedUser of ['root', 'dev ', '']) {
+    const mismatchCalls = [];
+    await assert.rejects(
+      control.openAndStartControlled({
+        remote: {
+          mutate: async (to, action, args) => {
+            mismatchCalls.push({ to, action, args });
+            if (action === 'control.open') return { ...yoloBinding, system_user: returnedUser };
+            if (action === 'control.revoke') return { revoked: true };
+            throw Error('must not call ' + action);
+          },
+        },
+        orchestrator: 'tz',
+        orchestratorWorkspace: '/srv/tz',
+        prompt: '运行任务',
+        model: 'sonnet',
+        effort: 'high',
+        draft: yoloDraft,
+        confirmedSystemUser: 'dev',
+      }),
+      /系统用户|YOLO/,
+    );
+    assert.deepEqual(
+      mismatchCalls.map((c) => `${c.to}:${c.action}`),
+      ['mac-a:control.open', 'mac-a:control.revoke'],
+    );
+  }
+
+  // 4. Verified existing YOLO binding starts directly without needing confirmedSystemUser.
+  const resumeCalls = [];
+  await control.openAndStartControlled({
+    remote: {
+      mutate: async (to, action, args) => {
+        resumeCalls.push({ to, action, args });
+        if (action === 'control.start') return { id: 'd'.repeat(32), state: 'running' };
+        throw Error('must not call ' + action);
+      },
+    },
+    orchestrator: 'tz',
+    orchestratorWorkspace: '/srv/tz',
+    prompt: '继续 YOLO',
+    model: 'sonnet',
+    effort: 'high',
+    parentJobId: 'e'.repeat(32),
+    existingBinding: yoloBinding,
+  });
+  assert.deepEqual(
+    resumeCalls.map((c) => `${c.to}:${c.action}`),
+    ['tz:control.start'],
+  );
 });
 
 test('openAndStartControlled queues unconfirmed rollbacks, uses chosen draft target, and never claims revoked on rollback failure', async () => {

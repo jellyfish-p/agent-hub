@@ -509,6 +509,7 @@ function incompatibleNewBindingReason(
     requiresNativeDevReply: boolean;
     wantNativeDev: boolean;
     fingerprint?: string;
+    systemUser?: string;
   },
 ): string | null {
   if (!opened || typeof opened.binding_id !== 'string' || !opened.binding_id.trim()) {
@@ -522,6 +523,14 @@ function incompatibleNewBindingReason(
   }
   if (opened.control_mode !== expected.control_mode || opened.reviewer !== expected.reviewer) {
     return '目标设备返回的执行模式或审批方式与所选设置不一致';
+  }
+  if (expected.control_mode === 'yolo') {
+    if (typeof opened.system_user !== 'string' || !opened.system_user.trim()) {
+      return '目标设备未返回有效的 YOLO 系统用户';
+    }
+    if (expected.systemUser !== undefined && opened.system_user !== expected.systemUser) {
+      return `目标设备返回的系统用户（${opened.system_user}）与已确认的 YOLO 账号（${expected.systemUser}）不一致`;
+    }
   }
   if (
     expected.reviewer === 'server' &&
@@ -554,6 +563,7 @@ export async function openAndStartControlled(params: {
   existingBinding?: Binding;
   draft?: ControlDraft;
   reviewService?: ReviewService;
+  confirmedSystemUser?: string;
 }): Promise<{ job: Job; binding: Binding }> {
   const {
     remote,
@@ -567,6 +577,7 @@ export async function openAndStartControlled(params: {
     existingBinding,
     draft,
     reviewService,
+    confirmedSystemUser,
   } = params;
 
   let binding = existingBinding;
@@ -577,6 +588,12 @@ export async function openAndStartControlled(params: {
     if (!draft) throw Error('缺少跨设备控制配置');
     bindingTarget = draft.target;
     const { control_mode, reviewer } = toBindingSpec(draft.mode, draft.scope);
+    if (
+      control_mode === 'yolo' &&
+      (typeof confirmedSystemUser !== 'string' || !confirmedSystemUser.trim())
+    ) {
+      throw Error('未确认目标设备的 YOLO 系统用户，请刷新设备状态后重试');
+    }
     const goal = defaultGoalFromPrompt(prompt, draft.goal);
     const requiresNativeDevReply = bindingSupportsNativeDev({ control_mode });
     const wantNativeDev = intendedAllowNativeDev(draft);
@@ -600,6 +617,7 @@ export async function openAndStartControlled(params: {
       requiresNativeDevReply,
       wantNativeDev,
       fingerprint: reviewService?.fingerprint,
+      systemUser: control_mode === 'yolo' ? confirmedSystemUser : undefined,
     });
     if (incompatibility) {
       const bindingId = typeof opened?.binding_id === 'string' ? opened.binding_id.trim() : '';

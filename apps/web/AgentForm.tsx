@@ -655,6 +655,9 @@ export function AgentForm({
         existingBinding,
         draft: bound ? undefined : controlDraft,
         reviewService: remoteTargetCatalog?.control_v1?.review_v1,
+        ...(!bound && controlDraft.mode === 'yolo'
+          ? { confirmedSystemUser: remoteTargetCatalog?.control_v1?.system_user }
+          : {}),
       });
       if (current()) {
         clearDraft();
@@ -1427,6 +1430,7 @@ export function AgentForm({
       </div>
       {!bound && remoteControlActive && !remoteClaudeBlocked && (
         <ModeConfirmDialog
+          key={`${controlDraft.target}\0${remoteTargetCatalog?.control_v1?.system_user ?? ''}`}
           open={confirmOpen}
           onOpenChange={setConfirmOpen}
           draft={controlDraft}
