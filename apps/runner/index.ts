@@ -153,6 +153,11 @@ async function supervise(root: string, jid: string) {
     signal: abort.signal,
     emit,
     publish,
+    activity: (entry) => {
+      jobs.recordActivity(jid, entry);
+      const recent = (status.activity ?? []).filter((item) => item.tool_use_id !== entry.tool_use_id);
+      publish({ activity: [...recent.slice(-7), entry] });
+    },
     recordInput: (text) => jobs.conversations.input(jid, text, now()),
     approve: spec.web ? (request, signal) => approvals.request(request, signal) : undefined,
     started: (pid) => {

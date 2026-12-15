@@ -13,6 +13,7 @@ import {
 } from './runtime.js';
 import { Output } from './stream.js';
 import { AgentUsage } from './usage.js';
+import { Activity } from './activity.js';
 import { checkRemoteInit, hubTools } from './strictRemote.js';
 import { review } from './nativePermissions.js';
 
@@ -33,6 +34,8 @@ export function claude(spec: AgentSpec, args: string[], hooks: AgentHooks) {
       const outstanding = new Map<string, Pending | null>();
       const controls = new Map<string, AbortController>();
       const receipts = new Receipts(hooks);
+      const activity =
+        spec.remote_mcp && hooks.activity ? new Activity(spec.remote_mcp, hooks.activity) : undefined;
       const out = new Output(hooks, '\n\n');
       const usage = new AgentUsage(hooks);
       let verified = !spec.remote_mcp;
@@ -155,6 +158,7 @@ export function claude(spec: AgentSpec, args: string[], hooks: AgentHooks) {
         }
         if (['assistant', 'stream_event', 'result'].includes(record.type))
           check(verified, 'Missing Claude tool verification');
+        if (verified) activity?.observe(record);
         usage.observe('claude', record);
         const lifecycle = record.type === 'command_lifecycle';
         if (lifecycle || (record.type === 'user' && record.isReplay)) {
@@ -221,6 +225,7 @@ export function claude(spec: AgentSpec, args: string[], hooks: AgentHooks) {
       } finally {
         for (const pending of controls.values()) pending.abort();
         receipts.close();
+        activity?.close();
       }
     },
   );

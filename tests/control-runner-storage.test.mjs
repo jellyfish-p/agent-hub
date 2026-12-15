@@ -69,3 +69,21 @@ test('tail_lines scans rotated logs, respects the final newline and preserves ab
   assert.throws(() => jobs.read(id, 0, 0), /tail_lines/);
   assert.throws(() => jobs.read(id, 0, 1.5), /tail_lines/);
 });
+
+test('timeline cursors skip other conversations and survive reconnects', (t) => {
+  const { jobs, add } = fixture(t);
+  const a = add(),
+    b = add();
+  for (let i = 0; i < 110; i++) {
+    jobs.recordActivity(a.id, { tool_use_id: String(i), tool: 'remote_read', state: 'running', at: i });
+    jobs.recordActivity(b.id, { tool_use_id: 'other', tool: 'remote_read', state: 'running', at: i });
+  }
+  const first = jobs.activity(a.id);
+  assert.equal(first.items.length, 100);
+  assert.equal(first.more, true);
+  const next = jobs.activity(a.id, first.cursor);
+  assert.equal(next.items.length, 10);
+  assert.equal(next.more, false);
+  assert.equal(next.items[0].tool_use_id, '100');
+  assert.equal(jobs.activity(a.id, next.cursor).cursor, next.cursor);
+});

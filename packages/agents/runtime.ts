@@ -2,7 +2,7 @@ import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { check } from '../storage/common.js';
 import { bounded } from '../storage/files.js';
 import type { RemoteMcp } from './strictRemote.js';
-import type { Speed } from '../protocol/jobs.js';
+import type { Speed, ToolActivity } from '../protocol/jobs.js';
 import type { Readable, Writable } from 'node:stream';
 
 export { check };
@@ -48,6 +48,7 @@ export interface AgentHooks {
   emit(text: string): void;
   started(pid: number): void;
   publish(fields: Fields): void;
+  activity?(entry: ToolActivity): void;
   recordInput?(text: string): void;
   approve?(request: { title: string; detail: string }, signal?: AbortSignal): Promise<boolean>;
   onSteer(handler: (request: Steer) => Promise<Delivery>): void;

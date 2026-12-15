@@ -9,6 +9,7 @@ import {
   active as live,
   type Job as Status,
   type JobPage,
+  type ToolActivity,
   type QuotaWindow,
   type UsageDay,
   type UsagePeriod,
@@ -44,6 +45,10 @@ export class Jobs {
         agent TEXT NOT NULL, label TEXT NOT NULL, observed REAL NOT NULL, snapshot TEXT NOT NULL,
         PRIMARY KEY (agent, label)
       );
+      CREATE TABLE IF NOT EXISTS tool_activity (
+        seq INTEGER PRIMARY KEY, job TEXT NOT NULL, event TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS by_tool_job ON tool_activity(job,seq);
       CREATE TABLE IF NOT EXISTS received (id TEXT PRIMARY KEY, expires INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS by_expiry ON received(expires);`);
     this.conversations = new Conversations(this.db);
@@ -120,6 +125,9 @@ export class Jobs {
       s.state = 'interrupted';
       delete s.approval_id;
       delete s.reviewing;
+      for (const entry of s.activity ?? []) {
+        if (entry.state === 'running') entry.state = 'unknown';
+      }
       s.version = id();
       s.ended = now();
       s.can_steer = false;
@@ -192,6 +200,21 @@ export class Jobs {
         const { files, ...status } = this.current(r);
         return status;
       });
+  }
+  recordActivity(jid: string, event: ToolActivity) {
+    this.db
+      .prepare('INSERT INTO tool_activity(job,event) VALUES(?,?)')
+      .run(validId(jid), JSON.stringify(event));
+  }
+  activity(jid: string, cursor = 0) {
+    check(Number.isSafeInteger(cursor) && cursor >= 0, 'Invalid activity cursor');
+    const rows = this.db
+      .prepare('SELECT seq,event FROM tool_activity WHERE job=? AND seq>? ORDER BY seq LIMIT 101')
+      .all(validId(jid), cursor);
+    const more = rows.length > 100;
+    if (more) rows.pop();
+    const items = rows.map((row) => JSON.parse(String(row.event)) as ToolActivity);
+    return { items, cursor: Number(rows.at(-1)?.seq ?? cursor), more };
   }
   usageDays(periods: UsagePeriod[]): UsageDay[] {
     check(Array.isArray(periods) && periods.length === 7, 'Expected seven calendar days');

@@ -144,3 +144,51 @@ test('unsupported CLI, unverified tool sets and local attachments fail closed', 
     await assert.rejects(run(), /tool set|tool verification/);
   }
 });
+
+test('parallel tool results correlate by ID and retain no inputs, raw outputs or replayed arguments', async () => {
+  const { Activity } = await import('../dist/packages/agents/activity.js');
+  const timeline = [];
+  const activity = new Activity({ tools: ['remote_read', 'agent_spawn'] }, (event) =>
+    timeline.push(event),
+  );
+  const start = (id, tool) => ({
+    type: 'tool_use',
+    id,
+    name: 'mcp__hub__' + tool,
+    input: { token: 'SECRET' },
+  });
+  const finish = (tool_use_id, is_error = false) => ({
+    type: 'tool_result',
+    tool_use_id,
+    is_error,
+    content: 'SECRET',
+  });
+  const send = (type, ...content) => activity.observe({ type, message: { content } });
+  const read = start('one', 'remote_read');
+  activity.observe({
+    type: 'stream_event',
+    event: { type: 'content_block_start', content_block: read },
+  });
+  send(
+    'assistant',
+    read,
+    start('two', 'agent_spawn'),
+    start('three', 'remote_read'),
+    start('other', 'SECRET'),
+  );
+  send('user', finish('two'), finish('one', true), finish('unknown'));
+  activity.close();
+  assert.deepEqual(
+    timeline.map(({ tool_use_id, tool, state }) => [tool_use_id, tool, state]),
+    [
+      ['one', 'remote_read', 'running'],
+      ['two', 'agent_spawn', 'running'],
+      ['three', 'remote_read', 'running'],
+      ['two', 'agent_spawn', 'done'],
+      ['one', 'remote_read', 'failed'],
+      ['unknown', 'unknown', 'unknown'],
+      ['three', 'remote_read', 'unknown'],
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(timeline), /SECRET/);
+});
