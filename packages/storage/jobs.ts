@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, openSync, readSync, closeSync, fstatSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { id } from '../protocol/index.js';
-import { boundedItems, Conversations, jobSummary } from './conversations.js';
+import { boundedItems, Conversations, frameBudget, jobSummary } from './conversations.js';
 import { check, directory, validId } from './common.js';
 
 import {
@@ -285,7 +285,7 @@ export class Jobs {
       }));
   }
   shells(owner: string, workspace?: string) {
-    return this.db
+    const rows = this.db
       .prepare(
         `SELECT status,stop FROM jobs
         WHERE kind='terminal' AND json_extract(status,'$.interactive')=1
@@ -295,6 +295,7 @@ export class Jobs {
       )
       .all(owner, workspace ?? null, workspace ?? null)
       .map((row) => this.current(row));
+    return boundedItems(rows, 100);
   }
   // Search backwards across the retained segments. A trailing newline terminates
   // the last line, and a segment boundary is not itself a line break.
@@ -344,7 +345,23 @@ export class Jobs {
     try {
       const buf = Buffer.allocUnsafe(96000);
       let n = readSync(fd, buf, 0, buf.length, offset - segment);
-      const more = segment < current || offset + n < segment + fstatSync(fd).size;
+      let more = segment < current || offset + n < segment + fstatSync(fd).size;
+      // A final answer is returned on every completed page. Escape-heavy logs
+      // and answers can each fit independently yet exceed a frame together.
+      const result = status.state === 'done' ? this.result(jid) : null;
+      let detail = status;
+      const remaining = () =>
+        frameBudget - Buffer.byteLength(JSON.stringify({ status: detail, result })) - 128;
+      let room = remaining();
+      if (room < 32) {
+        detail = jobSummary(status);
+        room = remaining();
+      }
+      check(room >= 32, 'Job metadata too large');
+      if (6 * n > room && Buffer.byteLength(JSON.stringify(buf.toString('utf8', 0, n))) > room) {
+        n = Math.floor(room / 6);
+        more = true;
+      }
       // Keep a partial UTF-8 sequence on the next page. Offsets count bytes, not UTF-16 units.
       if (n && (more || live(status.state))) {
         let start = n - 1;
@@ -354,12 +371,12 @@ export class Jobs {
         if (n - start < width) n = start;
       }
       return {
-        status,
+        status: detail,
         ...(truncated && { truncated }),
         output: buf.toString('utf8', 0, n),
         offset: offset + n,
         more,
-        result: status.state === 'done' ? this.result(jid) : null,
+        result,
       };
     } finally {
       closeSync(fd);

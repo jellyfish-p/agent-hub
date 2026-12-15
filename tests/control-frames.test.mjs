@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -99,4 +99,31 @@ test('byte-limited job and activity cursors resume at the last item actually sen
     [...first.items, ...last.items].map((e) => e.at),
     Array.from({ length: 100 }, (_, i) => i),
   );
+});
+
+test('escaped logs and final answers share a frame budget without dropping or replaying UTF-8', async (t) => {
+  const { jobs, add } = fixture(t);
+  const job = add({ remote_target: { binding_id: id(), target: 'mac', goal: '目'.repeat(2048) } });
+  const result = '\x1b'.repeat(60000);
+  const text = '\x1b'.repeat(96000) + '中🧪\x1b'.repeat(21000);
+  jobs.save(job, undefined, result);
+  writeFileSync(jobs.log(job.id), text);
+  let offset = 0,
+    output = '';
+  for (;;) {
+    const page = jobs.read(job.id, offset);
+    await fits(page);
+    assert.equal(page.result, result);
+    assert.equal(page.status.remote_target.goal, job.remote_target.goal);
+    assert.ok(page.offset > offset);
+    output += page.output;
+    offset = page.offset;
+    assert.equal(offset, Buffer.byteLength(output));
+    if (!page.more) break;
+  }
+  assert.equal(output, text);
+  writeFileSync(jobs.log(job.id), 'a'.repeat(96000));
+  const plain = jobs.read(job.id);
+  assert.equal(plain.output.length, 96000);
+  assert.equal(plain.more, false);
 });
