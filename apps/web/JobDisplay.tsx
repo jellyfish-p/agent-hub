@@ -1,5 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowRightLeft, Bot, Copy, MonitorOff, Plus, Square } from 'lucide-react';
+import {
+  Activity,
+  ArrowDown,
+  ArrowRightLeft,
+  Bot,
+  Copy,
+  MonitorOff,
+  PanelRight,
+  Plus,
+  ShieldAlert,
+  Square,
+} from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
@@ -31,6 +42,9 @@ type Props = {
   hasWorkspaceHistory?: boolean;
   workspace?: string;
   defaultProject?: string;
+  pendingRemoteApprovals?: number;
+  runningRemoteChildren?: number;
+  onOpenControlPanel?: (tab?: 'jobs' | 'approvals' | 'activity' | 'git') => void;
   onChange: (job: Job) => void;
   fresh: () => void;
 };
@@ -54,6 +68,9 @@ export function JobDisplay({
   hasWorkspaceHistory = false,
   workspace,
   defaultProject,
+  pendingRemoteApprovals = 0,
+  runningRemoteChildren = 0,
+  onOpenControlPanel,
   onChange,
   fresh,
 }: Props) {
@@ -178,11 +195,14 @@ export function JobDisplay({
     );
   }
   const isCommand = job.kind === 'terminal' && !job.interactive;
-  const state = job.approval_id
-    ? '等待审批'
-    : job.streaming && job.state === 'running'
-      ? '实时输出'
-      : labels[job.state];
+  const state = job.reviewing
+    ? '代审中'
+    : job.approval_id
+      ? '等待审批'
+      : job.streaming && job.state === 'running'
+        ? '实时输出'
+        : labels[job.state];
+  const latestActivity = job.activity?.length ? job.activity[job.activity.length - 1] : undefined;
   return (
     <>
       <div className="flex min-w-0 items-center gap-2">
@@ -273,12 +293,70 @@ export function JobDisplay({
             目录 {basenameOf(job.workspace)}
           </span>
         )}
+        {job.review && (
+          <Badge variant="secondary" className="text-[11px]">
+            只读 Review
+          </Badge>
+        )}
+        {job.run_limit_exceeded && (
+          <Badge variant="destructive" className="text-[11px]">
+            已达运行时间上限
+          </Badge>
+        )}
         {job.kind === 'agent' && (
           <span className="line-clamp-2 basis-full text-primary sm:basis-auto" title={settingsText(job)}>
             {settingsText(job)}
           </span>
         )}
       </div>
+      {job.remote_target && (pendingRemoteApprovals > 0 || latestActivity) && (
+        <div
+          id="remoteProgressStrip"
+          className="flex min-w-0 flex-wrap items-center gap-2 rounded-xl border border-border/80 bg-sidebar/50 px-2.5 py-1.5 text-xs"
+        >
+          {pendingRemoteApprovals > 0 && (
+            <button
+              type="button"
+              id="inlinePendingApprovalButton"
+              onClick={() => onOpenControlPanel?.('approvals')}
+              className="inline-flex items-center gap-1.5 rounded-full bg-amber-600 px-2.5 py-0.5 text-[11px] font-medium text-white transition-colors hover:bg-amber-700"
+            >
+              <ShieldAlert className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>目标机有 {pendingRemoteApprovals} 项操作待审批 · 去处理</span>
+            </button>
+          )}
+          {latestActivity && (
+            <button
+              type="button"
+              onClick={() => onOpenControlPanel?.('activity')}
+              className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+            >
+              <Activity className="size-3.5 shrink-0 text-accent-foreground" aria-hidden="true" />
+              <span className="truncate font-mono">{latestActivity.tool}</span>
+              <span className="shrink-0">
+                ·{' '}
+                {latestActivity.state === 'running'
+                  ? '执行中'
+                  : latestActivity.state === 'done'
+                    ? '完成'
+                    : latestActivity.state === 'failed'
+                      ? '失败'
+                      : '结果未知'}
+              </span>
+            </button>
+          )}
+          {runningRemoteChildren > 0 && (
+            <button
+              type="button"
+              onClick={() => onOpenControlPanel?.('jobs')}
+              className="ml-auto inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-accent-foreground hover:underline"
+            >
+              <PanelRight className="size-3" aria-hidden="true" />
+              <span>{runningRemoteChildren} 个子任务运行中</span>
+            </button>
+          )}
+        </div>
+      )}
       <TokenUsageBar job={job} />
       <HubConversationContext
         session={session}

@@ -4,6 +4,16 @@ import { usePageNavigation, workspacePath } from './routes';
 import { type Receipt, type Remote } from '../../packages/protocol/remote.js';
 import { JobDisplay } from './JobDisplay';
 import { AgentForm } from './AgentForm';
+import { ControlPanel, type ControlPanelCounts, type ControlPanelTab } from './ControlPanel';
+import {
+  canWebApproveJob,
+  defaultControlDraft,
+  revokeBindingSafe,
+  verifyBindingWithCatalog,
+  type ApprovalSummary,
+  type BindingVerification,
+  type ControlDraft,
+} from './control';
 import { ConversationRail } from './ConversationRail';
 import { freshDraftKey, useDrafts, type WorkspaceMemory } from './drafts';
 import { Files } from './Files';
@@ -12,6 +22,7 @@ import { useFleet } from './fleet';
 import { NativeConversationView } from './NativeConversationView';
 import {
   labels,
+  live,
   settingsText,
   message,
   type Catalog,
@@ -57,6 +68,7 @@ const tabs = [
   ['files', '文件', FileBox],
 ] as const;
 const wideScreen = window.matchMedia('(min-width: 900px)');
+const panelScreen = window.matchMedia('(min-width: 1120px)');
 const smScreen = window.matchMedia('(min-width: 640px)');
 
 type Props = {
@@ -92,17 +104,32 @@ export function Workspace({
   const { pathname } = useLocation();
   const [drawer, setDrawer] = useState(false);
   const [wide, setWide] = useState(wideScreen.matches);
+  const [panelWide, setPanelWide] = useState(panelScreen.matches);
   const [sm, setSm] = useState(smScreen.matches);
+  const [controlDrawer, setControlDrawer] = useState(false);
+  const [panelCollapsed, setPanelCollapsed] = useState(false);
+  const [panelTab, setPanelTab] = useState<ControlPanelTab>('jobs');
+  const [panelCounts, setPanelCounts] = useState<ControlPanelCounts>({
+    pendingApprovals: 0,
+    reviewingApprovals: 0,
+    runningChildren: 0,
+  });
   useEffect(() => {
     const resize = () => {
       setWide(wideScreen.matches);
       setDrawer(false);
     };
+    const resizePanel = () => {
+      setPanelWide(panelScreen.matches);
+      if (panelScreen.matches) setControlDrawer(false);
+    };
     const resizeSm = () => setSm(smScreen.matches);
     wideScreen.addEventListener('change', resize);
+    panelScreen.addEventListener('change', resizePanel);
     smScreen.addEventListener('change', resizeSm);
     return () => {
       wideScreen.removeEventListener('change', resize);
+      panelScreen.removeEventListener('change', resizePanel);
       smScreen.removeEventListener('change', resizeSm);
     };
   }, []);
@@ -131,6 +158,8 @@ export function Workspace({
     setMentionMode,
     directPick,
     setDirectPick,
+    controlDraft,
+    setControlDraft,
     selection,
     setSelection,
     clearDraft,
@@ -150,9 +179,7 @@ export function Workspace({
   const hasApproval = fleet.devices.some(
     (device) =>
       device.online &&
-      fleet
-        .status(device.name)
-        ?.jobs.some((item) => item.owner === remote.cfg.name && !!item.approval_id),
+      fleet.status(device.name)?.jobs.some((item) => canWebApproveJob(item, remote.cfg.name)),
   );
   const selected = devices.find((device) => device.name === target);
   const displayName = selected?.alias || target;
@@ -181,6 +208,163 @@ export function Workspace({
   const currentJob = terminal ? shell : job;
   const history = (terminal ? windows : rows).map((row) =>
     currentJob?.id === row.id ? currentJob : row,
+  );
+
+  // Linked remote binding verification & revoke management
+  const remoteSnapshot = job?.remote_target;
+  const remoteTargetDevice = remoteSnapshot
+    ? devices.find((d) => d.name === remoteSnapshot.target)
+    : undefined;
+  const remoteTargetOnline = connected && Boolean(remoteTargetDevice?.online);
+  const [bindingVerification, setBindingVerification] = useState<BindingVerification>({
+    status: 'verifying',
+  });
+  const [verifyTick, setVerifyTick] = useState(0);
+  const [revokingBinding, setRevokingBinding] = useState(false);
+  const unconfirmedRevokes = useRef<Set<string>>(new Set());
+
+  const bindingId = remoteSnapshot?.binding_id ?? '';
+  const bindingTarget = remoteSnapshot?.target ?? '';
+
+  useEffect(() => {
+    if (!remoteSnapshot) {
+      setBindingVerification({ status: 'verifying' });
+      setPanelCounts({ pendingApprovals: 0, reviewingApprovals: 0, runningChildren: 0 });
+      setControlDrawer(false);
+      return;
+    }
+    if (!remoteTargetOnline) {
+      if (unconfirmedRevokes.current.has(remoteSnapshot.binding_id)) {
+        setBindingVerification({
+          status: 'revoke_unconfirmed',
+          binding: remoteSnapshot,
+          reason: '目标设备离线，绑定撤销尚未确认，恢复连接后将自动核对',
+        });
+      } else {
+        setBindingVerification({
+          status: 'offline',
+          binding: remoteSnapshot,
+          reason: '目标设备离线，已暂停新操作，恢复在线后将自动核验绑定状态',
+        });
+      }
+      return;
+    }
+    let cancelled = false;
+    setBindingVerification((prev) =>
+      prev.binding?.binding_id === remoteSnapshot.binding_id && prev.status === 'valid'
+        ? prev
+        : { status: 'verifying', binding: remoteSnapshot },
+    );
+    void verifyBindingWithCatalog(remote, remoteSnapshot).then((result) => {
+      if (cancelled) return;
+      if (unconfirmedRevokes.current.has(remoteSnapshot.binding_id)) {
+        if (result.status === 'valid') {
+          setBindingVerification({
+            status: 'revoke_unconfirmed',
+            binding: result.binding,
+            reason: '目标机已恢复连接，但此绑定仍处于有效状态，请点击「重试解除」确认撤销',
+          });
+          return;
+        }
+        unconfirmedRevokes.current.delete(remoteSnapshot.binding_id);
+        setBindingVerification({
+          status: 'revoked',
+          binding: remoteSnapshot,
+          reason: '已核对：目标设备上的绑定已失效或已解除',
+        });
+        return;
+      }
+      setBindingVerification(result);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bindingId, bindingTarget, remoteTargetOnline, remote, verifyTick]);
+
+  const showDesktopControlPanel = Boolean(
+    remoteSnapshot && tab === 'agent' && panelWide && !panelCollapsed,
+  );
+  const controlPanelMounted =
+    Boolean(remoteSnapshot && tab === 'agent') &&
+    (showDesktopControlPanel || (!panelWide && controlDrawer));
+
+  // Keep approval and running child counts fresh even when the control panel is collapsed or closed.
+  useEffect(() => {
+    if (!remoteSnapshot || !remoteTargetOnline || controlPanelMounted) return;
+    return watch(
+      async (signal) => {
+        const [approvals, children] = await Promise.all([
+          remote
+            .peer<ApprovalSummary[]>(remoteSnapshot.target, 'approval.list', {
+              binding_id: remoteSnapshot.binding_id,
+            })
+            .catch(() => []),
+          remote
+            .peer<Job[]>(remoteSnapshot.target, 'job.list', {
+              binding_id: remoteSnapshot.binding_id,
+            })
+            .catch(() => []),
+        ]);
+        if (signal.aborted) return;
+        setPanelCounts({
+          pendingApprovals: approvals.filter((a) => a.state === 'pending').length,
+          reviewingApprovals: approvals.filter((a) => a.state === 'reviewing').length,
+          runningChildren: children.filter((c) => live(c)).length,
+        });
+        return 3000;
+      },
+      () => {},
+    );
+  }, [remoteSnapshot, remoteTargetOnline, controlPanelMounted, remote]);
+
+  const handleOpenControlPanel = useCallback(
+    (nextTab?: ControlPanelTab) => {
+      if (nextTab) setPanelTab(nextTab);
+      if (panelWide) setPanelCollapsed(false);
+      else setControlDrawer(true);
+    },
+    [panelWide],
+  );
+
+  const handleRevokeBinding = useCallback(async () => {
+    if (!remoteSnapshot || revokingBinding) return;
+    setRevokingBinding(true);
+    try {
+      const outcome = await revokeBindingSafe(remote, remoteSnapshot, remoteTargetOnline);
+      if (outcome.status === 'revoked') {
+        unconfirmedRevokes.current.delete(remoteSnapshot.binding_id);
+        setBindingVerification({
+          status: 'revoked',
+          binding: remoteSnapshot,
+          reason: '已解除绑定，不再接受新操作；已启动的子任务仍可在联动面板中查看与停止',
+        });
+        toast('已解除跨设备绑定');
+      } else {
+        unconfirmedRevokes.current.add(remoteSnapshot.binding_id);
+        setBindingVerification({
+          status: 'revoke_unconfirmed',
+          binding: remoteSnapshot,
+          reason: outcome.error || '撤销尚未确认，目标恢复连接后将自动核对',
+        });
+        toast(outcome.error || '绑定撤销尚未确认');
+      }
+    } finally {
+      setRevokingBinding(false);
+    }
+  }, [remoteSnapshot, revokingBinding, remote, remoteTargetOnline, toast]);
+
+  const handleReauthorizeBinding = useCallback(
+    (seed: Pick<ControlDraft, 'target' | 'workspace'>) => {
+      select();
+      setControlDraft({
+        ...defaultControlDraft(),
+        target: seed.target,
+        workspace: seed.workspace,
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [setControlDraft],
   );
 
   // Reset lookup and mobile drawer on path changes (including Back/Forward).
@@ -297,6 +481,12 @@ export function Workspace({
     visit(next, next === 'terminal' ? shell?.id : job?.id);
   }
   function attach(receipt: Receipt) {
+    if (
+      job?.remote_target ||
+      (!job && !nativeConv && selection?.agent === 'claude' && controlDraft.target)
+    ) {
+      return toast('跨设备严格远程模式下不支持添加本机附件');
+    }
     const freshKey = freshDraftKey(activeWorkspace, defaultProject);
     const files =
       job?.kind === 'terminal'
@@ -639,75 +829,145 @@ export function Workspace({
           ) : (
             <>
               {/* Keep the same log node and byte offset while browsing files. */}
-              <TabsContent value="agent" forceMount hidden={tab !== 'agent'} className="flex min-h-full">
-                <section
-                  id="jobsView"
+              <TabsContent
+                value="agent"
+                forceMount
+                hidden={tab !== 'agent'}
+                className={cn('flex min-h-full', showDesktopControlPanel && 'h-full overflow-hidden')}
+              >
+                <div
                   className={cn(
-                    'mx-auto flex min-w-0 w-full max-w-5xl flex-col',
-                    hasActiveThread
-                      ? 'gap-1.5 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:gap-2 sm:px-8 sm:pt-3.5 sm:pb-3.5'
-                      : 'gap-2 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:gap-3 sm:px-8 sm:pt-6 sm:pb-6',
+                    'flex min-w-0 flex-1',
+                    showDesktopControlPanel && 'min-h-0 overflow-y-auto overscroll-contain',
                   )}
                 >
-                  {!job && hasWorkspaceHistory && nativeConv ? (
-                    <NativeConversationView
-                      key={`${nativeConv.workspace}:${nativeConv.source}:${nativeConv.id}`}
-                      session={session}
-                      conversation={nativeConv}
-                      defaultProject={defaultProject}
-                      fresh={() => select()}
-                      onPageMeta={seedNativeSelection}
-                    />
-                  ) : (
-                    <JobDisplay
-                      key={job?.id ?? ''}
+                  <section
+                    id="jobsView"
+                    className={cn(
+                      'mx-auto flex min-w-0 w-full max-w-5xl flex-col',
+                      hasActiveThread
+                        ? 'gap-1.5 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:gap-2 sm:px-8 sm:pt-3.5 sm:pb-3.5'
+                        : 'gap-2 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:gap-3 sm:px-8 sm:pt-6 sm:pb-6',
+                    )}
+                  >
+                    {!job && hasWorkspaceHistory && nativeConv ? (
+                      <NativeConversationView
+                        key={`${nativeConv.workspace}:${nativeConv.source}:${nativeConv.id}`}
+                        session={session}
+                        conversation={nativeConv}
+                        defaultProject={defaultProject}
+                        fresh={() => select()}
+                        onPageMeta={seedNativeSelection}
+                      />
+                    ) : (
+                      <JobDisplay
+                        key={job?.id ?? ''}
+                        session={session}
+                        job={job}
+                        displayName={displayName}
+                        tab={tab}
+                        hasWorkspaceHistory={hasWorkspaceHistory}
+                        workspace={activeWorkspace}
+                        defaultProject={defaultProject}
+                        pendingRemoteApprovals={panelCounts.pendingApprovals}
+                        runningRemoteChildren={panelCounts.runningChildren}
+                        onOpenControlPanel={handleOpenControlPanel}
+                        onChange={updateJob}
+                        fresh={() => select()}
+                      />
+                    )}
+                    {job?.kind !== 'terminal' && (
+                      <AgentForm
+                        key={
+                          'form-' +
+                          (job?.id ??
+                            (hasWorkspaceHistory && nativeConv
+                              ? `native:${nativeConv.source}:${nativeConv.id}`
+                              : freshDraftKey(activeWorkspace, defaultProject)))
+                        }
+                        session={session}
+                        hidden={tab !== 'agent'}
+                        catalog={catalog}
+                        job={job}
+                        hasWorkspaceHistory={hasWorkspaceHistory}
+                        workspace={activeWorkspace}
+                        nativeConv={hasWorkspaceHistory ? nativeConv : undefined}
+                        onNativeContinued={handleNativeContinued}
+                        selection={selection}
+                        setSelection={(s) => {
+                          if (job && job.agent !== s.agent) select();
+                          setSelection(s);
+                        }}
+                        attachments={attachments}
+                        setAttachments={setAttachments}
+                        prompt={prompt}
+                        setPrompt={setPrompt}
+                        guard={guard}
+                        select={select}
+                        directPick={directPick}
+                        setDirectPick={setDirectPick}
+                        mentionMode={mentionMode}
+                        setMentionMode={setMentionMode}
+                        controlDraft={controlDraft}
+                        setControlDraft={setControlDraft}
+                        bindingVerification={remoteSnapshot ? bindingVerification : undefined}
+                        revokingBinding={revokingBinding}
+                        pendingApprovalsCount={panelCounts.pendingApprovals}
+                        runningChildrenCount={panelCounts.runningChildren}
+                        showControlDrawerTrigger={Boolean(remoteSnapshot && !showDesktopControlPanel)}
+                        onOpenControlPanel={() => handleOpenControlPanel()}
+                        onRevokeBinding={() => void handleRevokeBinding()}
+                        onReauthorizeBinding={handleReauthorizeBinding}
+                        onRetryVerifyBinding={() => setVerifyTick((n) => n + 1)}
+                        clearDraft={clearDraft}
+                      />
+                    )}
+                  </section>
+                </div>
+
+                {showDesktopControlPanel && job?.remote_target && (
+                  <div className="h-full w-[24rem] shrink-0 border-l xl:w-[27rem]">
+                    <ControlPanel
                       session={session}
                       job={job}
-                      displayName={displayName}
-                      tab={tab}
-                      hasWorkspaceHistory={hasWorkspaceHistory}
-                      workspace={activeWorkspace}
-                      defaultProject={defaultProject}
-                      onChange={updateJob}
-                      fresh={() => select()}
+                      verification={bindingVerification}
+                      revoking={revokingBinding}
+                      activeTab={panelTab}
+                      onTabChange={setPanelTab}
+                      onRevoke={() => void handleRevokeBinding()}
+                      onRetryVerify={() => setVerifyTick((n) => n + 1)}
+                      onCountsChange={setPanelCounts}
+                      onClose={() => setPanelCollapsed(true)}
                     />
-                  )}
-                  {job?.kind !== 'terminal' && (
-                    <AgentForm
-                      key={
-                        'form-' +
-                        (job?.id ??
-                          (hasWorkspaceHistory && nativeConv
-                            ? `native:${nativeConv.source}:${nativeConv.id}`
-                            : freshDraftKey(activeWorkspace, defaultProject)))
-                      }
-                      session={session}
-                      hidden={tab !== 'agent'}
-                      catalog={catalog}
-                      job={job}
-                      hasWorkspaceHistory={hasWorkspaceHistory}
-                      workspace={activeWorkspace}
-                      nativeConv={hasWorkspaceHistory ? nativeConv : undefined}
-                      onNativeContinued={handleNativeContinued}
-                      selection={selection}
-                      setSelection={(s) => {
-                        if (job && job.agent !== s.agent) select();
-                        setSelection(s);
-                      }}
-                      attachments={attachments}
-                      setAttachments={setAttachments}
-                      prompt={prompt}
-                      setPrompt={setPrompt}
-                      guard={guard}
-                      select={select}
-                      directPick={directPick}
-                      setDirectPick={setDirectPick}
-                      mentionMode={mentionMode}
-                      setMentionMode={setMentionMode}
-                      clearDraft={clearDraft}
-                    />
-                  )}
-                </section>
+                  </div>
+                )}
+
+                {remoteSnapshot && !panelWide && job?.remote_target && (
+                  <Sheet open={controlDrawer} onOpenChange={setControlDrawer}>
+                    <SheetContent
+                      side="right"
+                      showCloseButton={false}
+                      className="gap-0 p-0 data-[side=right]:w-[min(94vw,26rem)] data-[side=right]:sm:max-w-md"
+                    >
+                      <SheetTitle className="sr-only">跨设备联动控制面板</SheetTitle>
+                      <SheetDescription className="sr-only">
+                        查看目标机子任务、审批队列、工具时间线与 Git 变更
+                      </SheetDescription>
+                      <ControlPanel
+                        session={session}
+                        job={job}
+                        verification={bindingVerification}
+                        revoking={revokingBinding}
+                        activeTab={panelTab}
+                        onTabChange={setPanelTab}
+                        onRevoke={() => void handleRevokeBinding()}
+                        onRetryVerify={() => setVerifyTick((n) => n + 1)}
+                        onCountsChange={setPanelCounts}
+                        onClose={() => setControlDrawer(false)}
+                      />
+                    </SheetContent>
+                  </Sheet>
+                )}
               </TabsContent>
               <TabsContent value="terminal" className="h-full min-h-56">
                 <ShellView
