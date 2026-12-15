@@ -1,12 +1,24 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, LoaderCircle, Lock, Plus, X } from 'lucide-react';
+import { AlertCircle, ArrowUp, LoaderCircle, Lock, Plus, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui/input-group';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import { MAX_FILE } from '../../packages/protocol/index.js';
+import { UnknownOperation } from '../../packages/protocol/remote.js';
 import { selectionFor, selectionDetails, refreshSelection, type Selection } from './agentSelection';
+import {
+  defaultControlDraft,
+  formatUnknownOperationHint,
+  needsModeConfirmation,
+  openAndStartControlled,
+  sanitizeControlDraft,
+  showRemoteControlBar,
+  validateControlStart,
+  type BindingVerification,
+  type ControlDraft,
+} from './control';
 import type { DirectPick } from './drafts';
 import { Choice } from './Choice';
 import { FilePicker } from './FilePicker';
@@ -19,6 +31,7 @@ import { mentionQuery, parseMentions, referencePrompt, type Mention } from './me
 import { ModelPicker } from './ModelPicker';
 import { PermissionPicker } from './PermissionPicker';
 import { QuotaStrip } from './QuotaStrip';
+import { ModeConfirmDialog, RemoteTargetBar } from './RemoteTargetBar';
 import {
   live,
   message,
@@ -89,6 +102,17 @@ type Props = {
   setDirectPick: (pick: DirectPick | undefined) => void;
   mentionMode: 'auto' | 'direct' | 'reference';
   setMentionMode: (value: 'auto' | 'direct' | 'reference') => void;
+  controlDraft?: ControlDraft;
+  setControlDraft?: (next: ControlDraft) => void;
+  bindingVerification?: BindingVerification;
+  revokingBinding?: boolean;
+  pendingApprovalsCount?: number;
+  runningChildrenCount?: number;
+  showControlDrawerTrigger?: boolean;
+  onOpenControlPanel?: () => void;
+  onRevokeBinding?: () => void;
+  onReauthorizeBinding?: (seed: Pick<ControlDraft, 'target' | 'workspace'>) => void;
+  onRetryVerifyBinding?: () => void;
   guard: () => () => boolean;
   select: (next: Job) => void;
   clearDraft: () => void;
@@ -114,6 +138,17 @@ export function AgentForm({
   setDirectPick,
   mentionMode,
   setMentionMode,
+  controlDraft: externalControlDraft,
+  setControlDraft: setExternalControlDraft,
+  bindingVerification,
+  revokingBinding = false,
+  pendingApprovalsCount = 0,
+  runningChildrenCount = 0,
+  showControlDrawerTrigger = false,
+  onOpenControlPanel,
+  onRevokeBinding,
+  onReauthorizeBinding,
+  onRetryVerifyBinding,
   guard,
   select,
   clearDraft,
@@ -123,6 +158,26 @@ export function AgentForm({
   const [waiting, setWaiting] = useState(false);
   const [progress, setProgress] = useState('');
   const [chosenPriority, setPriority] = useState('next');
+  const [localControlDraft, setLocalControlDraft] = useState<ControlDraft>(defaultControlDraft);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [unknownOp, setUnknownOp] = useState<{ id: string; text: string } | null>(null);
+
+  const rawControlDraft = externalControlDraft ?? localControlDraft;
+  const setControlDraft = setExternalControlDraft ?? setLocalControlDraft;
+  const boundSnapshot = job?.remote_target;
+  const bound = Boolean(boundSnapshot);
+  const isFreshClaude = !job && !nativeConv && selection.agent === 'claude';
+  const targetCatalogForDraft = rawControlDraft.target
+    ? fleet.catalog(rawControlDraft.target)
+    : undefined;
+  const controlDraft = useMemo(
+    () => sanitizeControlDraft(rawControlDraft, targetCatalogForDraft?.control_v1),
+    [rawControlDraft, targetCatalogForDraft?.control_v1],
+  );
+  const remoteControlActive = bound || (isFreshClaude && Boolean(controlDraft.target));
+  const controlBarVisible =
+    !nativeConv &&
+    showRemoteControlBar(target, catalog, fleet.devices, fleet.catalog, selection.agent, job);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
@@ -140,7 +195,11 @@ export function AgentForm({
   );
   const first = mentions[0];
   const autoDirect = !!first && prompt.slice(0, first.start).trim() === '';
-  const direct = !!first && (mentionMode === 'direct' || (mentionMode === 'auto' && autoDirect));
+  const hasLeadingMention = remoteControlActive && (autoDirect || (!!first && mentionMode === 'direct'));
+  const direct =
+    !remoteControlActive &&
+    !!first &&
+    (mentionMode === 'direct' || (mentionMode === 'auto' && autoDirect));
   const isCommand = direct && !!first.command;
   const directTarget = direct && first ? first.device.name : '';
   const directAgentHint = direct && first?.agent ? first.agent : '';
@@ -159,8 +218,11 @@ export function AgentForm({
   }, [matchesTarget, directPick, setDirectPick]);
 
   const activeQuery = useMemo(
-    () => (focused && !waiting ? mentionQuery(prompt, cursor, fleet.devices) : undefined),
-    [focused, waiting, prompt, cursor, fleet.devices],
+    () =>
+      focused && !waiting && !remoteControlActive
+        ? mentionQuery(prompt, cursor, fleet.devices)
+        : undefined,
+    [focused, waiting, remoteControlActive, prompt, cursor, fleet.devices],
   );
   const queryDismissed =
     !!activeQuery &&
@@ -273,6 +335,7 @@ export function AgentForm({
     entry,
     modes,
     permissionReady,
+    validModel,
     values,
     effort,
     speeds,
@@ -289,7 +352,7 @@ export function AgentForm({
   const steer = job?.kind === 'agent' && job.state === 'running' && !!job.can_steer && !!job.turn_id;
   const directOnline = fleet.connected && !!first?.device.online;
   const locked = direct ? waiting || !directOnline : waiting || (!!job && !done);
-  const harnessLocked = locked || continuingNative;
+  const harnessLocked = locked || continuingNative || bound;
   const hint = direct || job?.approval_id ? '' : job ? steerHint(job, available, steer) : '';
   const choices =
     !direct && steer && job.agent === 'claude'
@@ -297,6 +360,40 @@ export function AgentForm({
       : [];
   const [priority, , priorityHint] = choices.find(([key]) => key === chosenPriority) ?? choices[0] ?? [];
   useEffect(() => setPriority('next'), [job?.id, job?.turn_id]);
+  useEffect(() => setUnknownOp(null), [job?.id, controlDraft.target, controlDraft.workspace]);
+
+  const remoteTargetName = bound ? (boundSnapshot?.target ?? '') : controlDraft.target;
+  const remoteTargetDevice = remoteTargetName
+    ? fleet.devices.find((d) => d.name === remoteTargetName)
+    : undefined;
+  const remoteTargetCatalog = remoteTargetName ? fleet.catalog(remoteTargetName) : undefined;
+  const controlValidation = useMemo(() => {
+    if (!remoteControlActive) return { ok: true as const };
+    return validateControlStart({
+      orchestratorCatalog: catalog,
+      targetDevice: remoteTargetDevice,
+      targetCatalog: remoteTargetCatalog,
+      draft: controlDraft,
+      boundJob: job,
+      verification: bindingVerification,
+      attachmentsCount: attachments.length,
+      hasDirectMention: hasLeadingMention,
+      prompt: prompt || 'placeholder',
+    });
+  }, [
+    remoteControlActive,
+    catalog,
+    remoteTargetDevice,
+    remoteTargetCatalog,
+    controlDraft,
+    job,
+    bindingVerification,
+    attachments.length,
+    hasLeadingMention,
+    prompt,
+  ]);
+  const controlBlockedReason = !controlValidation.ok ? controlValidation.reason : '';
+  const controlModelReady = Boolean(entry && validModel && (!values.length || !!effort));
 
   const stripped = useMemo(
     () => (direct ? stripFirstMention(prompt, mentions) : { text: prompt, rest: [] as Mention[] }),
@@ -332,13 +429,16 @@ export function AgentForm({
 
   const valid =
     isCommand ||
-    (ready &&
-      (direct ||
-        (continuingNative && nativeConv
-          ? agent === nativeConv.source
-          : !job || (done && job.agent === agent))));
+    (remoteControlActive
+      ? controlModelReady && (!job || (done && job.agent === 'claude'))
+      : ready &&
+        (direct ||
+          (continuingNative && nativeConv
+            ? agent === nativeConv.source
+            : !job || (done && job.agent === agent))));
   const enabled =
     !blockReason &&
+    !controlBlockedReason &&
     !waiting &&
     (direct
       ? directOnline && !!directCatalog && valid && (isCommand || !!stripped.text)
@@ -352,13 +452,19 @@ export function AgentForm({
     : continuingNative
       ? '继续原生会话'
       : !job
-        ? '派发任务'
+        ? remoteControlActive
+          ? '发起跨设备任务'
+          : '派发任务'
         : done
           ? '继续对话'
           : '追加指令';
 
   function add(files: FileList | null) {
     if (waiting || !files) return;
+    if (remoteControlActive) {
+      toast.error('跨设备严格远程模式不支持添加本机附件');
+      return;
+    }
     const next = attachments.slice();
     for (const file of files) {
       if (next.length >= 8) {
@@ -373,8 +479,88 @@ export function AgentForm({
     }
     setAttachments(next);
   }
+
+  async function runControlledSubmit() {
+    if (!prompt.trim()) return toast('请输入任务内容');
+    const check = validateControlStart({
+      orchestratorCatalog: catalog,
+      targetDevice: remoteTargetDevice,
+      targetCatalog: remoteTargetCatalog,
+      draft: controlDraft,
+      boundJob: job,
+      verification: bindingVerification,
+      attachmentsCount: attachments.length,
+      hasDirectMention: hasLeadingMention,
+      prompt,
+    });
+    if (!check.ok) {
+      toast.error(check.reason);
+      return;
+    }
+    const current = guard();
+    setWaiting(true);
+    setUnknownOp(null);
+    try {
+      if (steer && job) {
+        const ack = await remote.mutate<Ack>(target, 'agent.steer', {
+          id: job.id,
+          message: prompt,
+          files: [],
+          expected_turn_id: job.turn_id,
+          ...(priority ? { priority } : {}),
+        });
+        if (!ack.accepted || ack.id !== job.id || ack.turn_id !== job.turn_id)
+          throw Error('未确认追加结果，请先查看任务状态');
+        if (current()) {
+          clearDraft();
+          setPriority('next');
+          toast(claudeReceipt(ack.delivery, priority));
+        }
+        return;
+      }
+
+      const existingBinding = bound ? (bindingVerification?.binding ?? boundSnapshot) : undefined;
+      const { job: started } = await openAndStartControlled({
+        remote,
+        orchestrator: target,
+        orchestratorWorkspace: job?.workspace || workspace || catalog?.project || '',
+        prompt,
+        model,
+        effort,
+        parentJobId: job?.id,
+        existingBinding,
+        draft: bound ? undefined : controlDraft,
+        reviewService: remoteTargetCatalog?.control_v1?.review_v1,
+      });
+      if (current()) {
+        clearDraft();
+        select(started);
+      }
+    } catch (error) {
+      if (error instanceof UnknownOperation) {
+        const hintText = formatUnknownOperationHint(error);
+        setUnknownOp({ id: error.operation_id, text: hintText });
+        toast.error(hintText);
+      } else {
+        toast.error(message(error));
+      }
+    } finally {
+      setWaiting(false);
+      setProgress('');
+    }
+  }
+
   async function submit() {
     if (!enabled) return;
+    if (remoteControlActive) {
+      if (!prompt.trim()) return toast('请输入任务内容');
+      if (!bound && needsModeConfirmation(controlDraft.mode, controlDraft.scope)) {
+        setConfirmOpen(true);
+        return;
+      }
+      await runControlledSubmit();
+      return;
+    }
     if (direct && first) {
       const current = guard();
       setWaiting(true);
@@ -550,19 +736,103 @@ export function AgentForm({
           </span>
         </div>
       )}
-      <MentionBar
-        mentions={mentions}
-        mode={direct ? 'direct' : 'reference'}
-        currentDevice={currentDevice}
-        target={target}
-        error={blockReason || undefined}
-        notice={barNotice || undefined}
-        presets={directPresets}
-        selection={direct ? activeSelection : undefined}
-        disabled={waiting}
-        onModeChange={setMentionMode}
-        onApplyPreset={applyPreset}
-      />
+      {controlBarVisible && (
+        <RemoteTargetBar
+          session={session}
+          orchestratorCatalog={catalog}
+          job={job}
+          draft={controlDraft}
+          setDraft={setControlDraft}
+          verification={bindingVerification}
+          revoking={revokingBinding}
+          disabled={waiting || (!!job && !done)}
+          pendingApprovalsCount={pendingApprovalsCount}
+          runningChildrenCount={runningChildrenCount}
+          showDrawerTrigger={showControlDrawerTrigger}
+          onOpenPanel={onOpenControlPanel}
+          onRevoke={onRevokeBinding}
+          onReauthorize={onReauthorizeBinding}
+          onRetryVerify={onRetryVerifyBinding}
+        />
+      )}
+      {unknownOp && (
+        <div
+          id="unknownOperationBanner"
+          role="alert"
+          data-operation-id={unknownOp.id}
+          className="flex min-w-0 items-start justify-between gap-2 rounded-2xl border border-amber-600/35 bg-amber-50/90 px-3 py-2 text-xs text-amber-950"
+        >
+          <span className="flex min-w-0 items-start gap-1.5">
+            <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+            <span className="min-w-0 wrap-anywhere">{unknownOp.text}</span>
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="关闭提示"
+            onClick={() => setUnknownOp(null)}
+          >
+            <X className="size-3.5" />
+          </Button>
+        </div>
+      )}
+      {remoteControlActive && (attachments.length > 0 || hasLeadingMention) && (
+        <div
+          id="remoteStrictGuardBanner"
+          role="alert"
+          className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-2xl border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive"
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 wrap-anywhere">
+              {attachments.length > 0
+                ? '跨设备严格远程模式不支持上传本机附件，请先清空附件。'
+                : '跨设备控制模式不支持句首 @设备 直达派单，请删除 @提及或切回单机模式。'}
+            </span>
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {attachments.length > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                className="h-7 rounded-lg text-xs"
+                onClick={() => setAttachments([])}
+              >
+                清空附件
+              </Button>
+            )}
+            {hasLeadingMention && !bound && (
+              <Button
+                type="button"
+                id="switchToLocalForMention"
+                variant="outline"
+                size="xs"
+                className="h-7 rounded-lg text-xs"
+                onClick={() => setControlDraft(defaultControlDraft())}
+              >
+                切回单机派单
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+      {!remoteControlActive && (
+        <MentionBar
+          mentions={mentions}
+          mode={direct ? 'direct' : 'reference'}
+          currentDevice={currentDevice}
+          target={target}
+          error={blockReason || undefined}
+          notice={barNotice || undefined}
+          presets={directPresets}
+          selection={direct ? activeSelection : undefined}
+          disabled={waiting}
+          onModeChange={setMentionMode}
+          onApplyPreset={applyPreset}
+        />
+      )}
       {!isCommand && (
         <QuotaStrip
           deviceName={direct ? directTarget : target}
@@ -705,11 +975,17 @@ export function AgentForm({
             placeholder={
               continuingNative && nativeConv
                 ? `在 ${harnessName(nativeConv.source)} 原生会话中继续对话…`
-                : !job
-                  ? '描述任务，输入 @ 提及设备，或粘贴截图…'
-                  : done
-                    ? '继续上一轮对话…'
-                    : '补充要求，或粘贴一张截图…'
+                : remoteControlActive
+                  ? !job
+                    ? `向 ${remoteTargetDevice?.alias || remoteTargetName} 发送跨设备任务（严格远程，不支持本机附件）…`
+                    : done
+                      ? '继续当前跨设备对话…'
+                      : '向当前跨设备任务补充要求…'
+                  : !job
+                    ? '描述任务，输入 @ 提及设备，或粘贴截图…'
+                    : done
+                      ? '继续上一轮对话…'
+                      : '补充要求，或粘贴一张截图…'
             }
           />
           <InputGroupAddon
@@ -726,10 +1002,10 @@ export function AgentForm({
               multiple
               size="icon-lg"
               variant="ghost"
-              title="添加附件"
-              aria-label="添加附件"
+              title={remoteControlActive ? '跨设备严格远程模式不支持上传本机附件' : '添加附件'}
+              aria-label={remoteControlActive ? '跨设备严格远程模式不支持上传本机附件' : '添加附件'}
               className="rounded-full"
-              disabled={waiting || isCommand}
+              disabled={waiting || isCommand || remoteControlActive}
               onChange={(e) => {
                 add(e.target.files);
                 e.target.value = '';
@@ -737,17 +1013,36 @@ export function AgentForm({
             >
               <Plus className="size-[22px]" aria-hidden="true" />
             </FilePicker>
-            {!isCommand && entry && (
-              <PermissionPicker
-                key={`${direct ? directTarget : target}:${agent}`}
-                agent={agent}
-                modes={modes}
-                value={direct ? permission : job && !done ? job.permission : permission}
-                disabled={locked}
-                onChange={(value) => {
-                  if (modes.includes(value)) updateSelection({ ...activeSelection, permission: value });
-                }}
-              />
+            {remoteControlActive ? (
+              <span
+                data-strict-remote-pill="true"
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-border/80 bg-secondary/70 px-2.5 text-xs font-medium text-accent-foreground"
+                title={
+                  catalog?.agents?.claude?.permission_prompt
+                    ? '严格远程模式 · 调度机调用工具时可能需确认'
+                    : '严格远程模式 · 权限由目标机绑定控制'
+                }
+              >
+                <Lock className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">
+                  {catalog?.agents?.claude?.permission_prompt ? '严格远程 · 调度机需确认' : '严格远程'}
+                </span>
+              </span>
+            ) : (
+              !isCommand &&
+              entry && (
+                <PermissionPicker
+                  key={`${direct ? directTarget : target}:${agent}`}
+                  agent={agent}
+                  modes={modes}
+                  value={direct ? permission : job && !done ? job.permission : permission}
+                  disabled={locked}
+                  onChange={(value) => {
+                    if (modes.includes(value))
+                      updateSelection({ ...activeSelection, permission: value });
+                  }}
+                />
+              )
             )}
             <div id="settings" className="@container flex min-w-0 flex-1 items-center justify-end">
               {isCommand ? (
@@ -762,7 +1057,12 @@ export function AgentForm({
                     agents={agents}
                     catalog={activeCatalog?.agents}
                     disabled={harnessLocked}
-                    onChange={(value) => updateSelection(selectionFor(activeCatalog, value))}
+                    onChange={(value) => {
+                      if (!bound && value !== 'claude' && controlDraft.target) {
+                        setControlDraft(defaultControlDraft());
+                      }
+                      updateSelection(selectionFor(activeCatalog, value));
+                    }}
                   />
                   <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-border/90" />
                   <ModelPicker
@@ -816,6 +1116,20 @@ export function AgentForm({
           </InputGroupAddon>
         </InputGroup>
       </div>
+      {!bound && remoteControlActive && (
+        <ModeConfirmDialog
+          open={confirmOpen}
+          onOpenChange={setConfirmOpen}
+          draft={controlDraft}
+          prompt={prompt}
+          targetDevice={remoteTargetDevice}
+          targetCatalog={remoteTargetCatalog}
+          onConfirm={() => {
+            setConfirmOpen(false);
+            void runControlledSubmit();
+          }}
+        />
+      )}
     </form>
   );
 }

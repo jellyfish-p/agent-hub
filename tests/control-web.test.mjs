@@ -1,0 +1,560 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createServer } from 'vite';
+
+let server;
+let control;
+let remoteMod;
+
+test.before(async () => {
+  server = await createServer({
+    root: 'apps/web',
+    logLevel: 'silent',
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom',
+  });
+  control = await server.ssrLoadModule('/control.ts');
+  remoteMod = await server.ssrLoadModule('/../../packages/protocol/remote.ts');
+});
+
+test.after(async () => {
+  await server?.close();
+});
+
+const baseOrchestratorCatalog = {
+  project: '/srv/tz',
+  commands: [],
+  control_v1: {
+    enabled: false,
+    strict_remote: true,
+    allow_yolo: false,
+    system_user: 'tz-user',
+    workspace_roots: [],
+    workspace_exec: false,
+  },
+  agents: {
+    claude: { models: ['sonnet'], efforts: ['low', 'high'], strict_remote: true },
+  },
+};
+
+const baseTargetCatalog = {
+  project: '/Users/dev/app',
+  commands: [],
+  control_v1: {
+    enabled: true,
+    strict_remote: false,
+    allow_yolo: true,
+    system_user: 'dev',
+    workspace_roots: ['/Users/dev/app', '/Users/dev/other'],
+    workspace_exec: false,
+    review_v1: {
+      model: 'guardian-v1',
+      provider: 'responses',
+      fingerprint: 'fp-1234567890abcdef',
+    },
+  },
+  agents: {
+    codex: { models: ['gpt-5'], efforts: ['high'] },
+  },
+};
+
+const devices = [
+  { name: 'tz', alias: '中控机', online: true, os: 'linux' },
+  { name: 'mac-a', alias: '开发机', online: true, os: 'darwin' },
+];
+
+test('mode mapping, confirmation requirements, and target capabilities gating', () => {
+  assert.deepEqual(control.toBindingSpec('read-only', 'workspace'), {
+    control_mode: 'read-only',
+    reviewer: 'none',
+  });
+  assert.deepEqual(control.toBindingSpec('ask', 'workspace'), {
+    control_mode: 'workspace',
+    reviewer: 'user',
+  });
+  assert.deepEqual(control.toBindingSpec('ask', 'full'), {
+    control_mode: 'full',
+    reviewer: 'user',
+  });
+  assert.deepEqual(control.toBindingSpec('server', 'workspace'), {
+    control_mode: 'workspace',
+    reviewer: 'server',
+  });
+  assert.deepEqual(control.toBindingSpec('yolo', 'workspace'), {
+    control_mode: 'yolo',
+    reviewer: 'none',
+  });
+
+  assert.equal(control.needsModeConfirmation('read-only', 'workspace'), false);
+  assert.equal(control.needsModeConfirmation('ask', 'workspace'), false);
+  assert.equal(control.needsModeConfirmation('ask', 'full'), true);
+  assert.equal(control.needsModeConfirmation('server', 'workspace'), true);
+  assert.equal(control.needsModeConfirmation('yolo', 'full'), true);
+
+  assert.deepEqual(control.availableModesForTarget(baseTargetCatalog.control_v1), [
+    'read-only',
+    'ask',
+    'server',
+    'yolo',
+  ]);
+  assert.deepEqual(
+    control.availableModesForTarget({
+      ...baseTargetCatalog.control_v1,
+      allow_yolo: false,
+      review_v1: undefined,
+    }),
+    ['read-only', 'ask'],
+  );
+
+  // Sanitize unsupported draft mode back to safe default without silent escalation.
+  const sanitized = control.sanitizeControlDraft(
+    { target: 'mac-a', workspace: '/Users/dev/app', mode: 'yolo', scope: 'full', goal: '' },
+    { ...baseTargetCatalog.control_v1, allow_yolo: false },
+  );
+  assert.equal(sanitized.mode, 'ask');
+});
+
+test('strict remote validation forbids missing strict_remote, local attachments, and @ reroutes', () => {
+  const validDraft = {
+    target: 'mac-a',
+    workspace: '/Users/dev/app',
+    mode: 'ask',
+    scope: 'workspace',
+    goal: '检查构建',
+  };
+  const baseInput = {
+    orchestratorCatalog: baseOrchestratorCatalog,
+    targetDevice: devices[1],
+    targetCatalog: baseTargetCatalog,
+    draft: validDraft,
+    attachmentsCount: 0,
+    hasDirectMention: false,
+    prompt: '运行测试',
+  };
+  assert.deepEqual(control.validateControlStart(baseInput), { ok: true });
+
+  // Orchestrator without strict_remote must fail explicitly.
+  const noStrict = control.validateControlStart({
+    ...baseInput,
+    orchestratorCatalog: {
+      ...baseOrchestratorCatalog,
+      control_v1: { ...baseOrchestratorCatalog.control_v1, strict_remote: false },
+    },
+  });
+  assert.equal(noStrict.ok, false);
+  assert.match(noStrict.reason, /严格远程/);
+
+  // Local attachments forbidden.
+  const withFile = control.validateControlStart({ ...baseInput, attachmentsCount: 1 });
+  assert.equal(withFile.ok, false);
+  assert.match(withFile.reason, /附件/);
+
+  // Leading @device reroute forbidden.
+  const withMention = control.validateControlStart({ ...baseInput, hasDirectMention: true });
+  assert.equal(withMention.ok, false);
+  assert.match(withMention.reason, /@设备/);
+
+  // Target with control disabled or offline forbidden.
+  const disabledTarget = control.validateControlStart({
+    ...baseInput,
+    targetCatalog: {
+      ...baseTargetCatalog,
+      control_v1: { ...baseTargetCatalog.control_v1, enabled: false },
+    },
+  });
+  assert.equal(disabledTarget.ok, false);
+  assert.match(disabledTarget.reason, /直控/);
+
+  // Bound job with revoked/invalid/offline binding must block starting.
+  const boundJob = {
+    id: 'a'.repeat(32),
+    kind: 'agent',
+    agent: 'claude',
+    state: 'done',
+    remote_target: {
+      binding_id: 'b'.repeat(32),
+      orchestrator: 'tz',
+      target: 'mac-a',
+      workspace: '/Users/dev/app',
+      system_user: 'dev',
+      control_mode: 'yolo',
+      reviewer: 'none',
+      goal: 'test',
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+    },
+  };
+  const invalidBound = control.validateControlStart({
+    ...baseInput,
+    boundJob,
+    verification: { status: 'invalid', reason: '已失效' },
+  });
+  assert.equal(invalidBound.ok, false);
+  assert.match(invalidBound.reason, /已失效/);
+});
+
+test('openAndStartControlled opens fresh binding, revokes on confirmed control.start error, preserves on UnknownOperation', async () => {
+  const binding = {
+    binding_id: '1'.repeat(32),
+    orchestrator: 'tz',
+    target: 'mac-a',
+    workspace: '/Users/dev/app',
+    system_user: 'dev',
+    control_mode: 'workspace',
+    reviewer: 'server',
+    fingerprint: 'fp-1234567890abcdef',
+    goal: '修 bug',
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+  };
+  const draft = {
+    target: 'mac-a',
+    workspace: '/Users/dev/app',
+    mode: 'server',
+    scope: 'workspace',
+    goal: '修 bug',
+  };
+
+  // 1. Happy path: control.open then control.start via remote.mutate
+  const calls = [];
+  const happyRemote = {
+    mutate: async (to, action, args) => {
+      calls.push({ to, action, args });
+      if (action === 'control.open') return binding;
+      if (action === 'control.start') {
+        return { id: '2'.repeat(32), state: 'running', remote_target: binding };
+      }
+      throw Error('unexpected ' + action);
+    },
+  };
+  const started = await control.openAndStartControlled({
+    remote: happyRemote,
+    orchestrator: 'tz',
+    orchestratorWorkspace: '/srv/tz',
+    prompt: '请修复测试',
+    model: 'sonnet',
+    effort: 'high',
+    draft,
+    reviewService: baseTargetCatalog.control_v1.review_v1,
+  });
+  assert.equal(started.job.id, '2'.repeat(32));
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].to, 'mac-a');
+  assert.equal(calls[0].action, 'control.open');
+  assert.equal(calls[0].args.confirmed, true);
+  assert.equal(calls[0].args.fingerprint, 'fp-1234567890abcdef');
+  assert.equal(calls[1].to, 'tz');
+  assert.equal(calls[1].action, 'control.start');
+  assert.equal(calls[1].args.agent, 'claude');
+  assert.equal(calls[1].args.binding_id, binding.binding_id);
+
+  // 2. Confirmed error from control.start must revoke the fresh binding.
+  const revokedCalls = [];
+  const confirmedFailRemote = {
+    mutate: async (to, action, args) => {
+      revokedCalls.push({ to, action, args });
+      if (action === 'control.open') return binding;
+      if (action === 'control.start') throw Error('CLI missing strict remote support');
+      if (action === 'control.revoke') return { revoked: true };
+    },
+  };
+  await assert.rejects(
+    control.openAndStartControlled({
+      remote: confirmedFailRemote,
+      orchestrator: 'tz',
+      orchestratorWorkspace: '/srv/tz',
+      prompt: '请修复测试',
+      model: 'sonnet',
+      effort: 'high',
+      draft,
+    }),
+    /strict remote/,
+  );
+  assert.deepEqual(
+    revokedCalls.map((c) => `${c.to}:${c.action}`),
+    ['mac-a:control.open', 'tz:control.start', 'mac-a:control.revoke'],
+  );
+
+  // 3. UnknownOperation from control.start must NOT revoke the fresh binding.
+  const unknownCalls = [];
+  const unknownFailRemote = {
+    mutate: async (to, action, args) => {
+      unknownCalls.push({ to, action, args });
+      if (action === 'control.open') return binding;
+      if (action === 'control.start') throw new remoteMod.UnknownOperation('op-9999');
+      if (action === 'control.revoke') throw Error('must not revoke on UnknownOperation');
+    },
+  };
+  await assert.rejects(
+    control.openAndStartControlled({
+      remote: unknownFailRemote,
+      orchestrator: 'tz',
+      orchestratorWorkspace: '/srv/tz',
+      prompt: '请修复测试',
+      model: 'sonnet',
+      effort: 'high',
+      draft,
+    }),
+    (err) => err instanceof remoteMod.UnknownOperation && err.operation_id === 'op-9999',
+  );
+  assert.deepEqual(
+    unknownCalls.map((c) => `${c.to}:${c.action}`),
+    ['mac-a:control.open', 'tz:control.start'],
+  );
+
+  // 4. Resuming with existingBinding skips control.open and does NOT revoke on failure.
+  const resumeCalls = [];
+  const resumeFailRemote = {
+    mutate: async (to, action, args) => {
+      resumeCalls.push({ to, action, args });
+      if (action === 'control.start') throw Error('busy');
+    },
+  };
+  await assert.rejects(
+    control.openAndStartControlled({
+      remote: resumeFailRemote,
+      orchestrator: 'tz',
+      orchestratorWorkspace: '/srv/tz',
+      prompt: '第二轮',
+      model: 'sonnet',
+      effort: 'high',
+      parentJobId: '2'.repeat(32),
+      existingBinding: binding,
+    }),
+    /busy/,
+  );
+  assert.deepEqual(
+    resumeCalls.map((c) => `${c.to}:${c.action}`),
+    ['tz:control.start'],
+  );
+  assert.equal(resumeCalls[0].args.parent, '2'.repeat(32));
+});
+
+test('verifyBindingWithCatalog validates live binding, expiry, and server review fingerprint changes', async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const serverBinding = {
+    binding_id: '3'.repeat(32),
+    orchestrator: 'tz',
+    target: 'mac-a',
+    workspace: '/Users/dev/app',
+    system_user: 'dev',
+    control_mode: 'workspace',
+    reviewer: 'server',
+    fingerprint: 'fp-old',
+    goal: 'test',
+    expires_at: nowSec + 600,
+  };
+
+  // Valid matching fingerprint
+  const ok = await control.verifyBindingWithCatalog(
+    {
+      peer: async () => ({
+        control_v1: {
+          ...baseTargetCatalog.control_v1,
+          review_v1: { model: 'm', provider: 'p', fingerprint: 'fp-old' },
+        },
+        binding: serverBinding,
+      }),
+    },
+    serverBinding,
+  );
+  assert.equal(ok.status, 'valid');
+
+  // Changed review fingerprint invalidates old server-review binding
+  const changed = await control.verifyBindingWithCatalog(
+    {
+      peer: async () => ({
+        control_v1: {
+          ...baseTargetCatalog.control_v1,
+          review_v1: { model: 'm2', provider: 'p', fingerprint: 'fp-new' },
+        },
+        binding: serverBinding,
+      }),
+    },
+    serverBinding,
+  );
+  assert.equal(changed.status, 'invalid');
+  assert.equal(changed.reviewChanged, true);
+
+  // Expired binding invalidates
+  const expired = await control.verifyBindingWithCatalog(
+    {
+      peer: async () => ({
+        control_v1: baseTargetCatalog.control_v1,
+        binding: { ...serverBinding, expires_at: nowSec - 10 },
+      }),
+    },
+    serverBinding,
+  );
+  assert.equal(expired.status, 'invalid');
+
+  // Rejected catalog query invalidates (history cannot revive expired/revoked binding)
+  const rejected = await control.verifyBindingWithCatalog(
+    {
+      peer: async () => {
+        throw Error('Binding revoked');
+      },
+    },
+    serverBinding,
+  );
+  assert.equal(rejected.status, 'invalid');
+  assert.match(rejected.reason, /revoked/);
+});
+
+test('revokeBindingSafe handles online revoke, offline unconfirmed, and UnknownOperation', async () => {
+  const binding = { target: 'mac-a', binding_id: '4'.repeat(32) };
+
+  const offline = await control.revokeBindingSafe({ mutate: async () => ({}) }, binding, false);
+  assert.equal(offline.status, 'revoke_unconfirmed');
+
+  const onlineOk = await control.revokeBindingSafe(
+    { mutate: async () => ({ ok: true }) },
+    binding,
+    true,
+  );
+  assert.equal(onlineOk.status, 'revoked');
+
+  const unknown = await control.revokeBindingSafe(
+    {
+      mutate: async () => {
+        throw new remoteMod.UnknownOperation('op-rev-1');
+      },
+    },
+    binding,
+    true,
+  );
+  assert.equal(unknown.status, 'revoke_unconfirmed');
+  assert.equal(unknown.operationId, 'op-rev-1');
+});
+
+test('loadApprovalMaterial paginates JSON chunks and enforces strict action_digest verification', async () => {
+  const fullJson = JSON.stringify({
+    action: 'remote.write',
+    path: 'src/index.ts',
+    patch: '@@ -1 +1 @@\n-old\n+new 中文内容',
+  });
+  const mid = Math.floor(fullJson.length / 2);
+  const digest = 'sha256-abcdef123456';
+  const item = {
+    id: 'apr-1',
+    action: 'remote.write',
+    state: 'pending',
+    expires_at: Math.floor(Date.now() / 1000) + 300,
+    action_digest: digest,
+  };
+
+  // Multi-page happy path
+  const pagedRemote = {
+    peer: async (_to, action, args) => {
+      assert.equal(action, 'approval.get');
+      if (args.cursor === undefined) {
+        return { id: 'apr-1', action_digest: digest, text: fullJson.slice(0, mid), next_cursor: mid };
+      }
+      return { id: 'apr-1', action_digest: digest, text: fullJson.slice(mid) };
+    },
+  };
+  const loaded = await control.loadApprovalMaterial(pagedRemote, 'mac-a', item);
+  assert.equal(loaded.complete, true);
+  assert.equal(loaded.pages, 2);
+  assert.equal(loaded.parsed.path, 'src/index.ts');
+  assert.match(loaded.parsed.patch, /中文内容/);
+  assert.equal(control.canApproveMaterial(item, loaded, true, true), true);
+  assert.equal(control.canApproveMaterial({ ...item, state: 'reviewing' }, loaded, true, true), false);
+  assert.equal(control.canApproveMaterial(item, loaded, false, true), false);
+
+  // Digest mismatch on second page MUST reject approval
+  const mismatchRemote = {
+    peer: async (_to, _action, args) => {
+      if (args.cursor === undefined) {
+        return { id: 'apr-1', action_digest: digest, text: fullJson.slice(0, mid), next_cursor: mid };
+      }
+      return { id: 'apr-1', action_digest: 'sha256-tampered', text: fullJson.slice(mid) };
+    },
+  };
+  const mismatched = await control.loadApprovalMaterial(mismatchRemote, 'mac-a', item);
+  assert.equal(mismatched.complete, false);
+  assert.equal(mismatched.mismatch, true);
+  assert.equal(control.canApproveMaterial(item, mismatched, true, true), false);
+
+  // Truncated/corrupt JSON MUST reject approval
+  const corruptRemote = {
+    peer: async () => ({ id: 'apr-1', action_digest: digest, text: '{"broken": ' }),
+  };
+  const corrupt = await control.loadApprovalMaterial(corruptRemote, 'mac-a', item);
+  assert.equal(corrupt.complete, false);
+  assert.equal(control.canApproveMaterial(item, corrupt, true, true), false);
+});
+
+test('shared trusted web allows any web account for bound jobs while preserving owner-only for legacy jobs', () => {
+  const legacyJob = { owner: 'web-desktop', approval_id: 'a1' };
+  assert.equal(control.canWebApproveJob(legacyJob, 'web-desktop'), true);
+  assert.equal(control.canWebApproveJob(legacyJob, 'web-phone'), false);
+
+  const boundChild = { owner: 'web-desktop', approval_id: 'a2', binding_id: 'b'.repeat(32) };
+  assert.equal(control.canWebApproveJob(boundChild, 'web-desktop'), true);
+  assert.equal(control.canWebApproveJob(boundChild, 'web-phone'), true);
+
+  const boundParent = {
+    owner: 'web-desktop',
+    approval_id: 'a3',
+    remote_target: { binding_id: 'b'.repeat(32) },
+  };
+  assert.equal(control.canWebApproveJob(boundParent, 'web-phone'), true);
+});
+
+test('mergeToolActivities reconciles concurrent out-of-order updates without regressing terminal states', () => {
+  const initial = [
+    { tool_use_id: 't1', tool: 'remote_read', state: 'running', at: 100 },
+    { tool_use_id: 't2', tool: 'remote_git_status', state: 'done', at: 105 },
+  ];
+  const incoming = [
+    // Out-of-order stale running event for t2 must NOT regress done -> running
+    { tool_use_id: 't2', tool: 'remote_git_status', state: 'running', at: 101 },
+    // Normal completion for t1
+    { tool_use_id: 't1', tool: 'remote_read', state: 'done', at: 110 },
+    { tool_use_id: 't3', tool: 'remote_exec', state: 'unknown', at: 108 },
+  ];
+  const merged = control.mergeToolActivities(initial, incoming);
+  assert.equal(merged.length, 3);
+  const byId = Object.fromEntries(merged.map((m) => [m.tool_use_id, m]));
+  assert.equal(byId.t1.state, 'done');
+  assert.equal(byId.t2.state, 'done');
+  assert.equal(byId.t3.state, 'unknown');
+});
+
+test('Git porcelain status parser, committed stat path parser, and limitation formatter', () => {
+  const statusText = [
+    'M  src/staged.ts',
+    ' M src/unstaged.ts',
+    'MM src/both.ts',
+    '?? notes/new file.md',
+  ].join('\n');
+  const parsed = control.parseGitStatusPorcelain(statusText);
+  assert.deepEqual(
+    parsed.staged.map((e) => e.path),
+    ['src/staged.ts', 'src/both.ts'],
+  );
+  assert.deepEqual(
+    parsed.unstaged.map((e) => e.path),
+    ['src/unstaged.ts', 'src/both.ts'],
+  );
+  assert.deepEqual(
+    parsed.untracked.map((e) => e.path),
+    ['notes/new file.md'],
+  );
+
+  const statText = [
+    ' apps/web/control.ts | 42 +++++++++++++++++++---',
+    ' docs/readme.md      |  2 +-',
+    ' assets/logo.png     | Bin 0 -> 1234 bytes',
+    ' 3 files changed, 38 insertions(+), 6 deletions(-)',
+  ].join('\n');
+  assert.deepEqual(control.parseCommittedStatPaths(statText), [
+    'apps/web/control.ts',
+    'docs/readme.md',
+    'assets/logo.png',
+  ]);
+
+  assert.match(
+    control.formatLimitation('Branch changed. Non-linear or rewritten history'),
+    /分支已切换.*非单线或发生改写/,
+  );
+});

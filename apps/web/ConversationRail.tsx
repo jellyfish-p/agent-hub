@@ -488,6 +488,11 @@ export function ConversationRail({
                       <span className="min-w-0 flex-1 truncate text-[13px]">
                         {conv.title || conv.id}
                       </span>
+                      {isHub && liveJob?.remote_target && (
+                        <span className="shrink-0 rounded-full border border-accent-foreground/25 bg-secondary/70 px-1.5 py-0.5 text-[10px] leading-none font-medium text-accent-foreground">
+                          → {liveJob.remote_target.target}
+                        </span>
+                      )}
                       {conv.turns != null && conv.turns > 1 && (
                         <span className="shrink-0 rounded-full bg-secondary/85 px-1.5 py-0.5 text-[10px] leading-none font-medium text-accent-foreground tabular-nums">
                           {conv.turns} 轮
@@ -581,6 +586,11 @@ export function ConversationRail({
                       <span className={cn('truncate', isCommand && 'font-mono text-[13px]')}>
                         {row.title}
                       </span>
+                      {row.remote_target && (
+                        <span className="ml-auto shrink-0 rounded-full border border-accent-foreground/25 bg-secondary/70 px-1.5 py-0.5 text-[10px] leading-none font-medium text-accent-foreground">
+                          → {row.remote_target.target}
+                        </span>
+                      )}
                     </span>
                     <span className="flex w-full items-center gap-1.5 text-xs text-muted-foreground">
                       <span

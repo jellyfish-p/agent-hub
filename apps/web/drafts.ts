@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { refreshSelection, selectionFor, type Selection } from './agentSelection';
+import { defaultControlDraft, type ControlDraft } from './control';
 import type { Attachment, Catalog, Conversation, HistorySource, Job, Tab } from './types';
 
 type MentionMode = 'auto' | 'direct' | 'reference';
@@ -11,6 +12,7 @@ type Draft = {
   selection?: Selection;
   mentionMode: MentionMode;
   directPick?: DirectPick;
+  controlDraft?: ControlDraft;
 };
 type Notebook = {
   tab: Tab;
@@ -88,6 +90,9 @@ export function useDrafts(memory: WorkspaceMemory, target: string, tab: Tab, cat
   const [attachments, setAttachments] = useState<Attachment[]>(saved?.attachments ?? []);
   const [mentionMode, setMentionMode] = useState<MentionMode>(saved?.mentionMode ?? 'auto');
   const [directPick, setDirectPick] = useState<DirectPick | undefined>(saved?.directPick);
+  const [controlDraft, setControlDraft] = useState<ControlDraft>(
+    () => saved?.controlDraft ?? defaultControlDraft(),
+  );
   const [selection, setSelectionState] = useState<Selection | undefined>(() => {
     if (saved?.selection) return saved.selection;
     if (!catalog) return undefined;
@@ -134,6 +139,13 @@ export function useDrafts(memory: WorkspaceMemory, target: string, tab: Tab, cat
           ...directPick,
           selection: { ...directPick.selection, permission: undefined },
         },
+        // Never carry elevated YOLO mode implicitly into a fresh draft snapshot across switches.
+        controlDraft: isFresh
+          ? {
+              ...controlDraft,
+              mode: controlDraft.mode === 'yolo' ? 'ask' : controlDraft.mode,
+            }
+          : undefined,
       });
     } else {
       book.drafts.delete(key);
@@ -156,6 +168,7 @@ export function useDrafts(memory: WorkspaceMemory, target: string, tab: Tab, cat
     selection,
     mentionMode,
     directPick,
+    controlDraft,
   ]);
 
   function clearDraft() {
@@ -172,6 +185,7 @@ export function useDrafts(memory: WorkspaceMemory, target: string, tab: Tab, cat
     setAttachments(draft?.attachments ?? []);
     setMentionMode(draft?.mentionMode ?? 'auto');
     setDirectPick(draft?.directPick);
+    setControlDraft(draft?.controlDraft ?? defaultControlDraft());
     setSelectionState(nextSelection);
   }
 
@@ -271,6 +285,8 @@ export function useDrafts(memory: WorkspaceMemory, target: string, tab: Tab, cat
     setMentionMode,
     directPick,
     setDirectPick,
+    controlDraft,
+    setControlDraft,
     selection,
     setSelection,
     clearDraft,

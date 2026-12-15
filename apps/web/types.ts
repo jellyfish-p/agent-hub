@@ -12,7 +12,9 @@ import {
 export { nativeSources };
 export type {
   Agent,
+  Binding,
   Catalog,
+  ControlCapabilities,
   Conversation,
   ConversationList,
   ConversationPage,
@@ -22,7 +24,9 @@ export type {
   Job,
   JobPage,
   NativeSource,
+  ReviewService,
   TaskKind,
+  ToolActivity,
   WorkspaceInfo,
   WorkspaceList,
 } from '../../packages/protocol/jobs.js';
