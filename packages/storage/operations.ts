@@ -71,7 +71,11 @@ export class Operations {
       check(row?.digest === digest, 'operation_id conflict');
       const receipt = this.get(op);
       if (receipt.error) throw Error(receipt.error);
-      return receipt;
+      // Revocation only clears a binding's active bit. After a Worker crash
+      // the same confirmed intent can safely finish with the original ID.
+      // Never replay interrupted starts, approvals or file operations.
+      if (action !== 'control.revoke' || receipt.status !== 'interrupted') return receipt;
+      this.save(op, initial);
     }
     try {
       const value = await execute(op);

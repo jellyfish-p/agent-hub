@@ -44,6 +44,29 @@ test('lost acknowledgements query the original receiver without replaying mutati
   assert.throws(() => db.get({ ...op, actor: 'other' }));
 });
 
+test('a matching revoke may finish after recovery without replaying other mutations', async (t) => {
+  const state = mkdtempSync(join(tmpdir(), 'hub-revoke-'));
+  const db = new Operations(state, 'relay');
+  t.after(() => {
+    db.close();
+    rmSync(state, { recursive: true, force: true });
+  });
+  const args = { binding_id: id(), operation_id: id() };
+  let attempts = 0;
+  const retry = (action, request = args) =>
+    db.run('web', action, request, async () => ({ revoked: true, attempt: ++attempts }));
+  for (const action of ['control.revoke', 'control.start', 'remote.write', 'approval.decide'])
+    await db.run('web', action, args, async () => ({ status: 'processing' }));
+  db.recover();
+  await assert.rejects(retry('control.revoke', { ...args, binding_id: id() }), /conflict/);
+  for (const action of ['control.start', 'remote.write', 'approval.decide'])
+    assert.equal((await retry(action)).status, 'interrupted');
+  const revoked = await retry('control.revoke');
+  assert.equal(revoked.revoked, true);
+  assert.deepEqual(await retry('control.revoke'), revoked);
+  assert.equal(attempts, 1);
+});
+
 test('bound Codex mutations use an envelope unavailable to targets before opt-in support', async () => {
   const remote = new Remote({}, () => {});
   const calls = [];
