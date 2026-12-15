@@ -12,6 +12,7 @@ export function connect(
   serve: boolean,
   receive: (ws: WebSocket, frame: any) => void,
   signal?: AbortSignal,
+  onReady?: (ws: WebSocket, frame: { review_v1?: import('../protocol/jobs.js').ReviewService }) => void,
 ) {
   const os = serve ? hostSystem() : undefined;
   return new Promise<WebSocket>((resolve, reject) => {
@@ -61,6 +62,7 @@ export function connect(
         const msg = JSON.parse(data.toString());
         if (!ready) {
           if (msg.ready !== config.name) throw new PairingError('Invalid response from relay');
+          onReady?.(ws, msg);
           ready = true;
           clearTimeout(timeout);
           resolve(ws);
