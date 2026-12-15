@@ -81,6 +81,9 @@ function fleetJob(job: Status): Status {
     swarm: job.swarm,
     permission: job.permission,
     approval_id: job.approval_id,
+    binding_id: job.binding_id,
+    reviewing: job.reviewing,
+    remote_target: job.remote_target && { ...job.remote_target, goal: '' },
     usage: job.usage,
     ended: job.ended,
   };
