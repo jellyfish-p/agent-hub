@@ -120,7 +120,7 @@ export class Decisions {
       ...owner,
       id: key,
       expires_at,
-      ...(manual && { turn_wide: true }),
+      ...(manual && parameters.scope === 'turn' && { turn_wide: true }),
     });
     const p: Pending = {
       ...owner,
