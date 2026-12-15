@@ -177,6 +177,7 @@ export function AgentForm({
   const remoteControlActive = bound || (isFreshClaude && Boolean(controlDraft.target));
   const controlBarVisible =
     !nativeConv &&
+    (!job || bound) &&
     showRemoteControlBar(target, catalog, fleet.devices, fleet.catalog, selection.agent, job);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
