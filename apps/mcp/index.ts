@@ -149,6 +149,7 @@ export async function mcp(config: Profile) {
         ids.push((await send(device, path)).id);
       }
       ctx.signal.throwIfAborted();
+      if (op === 'agent.resume-review') return c.mutate<Job>(device, op, { ...args, files: ids });
       if (op === 'agent.start' && args.review)
         return c.mutate<Job>(device, 'agent.review', { ...args, files: ids });
       return c.peer(device, op, { ...args, files: ids });
@@ -318,7 +319,12 @@ export async function mcp(config: Profile) {
     'agent_resume',
     'Continue a completed agent session under a new job ID. Omit model, effort and speed to reuse the previous selection. When changing models, supply an effort supported by the new model if adjustable.',
     { ...job, ...prompt, model: s.nullish() },
-    ({ id, ...args }, ctx) => submit('agent.start')({ ...args, parent: id }, ctx),
+    async ({ id, ...args }, ctx) => {
+      const { status } = await c.peer<JobPage>(args.device, 'agent.get', { id });
+      check(!status.binding_id && !status.remote_target, 'Bound conversation requires control context');
+      const readonly = status.agent === 'codex' && (status.permission === 'read-only' || status.review);
+      return submit(readonly ? 'agent.resume-review' : 'agent.start')({ ...args, parent: id }, ctx);
+    },
   );
   tool(
     'start_terminal',

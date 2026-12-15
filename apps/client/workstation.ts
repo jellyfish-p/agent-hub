@@ -495,7 +495,10 @@ export class Workstation {
         action: args.action,
         operation_id: args.operation_id,
       });
-      if (!web && (args.action !== 'agent.review' || args.binding_id !== undefined)) {
+      if (
+        !web &&
+        (!['agent.review', 'agent.resume-review'].includes(args.action) || args.binding_id !== undefined)
+      ) {
         const binding = control.store.get(receipt.binding_id, actor);
         check(!args.binding_id || args.binding_id === binding.binding_id, 'Wrong operation binding');
       }
@@ -711,6 +714,26 @@ export class Workstation {
       case 'file.temp':
         check(web, 'Web login required');
         return this.files.exportTemp(args.id, args.offset);
+      case 'agent.resume-review': {
+        check(control && !args.remote_target && !args.binding_id, 'Review unavailable');
+        const prior = this.jobs.status(args.parent);
+        check(
+          prior.agent === 'codex' &&
+            prior.permission === 'read-only' &&
+            this.agents().codex?.supports_steer,
+          'Expected read-only review',
+        );
+        check(
+          web ||
+            (args.workspace === undefined &&
+              args.native_session === undefined &&
+              prior.workspace === this.project),
+          'Web login required',
+        );
+        return control.store.operations.run(actor, action, args, async () =>
+          this.start(actor, 'agent', { ...args, permission: web ? 'read-only' : undefined }, web),
+        );
+      }
       case 'agent.review':
         check(control && !args.remote_target && !args.binding_id, 'Review unavailable');
         return control.store.operations.run(actor, action, args, async () =>
