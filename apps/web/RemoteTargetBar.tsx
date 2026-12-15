@@ -55,6 +55,9 @@ import {
   defaultGoalFromPrompt,
   formatExpiryRemaining,
   fromBindingSpec,
+  nextControlDraftMode,
+  toBindingSpec,
+  unsupportedModeReason,
   type BindingVerification,
   type ControlDraft,
   type ControlScope,
@@ -484,7 +487,9 @@ export function RemoteTargetBar({
   // Configurable fresh draft bar for Claude.
   const targetSelected = Boolean(draft.target);
   const modes = availableModesForTarget(targetCaps);
-  const currentMode: WebControlMode = modes.includes(draft.mode) ? draft.mode : 'ask';
+  // Preserve the user's explicit selection without silently downgrading modes.
+  const currentMode: WebControlMode = draft.mode;
+  const unsupportedMode = targetSelected ? unsupportedModeReason(currentMode, targetCaps) : '';
   const showScopeChoice = currentMode === 'ask' || currentMode === 'server';
   const workspaceExecBlocked =
     showScopeChoice && draft.scope === 'workspace' && targetCaps?.workspace_exec === false;
@@ -736,20 +741,10 @@ export function RemoteTargetBar({
                   执行模式
                 </Label>
                 <Select
-                  value={currentMode}
+                  value={modes.includes(currentMode) ? currentMode : ''}
                   disabled={disabled || !targetOnline}
                   onValueChange={(value) => {
-                    const nextMode = value as WebControlMode;
-                    setDraft({
-                      ...draft,
-                      mode: nextMode,
-                      scope:
-                        nextMode === 'read-only'
-                          ? 'workspace'
-                          : nextMode === 'yolo'
-                            ? 'full'
-                            : draft.scope,
-                    });
+                    setDraft(nextControlDraftMode(draft, value as WebControlMode));
                   }}
                 >
                   <SelectTrigger
@@ -842,7 +837,18 @@ export function RemoteTargetBar({
         </div>
       )}
 
-      {targetSelected && currentMode === 'yolo' && (
+      {targetSelected && unsupportedMode && (
+        <div
+          role="alert"
+          data-unsupported-mode-error="true"
+          className="flex items-start gap-1.5 rounded-xl border border-destructive/30 bg-destructive/8 px-2.5 py-2 text-xs text-destructive"
+        >
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <span>{unsupportedMode}</span>
+        </div>
+      )}
+
+      {targetSelected && currentMode === 'yolo' && !unsupportedMode && (
         <div
           data-yolo-preview="true"
           className="flex items-start gap-1.5 rounded-xl border border-destructive/35 bg-destructive/8 px-2.5 py-1.5 text-[11px] text-destructive"
@@ -856,7 +862,7 @@ export function RemoteTargetBar({
         </div>
       )}
 
-      {targetSelected && currentMode === 'server' && reviewInfo && (
+      {targetSelected && currentMode === 'server' && reviewInfo && !unsupportedMode && (
         <div
           data-server-review-preview="true"
           className="flex items-start gap-1.5 rounded-xl border border-primary/25 bg-background/80 px-2.5 py-1.5 text-[11px] text-foreground/90"
@@ -1008,6 +1014,9 @@ export function ModeConfirmDialog({
 
   const isYolo = draft.mode === 'yolo';
   const isServer = draft.mode === 'server';
+  const isFullScope = !isYolo && draft.scope === 'full';
+  const actualControlMode = toBindingSpec(draft.mode, draft.scope).control_mode;
+  const scopeLabel = controlScopeLabel(actualControlMode);
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
@@ -1041,6 +1050,16 @@ export function ModeConfirmDialog({
                   )}
                   <span className="text-muted-foreground">{isYolo ? '初始目录' : '目标工作区'}</span>
                   <code className="font-mono wrap-anywhere">{draft.workspace}</code>
+                  <span className="text-muted-foreground">访问范围</span>
+                  <span
+                    data-confirm-scope={actualControlMode}
+                    className={cn(
+                      'font-medium wrap-anywhere',
+                      (isYolo || isFullScope) && 'text-destructive',
+                    )}
+                  >
+                    {scopeLabel}
+                  </span>
                   <span className="text-muted-foreground">任务目标</span>
                   <span className="wrap-anywhere">{effectiveGoal}</span>
                   {isServer && review && (
@@ -1082,6 +1101,15 @@ export function ModeConfirmDialog({
                 </>
               ) : isServer ? (
                 <>
+                  {isFullScope && (
+                    <p
+                      data-confirm-full-warning="true"
+                      className="rounded-xl border border-amber-600/35 bg-amber-50 p-2 text-amber-950"
+                    >
+                      当前访问范围为<strong>跨目录访问</strong>
+                      ：目标机可免审读取工作区以外的文件，跨目录写入、命令执行与进程输入将先交由代审模型评估或转人工确认。
+                    </p>
+                  )}
                   <p>
                     中转服务、终止 TLS
                     的代理与上述模型提供方将看到本次提交的最小审批材料（任务目标、允许范围、操作类型及判断所需参数或变更片段）。

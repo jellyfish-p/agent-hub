@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { refreshSelection, selectionFor, type Selection } from './agentSelection';
-import { defaultControlDraft, type ControlDraft } from './control';
+import { defaultControlDraft, persistedFreshControlDraft, type ControlDraft } from './control';
 import type { Attachment, Catalog, Conversation, HistorySource, Job, Tab } from './types';
 
 type MentionMode = 'auto' | 'direct' | 'reference';
@@ -31,15 +31,23 @@ function followUp(catalog: Catalog, job?: Job) {
   return selectionFor(catalog, job?.agent, job && { ...job, swarm: false });
 }
 
-function nativeSelection(
+export function nativeSelection(
   catalog: Catalog,
   conv: Conversation,
   override?: { model?: string; effort?: string },
 ) {
-  return selectionFor(catalog, conv.source, {
+  const modes = catalog.agents[conv.source]?.permission_modes ?? [];
+  const isRawCodex = conv.source === 'codex';
+  const base = selectionFor(catalog, conv.source, {
     model: override?.model ?? conv.model,
     effort: override?.effort ?? conv.effort,
+    ...(isRawCodex && modes.includes('read-only') ? { permission: 'read-only' } : {}),
   });
+  // Raw Codex native history has unknown original permission; never default to ask/full.
+  if (isRawCodex && !modes.includes('read-only')) {
+    return { ...base, permission: undefined };
+  }
+  return base;
 }
 
 export function freshDraftKey(workspace?: string, defaultProject?: string) {
@@ -139,13 +147,8 @@ export function useDrafts(memory: WorkspaceMemory, target: string, tab: Tab, cat
           ...directPick,
           selection: { ...directPick.selection, permission: undefined },
         },
-        // Never carry elevated YOLO mode implicitly into a fresh draft snapshot across switches.
-        controlDraft: isFresh
-          ? {
-              ...controlDraft,
-              mode: controlDraft.mode === 'yolo' ? 'ask' : controlDraft.mode,
-            }
-          : undefined,
+        // Never carry elevated YOLO mode or full cross-directory scope implicitly across draft switches.
+        controlDraft: isFresh ? persistedFreshControlDraft(controlDraft) : undefined,
       });
     } else {
       book.drafts.delete(key);

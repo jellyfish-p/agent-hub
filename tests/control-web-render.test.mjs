@@ -355,6 +355,73 @@ test('ApprovalPanel preserves owner-only rule for legacy jobs and allows shared 
   assert.match(boundHtml, /跨设备绑定操作待审批/);
   // Allow button must stay disabled until full material & digest verification completes.
   assert.match(boundHtml, /<button[^>]*disabled=""[^>]*>允许本次<\/button>/);
+
+  // Non-owner trusted Web account CAN act on an orchestrator remote_target prompt (using agent.approval protocol, not binding_id approval.get)
+  const remoteTargetParentHtml = renderToStaticMarkup(
+    React.createElement(ApprovalPanel, {
+      session,
+      job: {
+        id: '1'.repeat(32),
+        title: '调度机任务',
+        kind: 'agent',
+        state: 'running',
+        pid: 1,
+        version: 'v1',
+        device: 'tz',
+        owner: 'web-desktop',
+        started: 1,
+        approval_id: 'apr-orch',
+        remote_target: {
+          binding_id: 'b'.repeat(32),
+          orchestrator: 'tz',
+          target: 'mac-a',
+          workspace: '/Users/dev/project',
+          system_user: 'dev',
+          control_mode: 'workspace',
+          reviewer: 'user',
+          goal: 'test',
+          expires_at: 9999999999,
+        },
+      },
+    }),
+  );
+  assert.doesNotMatch(remoteTargetParentHtml, /等待 web-desktop 审批/);
+  assert.match(remoteTargetParentHtml, /正在获取审批请求/);
+});
+
+test('RemoteTargetBar preserves unsupported mode with explicit alert instead of silently downgrading', () => {
+  const session = {
+    remote: { cfg: { name: 'web-phone' }, peer: async () => ({}), mutate: async () => ({}) },
+    target: 'tz',
+    available: true,
+    toast: () => {},
+  };
+  const noYoloTarget = {
+    ...makeFleetValue().catalog('mac-a'),
+    control_v1: {
+      ...makeFleetValue().catalog('mac-a').control_v1,
+      allow_yolo: false,
+    },
+  };
+  const html = renderWithFleet(
+    React.createElement(RemoteTargetBar, {
+      session,
+      orchestratorCatalog: makeFleetValue().catalog('tz'),
+      draft: {
+        target: 'mac-a',
+        workspace: '/Users/dev/project',
+        mode: 'yolo',
+        scope: 'full',
+        goal: '',
+      },
+      setDraft: () => {},
+      disabled: false,
+    }),
+    { catalogs: { 'mac-a': noYoloTarget } },
+  );
+  assert.match(html, /data-unsupported-mode-error="true"/);
+  assert.match(html, /data-value="yolo"/);
+  assert.match(html, /未启用 YOLO 模式/);
 });
 
 test('AgentForm forbids local file uploads and @ reroutes in remote control mode and hides bar without control_v1', () => {

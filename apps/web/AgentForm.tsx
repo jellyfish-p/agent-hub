@@ -13,7 +13,6 @@ import {
   formatUnknownOperationHint,
   needsModeConfirmation,
   openAndStartControlled,
-  sanitizeControlDraft,
   showRemoteControlBar,
   validateControlStart,
   type BindingVerification,
@@ -162,18 +161,11 @@ export function AgentForm({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [unknownOp, setUnknownOp] = useState<{ id: string; text: string } | null>(null);
 
-  const rawControlDraft = externalControlDraft ?? localControlDraft;
+  const controlDraft = externalControlDraft ?? localControlDraft;
   const setControlDraft = setExternalControlDraft ?? setLocalControlDraft;
   const boundSnapshot = job?.remote_target;
   const bound = Boolean(boundSnapshot);
   const isFreshClaude = !job && !nativeConv && selection.agent === 'claude';
-  const targetCatalogForDraft = rawControlDraft.target
-    ? fleet.catalog(rawControlDraft.target)
-    : undefined;
-  const controlDraft = useMemo(
-    () => sanitizeControlDraft(rawControlDraft, targetCatalogForDraft?.control_v1),
-    [rawControlDraft, targetCatalogForDraft?.control_v1],
-  );
   const remoteControlActive = bound || (isFreshClaude && Boolean(controlDraft.target));
   const controlBarVisible =
     !nativeConv &&
@@ -641,7 +633,7 @@ export function AgentForm({
           effort,
           speed,
           ...(supportsSwarm ? { swarm: Boolean(activeSelection.swarm) } : {}),
-          permission,
+          ...(permission !== undefined ? { permission } : {}),
           prompt: finalPrompt,
           files: ids,
           workspace: nativeConv.workspace || workspace,
@@ -733,7 +725,9 @@ export function AgentForm({
         >
           <Lock className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="min-w-0 truncate">
-            接续 {harnessName(nativeConv.source)} 原生会话 · 已锁定运行环境，可调整模型与权限
+            {nativeConv.source === 'codex'
+              ? '接续 Codex 原生会话 · 原权限未知时默认只读续聊，如需改权限请新建任务'
+              : `接续 ${harnessName(nativeConv.source)} 原生会话 · 已锁定运行环境，可调整模型与权限`}
           </span>
         </div>
       )}

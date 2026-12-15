@@ -1266,8 +1266,8 @@ export async function historyChecks({ url, root, loginKey, call }) {
     await shot('codex');
     const native = await send('原生续聊检查');
     assert.equal(native.status.session, 'native-codex');
-    assert.equal(native.status.permission, 'ask');
-    assert.equal(native.result, 'native-codex ' + cwd + ' ask');
+    assert.equal(native.status.permission, 'read-only');
+    assert.equal(native.result, 'native-codex ' + cwd + ' read-only');
     await page.setViewportSize({ width: 320, height: 600 });
     await get('#historyButton').click();
     await get('[data-source=agy]').click();
