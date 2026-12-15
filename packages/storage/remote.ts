@@ -1,12 +1,13 @@
 import { gitQuery } from './remote-git.js';
 import type { FileArgs, FileBinding } from './remote-path.js';
+export { head, headDelta, saveHeadDelta, type Head } from './remote-git.js';
 export type { FileArgs, FileBinding } from './remote-path.js';
 
 export class RemoteFiles {
   constructor(private readonly state: string) {}
 
   async query(binding: FileBinding, action: string, args: FileArgs) {
-    if (action === 'remote.git') return gitQuery(binding, args);
+    if (action === 'remote.git') return gitQuery(this.state, binding, args);
     throw Error('Unsupported remote query');
   }
 }

@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { RemoteFiles } from '../dist/packages/storage/remote.js';
+import { head, headDelta, saveHeadDelta, RemoteFiles } from '../dist/packages/storage/remote.js';
 
 function repo(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'hub-git-')));
@@ -81,4 +81,31 @@ test('Git queries suppress command helpers and refuse local conversion filters',
   write('.gitattributes', '* filter=custom\n');
   await assert.rejects(query({}), /Git filters/);
   assert.equal(existsSync(join(workspace, 'marker')), false);
+});
+
+test('per-job HEAD delta covers first commit, clean-to-clean changes, branch switches and history edits', async (t) => {
+  const { root, workspace, git, query, write } = repo(t);
+  const initial = await head(workspace);
+  assert.deepEqual(initial, { commit: null, branch: 'main' });
+  write('a', 'first\n');
+  git('add', 'a');
+  git('commit', '-qm', 'first');
+  const first = await headDelta(workspace, initial);
+  assert.match(first.text, /a\s+\|/);
+  assert.equal(first.limitation, undefined);
+  assert.equal((await query({})).text, '');
+  write('a', 'second\n');
+  git('commit', '-qam', 'second');
+  const job_id = 'f'.repeat(32);
+  const summary = await saveHeadDelta(root, job_id, workspace, first.after);
+  assert.equal(summary.limitation, undefined);
+  assert.equal(summary.text, undefined);
+  assert.equal((await query({})).text, '');
+  assert.match((await query({ mode: 'committed', job_id })).text, /1 insertion/);
+  git('switch', '-qc', 'other', first.after.commit);
+  const next = await headDelta(workspace, summary.after);
+  assert.match(next.limitation, /Branch changed/);
+  assert.match(next.limitation, /rewritten history/);
+  assert.match((await query({ mode: 'committed', job_id, path: 'a' })).text, /\+second/);
+  assert.match((await headDelta(root, initial)).limitation, /unavailable/);
 });

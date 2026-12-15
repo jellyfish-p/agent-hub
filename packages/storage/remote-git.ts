@@ -1,7 +1,9 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
 import { devNull } from 'node:os';
 import { promisify } from 'node:util';
-import { check } from './common.js';
+import { check, atomic, load, directory, validId } from './common.js';
 import { gitPath, page, type FileArgs, type FileBinding } from './remote-path.js';
 
 const exec = promisify(execFile);
@@ -72,10 +74,25 @@ function diff(workspace: string, path: string, range: string[]) {
   );
 }
 
-export async function gitQuery(binding: FileBinding, args: FileArgs) {
+export async function gitQuery(state: string, binding: FileBinding, args: FileArgs) {
   const { workspace } = binding;
   const path = gitPath(binding, args.path ?? '.');
   const mode = args.mode ?? 'status';
+  if (mode === 'committed') {
+    const record = load(join(state, 'logs', validId(args.job_id) + '.head.json'));
+    check(record.workspace === workspace, 'Different workspace');
+    const { before, after, limitation, text } = record.delta as Delta;
+    let bytes = Buffer.from(text);
+    if (args.path !== undefined) {
+      check(!before.error && !after.error, 'Commit snapshots unavailable');
+      const commits = range(before, after);
+      if (commits.length) {
+        await checkFilters(workspace);
+        bytes = Buffer.from(await diff(workspace, path, commits));
+      } else bytes = Buffer.alloc(0);
+    }
+    return { before, after, limitation, ...page(bytes, args.cursor) };
+  }
   check(mode === 'status' || mode === 'diff', 'Invalid Git mode');
   check(args.staged === undefined || typeof args.staged === 'boolean', 'Invalid staged flag');
   await checkFilters(workspace);
@@ -84,4 +101,79 @@ export async function gitQuery(binding: FileBinding, args: FileArgs) {
       ? await git(workspace, 'status', '--porcelain', '--untracked-files=all', ...flags, '--', path)
       : await diff(workspace, path, args.staged ? ['--cached'] : []);
   return page(bytes, args.cursor);
+}
+
+export type Head = { commit: string | null; branch: string | null; error?: string };
+type Delta = { before: Head; after: Head; text: string; limitation?: string };
+
+async function ref(workspace: string, ...args: string[]) {
+  try {
+    return (await git(workspace, ...args)).toString().trim();
+  } catch (error) {
+    if ((error as { code?: number }).code === 1) return null;
+    throw error;
+  }
+}
+
+// A missing Git executable, a non-repo workspace and a failed capture must
+// never prevent the job from starting or change its completion status.
+export async function head(workspace: string): Promise<Head> {
+  try {
+    const [commit, branch] = await Promise.all([
+      ref(workspace, 'rev-parse', '--verify', '--quiet', 'HEAD'),
+      ref(workspace, 'symbolic-ref', '--quiet', 'HEAD'),
+    ]);
+    check(branch || commit, 'Missing HEAD');
+    return { commit, branch: branch?.replace(/^refs\/heads\//, '') ?? null };
+  } catch {
+    return { commit: null, branch: null, error: 'Git HEAD unavailable' };
+  }
+}
+
+function range(before: Head, after: Head) {
+  if (before.commit === after.commit) return [];
+  const hash = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+  check(
+    after.commit && hash.test(after.commit) && (!before.commit || hash.test(before.commit)),
+    'Missing commit',
+  );
+  // Compute the empty tree ID without writing to the repository.
+  const base =
+    before.commit ??
+    createHash(after.commit.length === 40 ? 'sha1' : 'sha256')
+      .update('tree 0\0')
+      .digest('hex');
+  return [base, after.commit];
+}
+
+export async function headDelta(workspace: string, before: Head): Promise<Delta> {
+  const after = await head(workspace);
+  const delta: Delta = { before, after, text: '' };
+  if (before.error || after.error) return { ...delta, limitation: before.error || after.error };
+  const notices: string[] = [];
+  if (before.branch !== after.branch) notices.push('Branch changed');
+  try {
+    const commits = range(before, after);
+    if (commits.length) {
+      if (before.commit && (await ref(workspace, 'merge-base', '--is-ancestor', ...commits)) === null)
+        notices.push('Non-linear or rewritten history');
+      await checkFilters(workspace);
+      delta.text = (await diff(workspace, '.', ['--stat', '--stat-width=120', ...commits])).toString();
+    }
+  } catch {
+    notices.push('Commit changes unavailable');
+  }
+  if (notices.length) delta.limitation = notices.join('. ');
+  return delta;
+}
+
+export async function saveHeadDelta(state: string, jobId: string, workspace: string, before: Head) {
+  const delta = await headDelta(workspace, before);
+  const { after, limitation } = delta;
+  try {
+    atomic(join(directory(join(state, 'logs')), validId(jobId) + '.head.json'), { workspace, delta });
+    return { before, after, limitation };
+  } catch {
+    return { before, after, limitation: 'Could not save commit changes' };
+  }
 }
