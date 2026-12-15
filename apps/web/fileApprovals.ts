@@ -7,6 +7,7 @@ import {
   type BindingVerification,
   type LoadedApproval,
 } from './control';
+import { isRevocationConfirmed, isRevocationPending } from './revocations';
 
 export type { FileApproval };
 
@@ -150,6 +151,17 @@ export function isVerifiedFileBinding(
   );
 }
 
+export function fileApprovalRevocationReason(target: string, bindingId: string): string {
+  if (!target || !bindingId) return '';
+  if (isRevocationPending(target, bindingId)) {
+    return '该绑定撤销尚未确认，已禁用批准；仍可查看审批材料或拒绝。';
+  }
+  if (isRevocationConfirmed(target, bindingId)) {
+    return '该绑定已解除，已禁用批准；仍可查看审批材料或拒绝。';
+  }
+  return '';
+}
+
 export function canAllowFileApproval(
   approval: FileApproval,
   verification: BindingVerification | undefined,
@@ -158,6 +170,9 @@ export function canAllowFileApproval(
   targetOnline: boolean,
   nowMs = Date.now(),
 ) {
+  if (fileApprovalRevocationReason(target, approval.binding_id)) {
+    return false;
+  }
   const bindingValid = isVerifiedFileBinding(approval, verification, target);
   return canApproveMaterial(
     { ...approval, state: 'pending' },
@@ -189,8 +204,12 @@ export async function decideFileApproval(params: {
     nowMs = Date.now(),
   } = params;
   if (!targetOnline) throw Error('目标设备离线');
-  if (allow && !canAllowFileApproval(approval, verification, loaded, target, targetOnline, nowMs)) {
-    throw Error('审批材料或绑定未核验通过，已禁用批准');
+  if (allow) {
+    const revokeReason = fileApprovalRevocationReason(target, approval.binding_id);
+    if (revokeReason) throw Error(revokeReason);
+    if (!canAllowFileApproval(approval, verification, loaded, target, targetOnline, nowMs)) {
+      throw Error('审批材料或绑定未核验通过，已禁用批准');
+    }
   }
   const digest = loaded?.action_digest || approval.action_digest;
   if (!digest) throw Error('缺少审批摘要，无法提交决定');

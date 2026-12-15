@@ -6,7 +6,7 @@ import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import { MAX_FILE } from '../../packages/protocol/index.js';
-import { UnknownOperation } from '../../packages/protocol/remote.js';
+import { UnknownOperation, type Remote } from '../../packages/protocol/remote.js';
 import { selectionFor, selectionDetails, refreshSelection, type Selection } from './agentSelection';
 import {
   defaultControlDraft,
@@ -32,6 +32,7 @@ import { ModelPicker } from './ModelPicker';
 import { PermissionPicker } from './PermissionPicker';
 import { QuotaStrip } from './QuotaStrip';
 import { ModeConfirmDialog, RemoteTargetBar } from './RemoteTargetBar';
+import { isRevocationConfirmed, isRevocationPending, useRevocationStatus } from './revocations';
 import { usePageNavigation, workspacePath } from './routes';
 import {
   live,
@@ -120,6 +121,63 @@ type Props = {
 };
 type Ack = { accepted: boolean; id: string; turn_id: string; delivery: string };
 
+export function boundChildRevocationReason(
+  target: string,
+  bindingId: string | undefined,
+  status?: { pending: boolean; confirmed: boolean },
+): string {
+  if (!target || !bindingId) return '';
+  if (isRevocationPending(target, bindingId)) {
+    return '该绑定撤销尚未确认，已暂停继续对话与追加指令；仍可查看输出或停止任务。';
+  }
+  if (isRevocationConfirmed(target, bindingId)) {
+    return '该绑定已解除，不能继续对话或追加指令；仍可查看输出或停止任务。';
+  }
+  if (status?.pending) {
+    return '该绑定撤销尚未确认，已暂停继续对话与追加指令；仍可查看输出或停止任务。';
+  }
+  if (status?.confirmed) {
+    return '该绑定已解除，不能继续对话或追加指令；仍可查看输出或停止任务。';
+  }
+  return '';
+}
+
+export async function submitBoundChildJob(params: {
+  remote: Pick<Remote, 'mutate'>;
+  target: string;
+  job: Pick<Job, 'id' | 'binding_id' | 'turn_id' | 'parent_orchestrator'>;
+  prompt: string;
+  steer: boolean;
+  revocation?: { pending: boolean; confirmed: boolean };
+}): Promise<{ kind: 'steered' } | { kind: 'started'; job: Job }> {
+  const { remote, target, job, prompt, steer, revocation } = params;
+  if (!job.binding_id) throw Error('缺少绑定标识');
+  const blocked = boundChildRevocationReason(target, job.binding_id, revocation);
+  if (blocked) throw Error(blocked);
+  if (steer && job.turn_id) {
+    const ack = await remote.mutate<Ack>(target, 'agent.steer', {
+      binding_id: job.binding_id,
+      id: job.id,
+      message: prompt,
+      expected_turn_id: job.turn_id,
+    });
+    if (!ack.accepted || ack.id !== job.id || ack.turn_id !== job.turn_id) {
+      throw Error('未确认追加结果，请先查看任务状态');
+    }
+    return { kind: 'steered' };
+  }
+  // Resume bound target child via remote.mutate with binding_id + parent;
+  // never pass review:true, permission, workspace, or local files.
+  const started = await remote.mutate<Job>(target, 'agent.start', {
+    binding_id: job.binding_id,
+    ...(job.parent_orchestrator?.job_id ? { parent_job: job.parent_orchestrator.job_id } : {}),
+    agent: 'codex',
+    parent: job.id,
+    prompt,
+  });
+  return { kind: 'started', job: started };
+}
+
 export function AgentForm({
   session,
   hidden,
@@ -169,6 +227,18 @@ export function AgentForm({
   const boundSnapshot = job?.remote_target;
   const bound = Boolean(boundSnapshot);
   const boundChild = Boolean(job?.binding_id && !boundSnapshot);
+  const boundChildRevocation = useRevocationStatus(
+    boundChild ? target : '',
+    boundChild ? (job?.binding_id ?? '') : '',
+  );
+  const boundChildRevoked = Boolean(
+    boundChild && (boundChildRevocation.pending || boundChildRevocation.confirmed),
+  );
+  const boundChildRevokeReason = !boundChildRevoked
+    ? ''
+    : boundChildRevocation.pending
+      ? '该绑定撤销尚未确认，已暂停继续对话与追加指令；仍可查看输出或停止任务。'
+      : '该绑定已解除，不能继续对话或追加指令；仍可查看输出或停止任务。';
   const freshRemoteIntent = !job && !nativeConv && Boolean(controlDraft.target);
   const claudeAvailable = Boolean(catalog && Object.hasOwn(catalog.agents, 'claude'));
   const remoteClaudeBlocked =
@@ -352,7 +422,8 @@ export function AgentForm({
   const directOnline = fleet.connected && !!first?.device.online;
   const locked = direct ? waiting || !directOnline : waiting || (!!job && !done);
   const harnessLocked = locked || continuingNative || bound || boundChild;
-  const hint = direct || job?.approval_id ? '' : job ? steerHint(job, available, steer) : '';
+  const hint =
+    direct || job?.approval_id || boundChildRevoked ? '' : job ? steerHint(job, available, steer) : '';
   const choices =
     !direct && steer && job.agent === 'claude'
       ? priorities.filter(([key]) => job.steer_priorities?.includes(key))
@@ -423,13 +494,15 @@ export function AgentForm({
         }，不会自动回退为单机任务。请重新选择 Claude，或显式切回单机派单。`
       : `跨设备控制目标「${remoteTargetLabel}」仅支持由 Claude 发起，当前调度机未检测到可用 Claude，不会自动回退为单机任务。请恢复 Claude 可用状态，或显式切回单机派单。`;
   const boundChildBlockedReason = boundChild
-    ? attachments.length > 0
-      ? '跨设备绑定子任务不支持上传本机附件，请先移除附件后再发送'
-      : hasLeadingMention
-        ? '跨设备绑定子任务不支持句首 @设备 直达派单，请删除 @提及'
-        : !boundChildCanSteer && !boundChildCanResume
-          ? '请在调度机对应主任务的联动面板中管理此绑定子任务'
-          : ''
+    ? boundChildRevokeReason
+      ? boundChildRevokeReason
+      : attachments.length > 0
+        ? '跨设备绑定子任务不支持上传本机附件，请先移除附件后再发送'
+        : hasLeadingMention
+          ? '跨设备绑定子任务不支持句首 @设备 直达派单，请删除 @提及'
+          : !boundChildCanSteer && !boundChildCanResume
+            ? '请在调度机对应主任务的联动面板中管理此绑定子任务'
+            : ''
     : '';
   const controlModelReady = Boolean(entry && validModel && (!values.length || !!effort));
 
@@ -624,6 +697,11 @@ export function AgentForm({
       return;
     }
     if (boundChild && job?.binding_id) {
+      const revokedReason = boundChildRevocationReason(target, job.binding_id, boundChildRevocation);
+      if (revokedReason) {
+        toast.error(revokedReason);
+        return;
+      }
       if (!prompt.trim()) return toast('请输入任务内容');
       if (attachments.length > 0) {
         toast.error('跨设备绑定子任务不支持上传本机附件，请先移除附件后再发送');
@@ -641,33 +719,21 @@ export function AgentForm({
       setWaiting(true);
       setUnknownOp(null);
       try {
-        if (boundChildCanSteer && job.turn_id) {
-          const ack = await remote.mutate<Ack>(target, 'agent.steer', {
-            binding_id: job.binding_id,
-            id: job.id,
-            message: prompt,
-            expected_turn_id: job.turn_id,
-          });
-          if (!ack.accepted || ack.id !== job.id || ack.turn_id !== job.turn_id)
-            throw Error('未确认追加结果，请先查看任务状态');
-          if (current()) {
-            clearDraft();
-            toast('指令已追加到绑定子任务');
-          }
-          return;
-        }
-        // Resume bound target child via remote.mutate with binding_id + parent;
-        // never pass review:true, permission, workspace, or local files.
-        const started = await remote.mutate<Job>(target, 'agent.start', {
-          binding_id: job.binding_id,
-          ...(job.parent_orchestrator?.job_id ? { parent_job: job.parent_orchestrator.job_id } : {}),
-          agent: 'codex',
-          parent: job.id,
+        const result = await submitBoundChildJob({
+          remote,
+          target,
+          job,
           prompt,
+          steer: boundChildCanSteer,
+          revocation: boundChildRevocation,
         });
         if (current()) {
           clearDraft();
-          select(started);
+          if (result.kind === 'steered') {
+            toast('指令已追加到绑定子任务');
+          } else {
+            select(result.job);
+          }
         }
       } catch (error) {
         if (error instanceof UnknownOperation) {
@@ -889,9 +955,13 @@ export function AgentForm({
           <span className="flex min-w-0 items-center gap-1.5">
             <Lock className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="min-w-0 wrap-anywhere">
-              {boundChildCanResume || boundChildCanSteer
-                ? `跨设备绑定子任务（${job.binding_id.slice(0, 7)}）· 沿用原权限与绑定，不支持本机附件`
-                : `跨设备绑定子任务（${job.binding_id.slice(0, 7)}）· 请在调度机主任务的联动面板中继续或管理`}
+              {boundChildRevoked
+                ? `跨设备绑定子任务（${job.binding_id.slice(0, 7)}）· ${
+                    boundChildRevocation.pending ? '绑定撤销未确认' : '绑定已解除'
+                  }`
+                : boundChildCanResume || boundChildCanSteer
+                  ? `跨设备绑定子任务（${job.binding_id.slice(0, 7)}）· 沿用原权限与绑定，不支持本机附件`
+                  : `跨设备绑定子任务（${job.binding_id.slice(0, 7)}）· 请在调度机主任务的联动面板中继续或管理`}
             </span>
           </span>
           {job.parent_orchestrator && (
@@ -913,6 +983,28 @@ export function AgentForm({
               前往调度机主任务
             </Button>
           )}
+        </div>
+      )}
+      {boundChildRevoked && (
+        <div
+          id="boundChildRevokedBanner"
+          data-bound-child-revoked={boundChildRevocation.pending ? 'pending' : 'confirmed'}
+          role="alert"
+          className={cn(
+            'flex min-w-0 items-start gap-1.5 rounded-2xl border px-3 py-2 text-xs',
+            boundChildRevocation.pending
+              ? 'border-amber-600/35 bg-amber-50/90 text-amber-950'
+              : 'border-destructive/30 bg-destructive/8 text-destructive',
+          )}
+        >
+          <AlertCircle
+            className={cn(
+              'mt-0.5 size-3.5 shrink-0',
+              boundChildRevocation.pending ? 'text-amber-700' : 'text-destructive',
+            )}
+            aria-hidden="true"
+          />
+          <span className="min-w-0 wrap-anywhere">{boundChildRevokeReason}</span>
         </div>
       )}
       {unknownOp && (
@@ -1173,11 +1265,15 @@ export function AgentForm({
               continuingNative && nativeConv
                 ? `在 ${harnessName(nativeConv.source)} 原生会话中继续对话…`
                 : boundChild
-                  ? boundChildCanResume
-                    ? '继续该绑定子任务（沿用原权限与绑定，不支持本机附件）…'
-                    : boundChildCanSteer
-                      ? '向该绑定子任务追加指令（不支持本机附件）…'
-                      : '请在调度机主任务的联动面板中管理此绑定子任务…'
+                  ? boundChildRevoked
+                    ? boundChildRevocation.pending
+                      ? '绑定撤销尚未确认，已暂停发送新指令…'
+                      : '绑定已解除，无法继续发送新指令…'
+                    : boundChildCanResume
+                      ? '继续该绑定子任务（沿用原权限与绑定，不支持本机附件）…'
+                      : boundChildCanSteer
+                        ? '向该绑定子任务追加指令（不支持本机附件）…'
+                        : '请在调度机主任务的联动面板中管理此绑定子任务…'
                   : remoteControlActive
                     ? !job
                       ? `向 ${remoteTargetDevice?.alias || remoteTargetName} 发送跨设备任务（严格远程，不支持本机附件）…`

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { LoaderCircle, RefreshCw, ShieldAlert, ShieldQuestion } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { UnknownOperation } from '../../packages/protocol/remote.js';
+import { UnknownOperation, type Remote } from '../../packages/protocol/remote.js';
 import {
   canWebApproveJob,
   formatUnknownOperationHint,
@@ -11,15 +11,68 @@ import {
   type ApprovalPage,
   type LoadedApproval,
 } from './control';
+import { isRevocationConfirmed, isRevocationPending, useRevocationStatus } from './revocations';
 import { message, type Job, type Session } from './types';
 import { watch } from './watch';
 
 type Preview = { title: string; detail: string };
 
+export function boundApprovalRevocationReason(
+  target: string,
+  bindingId: string | undefined,
+  status?: { pending: boolean; confirmed: boolean },
+): string {
+  if (!target || !bindingId) return '';
+  if (isRevocationPending(target, bindingId)) {
+    return '该绑定撤销尚未确认，已禁用批准；仍可查看审批材料或拒绝。';
+  }
+  if (isRevocationConfirmed(target, bindingId)) {
+    return '该绑定已解除，已禁用批准；仍可查看审批材料或拒绝。';
+  }
+  if (status?.pending) {
+    return '该绑定撤销尚未确认，已禁用批准；仍可查看审批材料或拒绝。';
+  }
+  if (status?.confirmed) {
+    return '该绑定已解除，已禁用批准；仍可查看审批材料或拒绝。';
+  }
+  return '';
+}
+
+export async function decideBoundJobApproval(params: {
+  remote: Pick<Remote, 'mutate'>;
+  target: string;
+  approvalId: string;
+  bindingId: string;
+  loaded?: LoadedApproval;
+  allow: boolean;
+  revocation?: { pending: boolean; confirmed: boolean };
+}) {
+  const { remote, target, approvalId, bindingId, loaded, allow, revocation } = params;
+  if (allow) {
+    const blocked = boundApprovalRevocationReason(target, bindingId, revocation);
+    if (blocked) throw Error(blocked);
+    if (!loaded?.complete || loaded.mismatch || !loaded.action_digest) {
+      throw Error('审批材料未完整核验，已禁用批准');
+    }
+  }
+  await remote.mutate(target, 'approval.decide', {
+    id: approvalId,
+    action_digest: loaded?.action_digest ?? '',
+    allow,
+  });
+}
+
 export function ApprovalPanel({ job, session }: { job: Job; session: Session }) {
   const { remote, target, toast, available } = session;
   const { id, owner, approval_id, binding_id } = job;
   const isBound = Boolean(binding_id);
+  const revocation = useRevocationStatus(isBound ? target : '', isBound ? (binding_id ?? '') : '');
+  const revokedLocally = Boolean(isBound && (revocation.pending || revocation.confirmed));
+  const revokeReason = !revokedLocally
+    ? ''
+    : revocation.pending
+      ? '该绑定撤销尚未确认，已禁用批准；仍可查看审批材料或拒绝。'
+      : '该绑定已解除，已禁用批准；仍可查看审批材料或拒绝。';
   // Any trusted Web account may review & decide approvals for a bound or remote_target job,
   // while keeping approval.get/decide strictly for target-side binding_id jobs.
   const canAct = canWebApproveJob(job, remote.cfg.name);
@@ -83,17 +136,28 @@ export function ApprovalPanel({ job, session }: { job: Job; session: Session }) 
 
   async function decide(allow: boolean) {
     if (sending || !available || !approval_id) return;
-    if (isBound) {
-      if (allow && (!boundLoaded?.complete || boundLoaded.mismatch || !boundLoaded.action_digest)) {
-        toast('审批材料未完整核验，已禁用批准');
-        return;
+    if (isBound && binding_id) {
+      if (allow) {
+        const blocked = boundApprovalRevocationReason(target, binding_id, revocation);
+        if (blocked) {
+          toast(blocked);
+          return;
+        }
+        if (!boundLoaded?.complete || boundLoaded.mismatch || !boundLoaded.action_digest) {
+          toast('审批材料未完整核验，已禁用批准');
+          return;
+        }
       }
       setSending(true);
       try {
-        await remote.mutate(target, 'approval.decide', {
-          id: approval_id,
-          action_digest: boundLoaded?.action_digest ?? '',
+        await decideBoundJobApproval({
+          remote,
+          target,
+          approvalId: approval_id,
+          bindingId: binding_id,
+          loaded: boundLoaded,
           allow,
+          revocation,
         });
       } catch (error) {
         toast(error instanceof UnknownOperation ? formatUnknownOperationHint(error) : message(error));
@@ -116,6 +180,7 @@ export function ApprovalPanel({ job, session }: { job: Job; session: Session }) 
       available &&
       !sending &&
       !boundLoading &&
+      !revokedLocally &&
       boundLoaded?.complete &&
       !boundLoaded.mismatch &&
       boundLoaded.action_digest,
@@ -139,6 +204,27 @@ export function ApprovalPanel({ job, session }: { job: Job; session: Session }) 
           )}
         </AlertTitle>
         <AlertDescription className="col-span-full mt-2 min-w-0 space-y-2">
+          {revokedLocally && (
+            <p
+              role="alert"
+              data-bound-approval-revoked={revocation.pending ? 'pending' : 'confirmed'}
+              className={
+                revocation.pending
+                  ? 'flex items-start gap-1.5 rounded-lg border border-amber-600/35 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-950'
+                  : 'flex items-start gap-1.5 rounded-lg border border-destructive/30 bg-destructive/8 px-2.5 py-1.5 text-xs text-destructive'
+              }
+            >
+              <ShieldAlert
+                className={
+                  revocation.pending
+                    ? 'mt-0.5 size-3.5 shrink-0 text-amber-700'
+                    : 'mt-0.5 size-3.5 shrink-0'
+                }
+                aria-hidden="true"
+              />
+              <span className="wrap-anywhere">{revokeReason}</span>
+            </p>
+          )}
           {turnWide && (
             <p className="flex items-center gap-1.5 rounded-lg border border-destructive/30 bg-destructive/8 px-2.5 py-1.5 text-xs text-destructive">
               <ShieldAlert className="size-3.5 shrink-0" />

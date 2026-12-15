@@ -31,11 +31,13 @@ import {
   canAllowFileApproval,
   decideFileApproval,
   fileApprovalActionLabel,
+  fileApprovalRevocationReason,
   isVerifiedFileBinding,
   loadVerifiedFileApproval,
   type FileApproval,
 } from './fileApprovals';
 import { useFleet } from './fleet';
+import { useRevocationStatus } from './revocations';
 import { message, type Device } from './types';
 import { useNow } from './usageFormat';
 
@@ -74,6 +76,13 @@ export function FileApprovalReviewCard({
   onDecide,
   onClose,
 }: ReviewCardProps) {
+  const revocation = useRevocationStatus(target, approval.binding_id);
+  const revokedLocally = revocation.pending || revocation.confirmed;
+  const revokeReason = !revokedLocally
+    ? ''
+    : revocation.pending
+      ? '该绑定撤销尚未确认，已禁用批准；仍可查看审批材料或拒绝。'
+      : '该绑定已解除，已禁用批准；仍可查看审批材料或拒绝。';
   const deviceLabel = device?.alias ? `${device.alias} (${target})` : target;
   const expired = Number.isFinite(approval.expires_at) && approval.expires_at * 1000 <= nowMs;
   const bindingValid = isVerifiedFileBinding(approval, verification, target);
@@ -85,6 +94,7 @@ export function FileApprovalReviewCard({
     stillPending &&
     !loading &&
     !deciding &&
+    !revokedLocally &&
     canAllowFileApproval(approval, verification, currentLoaded, target, targetOnline, nowMs);
   const denyEnabled =
     stillPending &&
@@ -102,13 +112,17 @@ export function FileApprovalReviewCard({
       ? '审批已过期'
       : !targetOnline
         ? '目标设备离线'
-        : loading
-          ? '正在核验绑定与审批材料…'
-          : !bindingValid
-            ? '绑定未通过核验，不可批准'
-            : allowEnabled
-              ? '绑定与摘要已校验，可决定'
-              : '完整材料核验通过后可批准';
+        : revokedLocally
+          ? revocation.pending
+            ? '绑定撤销尚未确认，已禁用批准'
+            : '绑定已解除，已禁用批准'
+          : loading
+            ? '正在核验绑定与审批材料…'
+            : !bindingValid
+              ? '绑定未通过核验，不可批准'
+              : allowEnabled
+                ? '绑定与摘要已校验，可决定'
+                : '完整材料核验通过后可批准';
 
   return (
     <section
@@ -193,6 +207,25 @@ export function FileApprovalReviewCard({
           >
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <span>该文件审批已由其他终端处理或已过期，无需重复操作。</span>
+          </div>
+        )}
+
+        {revokedLocally && (
+          <div
+            role="alert"
+            data-file-approval-revoked={revocation.pending ? 'pending' : 'confirmed'}
+            className={cn(
+              'flex items-start gap-2 rounded-xl border px-3 py-2',
+              revocation.pending
+                ? 'border-amber-600/35 bg-amber-50 text-amber-950'
+                : 'border-destructive/30 bg-destructive/8 text-destructive',
+            )}
+          >
+            <ShieldAlert
+              className={cn('mt-0.5 size-3.5 shrink-0', revocation.pending && 'text-amber-700')}
+              aria-hidden="true"
+            />
+            <span className="wrap-anywhere">{revokeReason}</span>
           </div>
         )}
 
@@ -359,7 +392,10 @@ export function FileApprovalReviewCard({
             data-file-approval-allow={approval.id}
             size="sm"
             disabled={!allowEnabled}
-            onClick={() => onDecide(true)}
+            onClick={() => {
+              if (!allowEnabled) return;
+              onDecide(true);
+            }}
           >
             {deciding && <LoaderCircle className="size-3.5 motion-safe:animate-spin" />}
             允许本次
@@ -392,6 +428,7 @@ function FileApprovalDialogBody({
   onClose: () => void;
 }) {
   const nowMs = useNow(5_000);
+  const revocation = useRevocationStatus(target, approval.binding_id);
   const [loading, setLoading] = useState(false);
   const [verification, setVerification] = useState<BindingVerification>();
   const [loaded, setLoaded] = useState<LoadedApproval>();
@@ -448,6 +485,18 @@ function FileApprovalDialogBody({
 
   async function handleDecide(allow: boolean) {
     if (deciding || !targetOnline || !stillPending) return;
+    if (allow) {
+      const revokeReason = fileApprovalRevocationReason(target, approval.binding_id);
+      if (revokeReason || revocation.pending || revocation.confirmed) {
+        setDecideError(
+          revokeReason ||
+            (revocation.pending
+              ? '该绑定撤销尚未确认，已禁用批准；仍可查看审批材料或拒绝。'
+              : '该绑定已解除，已禁用批准；仍可查看审批材料或拒绝。'),
+        );
+        return;
+      }
+    }
     const tracker = decideRef.current;
     const seq = ++tracker.seq;
     setDeciding(true);
