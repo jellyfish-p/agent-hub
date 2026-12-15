@@ -8,8 +8,18 @@ import { runAgent, type AgentHooks } from '../../packages/agents/index.js';
 import { quotaWindows, tokenSnapshot } from '../../packages/agents/metrics.js';
 import type { ShellRequest } from './shell.js';
 import { Approvals } from './approvals.js';
+import { BoundApproval } from './boundApproval.js';
 
 async function terminal(spec: Record<string, any>, hooks: AgentHooks) {
+  hooks.signal.throwIfAborted();
+  if (spec.run_limit_sec !== undefined) {
+    check(
+      Number.isSafeInteger(spec.run_limit_sec) &&
+        spec.run_limit_sec > 0 &&
+        spec.run_limit_sec <= 2147483,
+      'Invalid command runtime limit',
+    );
+  }
   const [cmd, ...args] = spec.argv;
   const child = spawn(cmd, args, { cwd: spec.cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   if (child.pid) hooks.started(child.pid);
@@ -35,6 +45,9 @@ async function terminal(spec: Record<string, any>, hooks: AgentHooks) {
   } finally {
     hooks.signal.removeEventListener('abort', abort);
     clearTimeout(force);
+    // A descendant can ignore TERM and close its pipes before the leader exits.
+    // Reap the remaining group even if close arrived before the grace timer.
+    if (child.pid && (hooks.signal.aborted || spec.binding_id)) kill('SIGKILL');
   }
 }
 
@@ -64,6 +77,11 @@ async function supervise(root: string, jid: string) {
     wake();
   }
   const approvals = new Approvals((approval_id) => publish({ approval_id }));
+  const bound =
+    spec.binding_id && spec.worker_socket
+      ? new BoundApproval(spec.worker_socket, jid, spec.binding_id, publish)
+      : undefined;
+  let deadline: NodeJS.Timeout | undefined;
   function emit(text: string) {
     if (!text) return;
     let bytes = Buffer.from(text);
@@ -89,7 +107,7 @@ async function supervise(root: string, jid: string) {
   function stop() {
     if (!abort.signal.aborted && live(status.state)) {
       approvals.close();
-      publish({ state: 'stopping', can_steer: false, approval_id: undefined });
+      publish({ state: 'stopping', can_steer: false, approval_id: undefined, reviewing: undefined });
       abort.abort();
     }
   }
@@ -135,7 +153,14 @@ async function supervise(root: string, jid: string) {
     publish,
     recordInput: (text) => jobs.conversations.input(jid, text, now()),
     approve: spec.web ? (request, signal) => approvals.request(request, signal) : undefined,
-    started: (pid) => publish({ pid }),
+    started: (pid) => {
+      publish({ pid });
+      if (status.kind === 'terminal' && spec.run_limit_sec !== undefined)
+        deadline = setTimeout(() => {
+          status.run_limit_exceeded = true;
+          stop();
+        }, spec.run_limit_sec * 1000);
+    },
     onSteer: (handler) => {
       steer = handler;
     },
@@ -170,7 +195,14 @@ async function supervise(root: string, jid: string) {
           stop();
         },
       );
-    } else await terminal(spec, hooks);
+    } else {
+      if (spec.wait_for_approval) {
+        check(bound, 'Missing command approval channel');
+        await bound.command(abort.signal);
+        if (jobs.stopRequested(jid)) return stop();
+      }
+      await terminal(spec, hooks);
+    }
     status.state = 'done';
   } catch (error) {
     if (!abort.signal.aborted) {
@@ -179,8 +211,10 @@ async function supervise(root: string, jid: string) {
       emit('\n' + status.error);
     }
   } finally {
+    clearTimeout(deadline);
     approvals.close();
     delete status.approval_id;
+    delete status.reviewing;
     if (abort.signal.aborted) status.state = 'stopped';
     Object.assign(status, { ended: now(), can_steer: false });
     jobs.save(status, undefined, result);

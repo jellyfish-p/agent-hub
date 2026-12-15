@@ -119,6 +119,7 @@ export class Jobs {
     if (!alive && now() - s.started > 5) {
       s.state = 'interrupted';
       delete s.approval_id;
+      delete s.reviewing;
       s.version = id();
       s.ended = now();
       s.can_steer = false;
