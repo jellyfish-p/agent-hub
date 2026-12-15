@@ -51,6 +51,7 @@ func TestReviewConfig(t *testing.T) {
 	}
 	for _, pair := range [][2]string{
 		{"https", "http"}, {"host.example", "user@host.example"}, {"host.example", ""},
+		{"host.example", "host.example:0"}, {"host.example", "host.example:65536"}, {"host.example", "[::1]:"},
 		{"responses", "chat"}, {"review-test", " "}, {"api_key_env", "api_key"},
 		{"}", `,"model":"duplicate"}`}, {"}", `,"timeout_ms":0}`},
 		{"}", `,"max_inflight":null}`}, {"}", `,"instructions":"override"}`},

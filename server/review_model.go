@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -64,9 +65,14 @@ func loadReviewer(path string) *reviewer {
 	model := reviewString(cfg["model"])
 	env := reviewString(cfg["api_key_env"])
 	if reviewString(cfg["provider"]) != "responses" || err != nil || u.Scheme != "https" ||
-		u.Hostname() == "" || u.User != nil || u.Fragment != "" ||
+		u.Hostname() == "" || strings.HasSuffix(u.Host, ":") || u.User != nil || u.Fragment != "" ||
 		model == "" || strings.TrimSpace(model) != model || !validLabel(model, 256) || !keyEnvName.MatchString(env) {
 		return nil
+	}
+	if raw := u.Port(); raw != "" {
+		if port, err := strconv.ParseUint(raw, 10, 16); err != nil || port == 0 {
+			return nil
+		}
 	}
 	key := os.Getenv(env)
 	if key == "" || !validLabel(key, 8192) || strings.TrimSpace(key) != key {
