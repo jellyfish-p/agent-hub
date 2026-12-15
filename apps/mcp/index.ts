@@ -216,7 +216,7 @@ export async function mcp(config: Profile) {
         options.agent = 'codex';
       }
       const { agent, model, effort, speed, swarm } = quickSelection(catalog, options);
-      const status: Job = await submit('agent.start')(
+      const status: Job & { operation_id?: string } = await submit('agent.start')(
         { device, prompt, files, local_paths, agent, model, effort, speed, swarm, review },
         ctx,
       );
@@ -228,6 +228,7 @@ export async function mcp(config: Profile) {
         speed: status.speed,
         swarm: status.swarm,
         job_id: status.id,
+        ...(status.operation_id && { operation_id: status.operation_id }),
         state: status.state,
         status,
       };

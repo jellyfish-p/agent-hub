@@ -495,7 +495,7 @@ export class Workstation {
         action: args.action,
         operation_id: args.operation_id,
       });
-      if (!web && args.action !== 'agent.review') {
+      if (!web && (args.action !== 'agent.review' || args.binding_id !== undefined)) {
         const binding = control.store.get(receipt.binding_id, actor);
         check(!args.binding_id || args.binding_id === binding.binding_id, 'Wrong operation binding');
       }

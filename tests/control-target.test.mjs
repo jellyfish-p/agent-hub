@@ -167,3 +167,22 @@ test('a command is gated, deduplicated, can be stopped before execution and keep
   assert.equal(readFileSync(join(dir, 'marker'), 'utf8'), 'okok');
   assert.deepEqual(await web('approval.list', yolo), []);
 });
+
+test('a standalone review receipt cannot be queried through a bound MCP context', async (t) => {
+  const { open, host, done } = await target(t);
+  const operation_id = id();
+  const job = await host.route('tz', 'agent.review', {
+    agent: 'codex',
+    model: 'fixture-model',
+    effort: 'high',
+    prompt: '当前权限',
+    operation_id,
+  });
+  await done(job.id);
+  const args = { action: 'agent.review', operation_id };
+  assert.equal((await host.route('tz', 'control.operation.get', args)).id, job.id);
+  const { binding_id } = await open();
+  await assert.rejects(
+    host.route('tz', 'control.call', { ...args, binding_id, method: 'control.operation.get' }),
+  );
+});
