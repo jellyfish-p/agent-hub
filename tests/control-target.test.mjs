@@ -133,3 +133,37 @@ test('frozen writes allow cross-account consent once, recheck conflicts and neve
   assert.equal(response.status, 'done');
   assert.deepEqual(await web('approval.list', yolo), []);
 });
+
+test('a command is gated, deduplicated, can be stopped before execution and keeps its job receipt', async (t) => {
+  const { host, web, open, done, dir } = await target(t);
+  const exec = (binding, operation_id = id()) =>
+    host.route('tz', 'remote.exec', {
+      binding_id: binding.binding_id,
+      operation_id,
+      command: 'printf ok >> marker; echo 完成',
+    });
+  await assert.rejects(exec(await open()), /isolation/);
+  const full = await open('full');
+  const pending = await exec(full);
+  assert(pending.approval_id);
+  await web('job.stop', { id: pending.job_id }, 'phone');
+  assert.equal((await done(pending.job_id)).status.state, 'stopped');
+  assert.deepEqual(await web('approval.list', full), []);
+  const ready = await exec(full);
+  const [approval] = await web('approval.list', full);
+  assert.equal(approval.job_id, ready.job_id);
+  await web(
+    'approval.decide',
+    { id: approval.id, action_digest: approval.action_digest, allow: true },
+    'phone',
+  );
+  const page = await done(ready.job_id);
+  assert.equal(page.output, '完成\n');
+  assert.deepEqual(await exec(full, ready.operation_id), ready);
+  assert.equal(readFileSync(join(dir, 'marker'), 'utf8'), 'ok');
+  const yolo = await open('yolo', 'none');
+  const other = await exec(yolo);
+  assert.equal((await done(other.job_id)).status.state, 'done');
+  assert.equal(readFileSync(join(dir, 'marker'), 'utf8'), 'okok');
+  assert.deepEqual(await web('approval.list', yolo), []);
+});

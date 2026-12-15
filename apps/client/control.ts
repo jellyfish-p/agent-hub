@@ -90,6 +90,11 @@ export class Control {
   async listen() {
     this.ipc = await listen(async (msg) => {
       if (msg.op === 'mcp') return this.forward(msg);
+      if (msg.op === 'job.validate') {
+        this.store.get(msg.binding_id);
+        const job = checkRunnerJob(this.jobs, msg.binding_id, msg.id, true);
+        return !this.jobs.stopRequested(job.id);
+      }
       return this.decisions.runner(msg);
     });
   }

@@ -197,6 +197,7 @@ export class Workstation {
       } else {
         status.binding_id = spec.binding_id = binding.binding_id;
         spec.worker_socket = this.control!.socket;
+        spec.validate_binding = true;
         if (parent_job)
           status.parent_orchestrator = { device: binding.orchestrator, job_id: validId(parent_job) };
       }
@@ -210,6 +211,29 @@ export class Workstation {
       Object.assign(spec, { shell, ...dimensions(args) });
       status.title = basename(shell);
       status.interactive = true;
+    } else if (kind === 'terminal' && context) {
+      const { command, run_limit_sec } = args;
+      check(
+        typeof command === 'string' &&
+          command.trim() &&
+          !command.includes('\0') &&
+          Buffer.byteLength(command) <= 120000,
+        'Invalid command',
+      );
+      check(
+        run_limit_sec === undefined ||
+          (Number.isSafeInteger(run_limit_sec) && run_limit_sec > 0 && run_limit_sec <= 2147483),
+        'Invalid run_limit_sec',
+      );
+      const { binding } = context;
+      check(
+        binding.control_mode === 'full' || binding.control_mode === 'yolo',
+        'Workspace commands unavailable without isolation',
+      );
+      status.title = 'Remote command';
+      spec.argv = ['/bin/sh', '-c', command];
+      spec.run_limit_sec = run_limit_sec;
+      spec.wait_for_approval = binding.reviewer !== 'none';
     } else if (kind === 'terminal') {
       const entries = this.commands();
       check(
@@ -363,6 +387,22 @@ export class Workstation {
     }
     if (web && status.workspace !== this.project) this.history.open(owner, status.workspace);
     this.jobs.create(status, spec, kind === 'agent' ? args.prompt : undefined);
+    if (spec.wait_for_approval && context) {
+      try {
+        const pending = this.control!.decisions.open(
+          context.binding,
+          'remote.exec',
+          { argv: spec.argv, cwd: workspace, run_limit_sec: spec.run_limit_sec },
+          { job_id: jid },
+        );
+        if (pending.status === 'pending') status.approval_id = pending.approval_id;
+        else status.reviewing = true;
+        this.jobs.save(status);
+      } catch (error) {
+        this.jobs.save({ ...status, state: 'failed', error: errorText(error), ended: now() });
+        throw error;
+      }
+    }
     // Only local code owns argv. A disconnected controller must not terminate the task.
     const child = spawn(process.execPath, [runner, this.state, jid], {
       stdio: 'ignore',
@@ -483,6 +523,21 @@ export class Workstation {
       const binding = management ? undefined : control.store.get(key, web ? undefined : actor);
       if (['job.read', 'job.stop', 'agent.get', 'agent.stop', 'agent.steer'].includes(action))
         checkRunnerJob(this.jobs, key, args.id);
+      if (binding && action === 'remote.exec') {
+        return control.store.operations.run(actor, action, args, async () => {
+          const job = this.start(actor, 'terminal', { ...args, workspace: binding.workspace }, true, {
+            binding,
+            parent_job: args.parent_job,
+          });
+          return {
+            binding_id: key,
+            job_id: job.id,
+            state: job.state,
+            approval_id: job.approval_id,
+            reviewing: job.reviewing,
+          };
+        });
+      }
       if (binding && action.startsWith('remote.')) return control.file(actor, binding, action, args);
       if (action === 'agent.start' && binding) {
         return control.store.operations.run(actor, action, args, async () => {
