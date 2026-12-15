@@ -47,15 +47,20 @@ import {
 import { cn } from '@/lib/utils';
 import {
   availableModesForTarget,
+  bindingAllowsNativeDev,
   bindingModeLabel,
   bindingStatusLabel,
+  bindingSupportsNativeDev,
   controlModeHint,
   controlModeLabel,
   controlScopeLabel,
   defaultGoalFromPrompt,
   formatExpiryRemaining,
   fromBindingSpec,
+  intendedAllowNativeDev,
   nextControlDraftMode,
+  nextControlDraftTarget,
+  supportsNativeDevOptIn,
   toBindingSpec,
   unsupportedModeReason,
   type BindingVerification,
@@ -255,6 +260,8 @@ export function RemoteTargetBar({
     const { mode } = fromBindingSpec(liveBinding);
     const isYolo = mode === 'yolo';
     const isServer = mode === 'server';
+    const supportsNativeDev = bindingSupportsNativeDev(liveBinding);
+    const nativeDevActive = bindingAllowsNativeDev(liveBinding);
     const ModeIcon = modeIcon(mode);
     const status = verification?.status ?? 'verifying';
     const isValid = status === 'valid';
@@ -272,13 +279,16 @@ export function RemoteTargetBar({
         data-binding-status={status}
         data-binding-mode={liveBinding.control_mode}
         data-binding-reviewer={liveBinding.reviewer}
+        data-binding-native-dev={supportsNativeDev ? (nativeDevActive ? 'true' : 'false') : undefined}
         className={cn(
           'flex min-w-0 flex-col gap-1.5 rounded-2xl border px-3 py-2 text-xs',
           isYolo && isValid
             ? 'border-destructive/45 bg-destructive/8 text-foreground'
             : isInvalid || isUnconfirmedRevoke
               ? 'border-amber-600/35 bg-amber-50/80 text-foreground'
-              : 'border-accent-foreground/25 bg-secondary/50 text-foreground',
+              : nativeDevActive && isValid
+                ? 'border-amber-600/35 bg-amber-50/55 text-foreground'
+                : 'border-accent-foreground/25 bg-secondary/50 text-foreground',
         )}
       >
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -339,6 +349,22 @@ export function RemoteTargetBar({
             )}
             {bindingStatusLabel(status)}
           </Badge>
+
+          {supportsNativeDev && (
+            <Badge
+              data-native-dev-badge={nativeDevActive ? 'true' : 'false'}
+              variant="outline"
+              className={cn(
+                'h-5 gap-1 rounded-full px-2 text-[11px]',
+                nativeDevActive
+                  ? 'border-amber-600/40 bg-amber-500/15 font-medium text-amber-950'
+                  : 'border-border/80 bg-background/80 font-normal text-muted-foreground',
+              )}
+            >
+              {nativeDevActive && <AlertTriangle className="size-3 shrink-0" aria-hidden="true" />}
+              <span>{nativeDevActive ? '原生 Codex 开发' : '仅只读 Codex'}</span>
+            </Badge>
+          )}
 
           <span className="hidden items-center gap-1 text-[11px] text-muted-foreground sm:inline-flex">
             <Lock className="size-3 shrink-0" aria-hidden="true" />
@@ -448,6 +474,23 @@ export function RemoteTargetBar({
           </p>
         )}
 
+        {nativeDevActive && isValid && (
+          <p
+            data-native-dev-banner="true"
+            className="flex min-w-0 items-start gap-1.5 text-[11px] text-amber-950"
+          >
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+            <span className="min-w-0 wrap-anywhere">
+              已开启原生 Codex 开发：Codex 在目标机{' '}
+              <code className="font-mono">workspace-write / on-request</code>{' '}
+              沙箱内可自主修改文件并执行命令，不经逐次 Hub 审批（超出沙箱的额外原生请求交由
+              {isServer ? '代审服务' : '本人审批'}
+              ，整轮权限始终交本人手动确认）；Hub 直接写入与命令仍按「{bindingModeLabel(liveBinding)}
+              」审批。
+            </span>
+          </p>
+        )}
+
         {verification?.reason && status !== 'valid' && (
           <p
             role="status"
@@ -490,7 +533,8 @@ export function RemoteTargetBar({
   // Preserve the user's explicit selection without silently downgrading modes.
   const currentMode: WebControlMode = draft.mode;
   const unsupportedMode = targetSelected ? unsupportedModeReason(currentMode, targetCaps) : '';
-  const showScopeChoice = currentMode === 'ask' || currentMode === 'server';
+  const showScopeChoice = supportsNativeDevOptIn(currentMode);
+  const nativeDevEnabled = intendedAllowNativeDev(draft);
   const workspaceExecBlocked =
     showScopeChoice && draft.scope === 'workspace' && targetCaps?.workspace_exec === false;
   const reviewInfo = targetCaps?.review_v1;
@@ -516,20 +560,14 @@ export function RemoteTargetBar({
               disabled={disabled}
               onValueChange={(value) => {
                 if (value === LOCAL_OPTION) {
-                  setDraft({ target: '', workspace: '', mode: 'ask', scope: 'workspace', goal: '' });
+                  setDraft(nextControlDraftTarget(draft, ''));
                   setAdvancedOpen(false);
                   return;
                 }
                 const nextCaps = fleet.catalog(value)?.control_v1;
                 const nextProject = fleet.catalog(value)?.project;
                 const nextWs = nextCaps?.workspace_roots?.[0] || nextProject || '';
-                setDraft({
-                  target: value,
-                  workspace: nextWs,
-                  mode: 'ask',
-                  scope: 'workspace',
-                  goal: draft.goal,
-                });
+                setDraft(nextControlDraftTarget(draft, value, nextWs));
               }}
             >
               <SelectTrigger
@@ -876,10 +914,73 @@ export function RemoteTargetBar({
         </div>
       )}
 
+      {targetSelected && showScopeChoice && !unsupportedMode && (
+        <div
+          id="controlNativeDevOption"
+          data-native-dev-enabled={nativeDevEnabled ? 'true' : 'false'}
+          className={cn(
+            'flex min-w-0 flex-col gap-1 rounded-xl border px-2.5 py-2 text-[11px]',
+            nativeDevEnabled
+              ? 'border-amber-600/40 bg-amber-50/85 text-amber-950'
+              : 'border-border/75 bg-background/75 text-foreground/90',
+          )}
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+            <label
+              htmlFor="controlAllowNativeDev"
+              className="flex min-w-0 cursor-pointer items-center gap-2 font-medium text-foreground"
+            >
+              <Checkbox
+                id="controlAllowNativeDev"
+                checked={nativeDevEnabled}
+                disabled={disabled || !targetOnline}
+                onCheckedChange={(checked) => setDraft({ ...draft, allowNativeDev: checked === true })}
+              />
+              <span className="min-w-0 wrap-anywhere">允许原生 Codex 开发</span>
+            </label>
+            <Badge
+              variant="outline"
+              className={cn(
+                'h-5 shrink-0 rounded-full px-2 text-[10px] font-medium',
+                nativeDevEnabled
+                  ? 'border-amber-600/40 bg-amber-500/15 text-amber-950'
+                  : 'border-border/80 bg-muted/60 text-muted-foreground',
+              )}
+            >
+              {nativeDevEnabled ? '沙箱内免逐次 Hub 审批' : '默认关闭 · 仅只读 Codex'}
+            </Badge>
+          </div>
+          <p
+            data-native-dev-disclosure="true"
+            className={cn(
+              'min-w-0 leading-4 wrap-anywhere',
+              nativeDevEnabled ? 'text-amber-950' : 'text-muted-foreground',
+            )}
+          >
+            {nativeDevEnabled ? (
+              <>
+                仅对本次绑定生效（不写入草稿）：Codex 将在目标机{' '}
+                <code className="font-mono">workspace-write / on-request</code>{' '}
+                沙箱内自主修改文件并执行命令，<strong>不经过逐次 Hub 审批</strong>
+                ；超出沙箱的额外原生请求交由
+                {currentMode === 'server' ? '代审服务（敏感/超限转人工）' : '本人审批'}
+                ，整轮权限始终交本人手动确认。Hub 直接写入与命令仍按「
+                {controlModeLabel(currentMode)}」审批。
+              </>
+            ) : (
+              <>
+                默认仅允许经{currentMode === 'server' ? '代审或本人审批' : '本人审批'}的 Hub
+                直接写入与只读 Codex（如只读 Review），不开放原生 Codex 开发。
+              </>
+            )}
+          </p>
+        </div>
+      )}
+
       {targetSelected && workspaceExecBlocked && (
         <p className="text-[11px] text-muted-foreground">
-          当前目标机无法对工作区命令做子进程隔离，工作区范围内仅开放受限文件与只读 Git
-          工具；如需执行命令请在「高级设置」选用跨目录访问。
+          当前目标机无法对工作区命令做子进程隔离，Hub 工作区直接工具仅开放受限文件与只读 Git 工具；如需
+          Hub 直接执行命令请在「高级设置」选用跨目录访问。
         </p>
       )}
 
@@ -913,10 +1014,14 @@ export function RemoteTargetBar({
                       'workspace',
                       '仅限工作区（默认）',
                       targetCaps?.workspace_exec === false
-                        ? '限定在所选真实目录；开放受限文件与 Git，停用通用命令'
-                        : '限定在所选真实目录内读写与执行',
+                        ? 'Hub 直接工具限定在所选真实目录；开放受限文件与 Git，停用 Hub 通用命令'
+                        : 'Hub 直接读写与执行限定在所选真实目录内',
                     ],
-                    ['full', '跨目录访问', '跨目录读取免审，写入、命令和进程输入仍需逐次审批'],
+                    [
+                      'full',
+                      '跨目录访问',
+                      'Hub 直接跨目录读取免审，Hub 直接写入、命令和进程输入仍按当前模式审批',
+                    ],
                   ] as [ControlScope, string, string][]
                 ).map(([value, title, desc]) => {
                   const checked = draft.scope === value;
@@ -970,10 +1075,18 @@ export function RemoteTargetBar({
                 </Badge>
               )}
             </p>
-            <p>· 目标机 Hub 模式：按上方「{controlModeLabel(currentMode)}」执行与审批。</p>
             <p>
-              · 原生 Agent：一键 Review
-              始终独立只读；原生沙箱内允许的写入可能不触发逐次审批，整轮权限仅交本人确认。
+              · 目标机 Hub 直接操作：按上方「{controlModeLabel(currentMode)}」执行与审批（仅作用于 Hub
+              直接读写、命令与进程输入）。
+            </p>
+            <p>
+              {currentMode === 'read-only'
+                ? '· 原生 Codex：仅限只读 Review，不开放原生开发。'
+                : currentMode === 'yolo'
+                  ? '· 原生 Agent：一键 Review 始终独立只读；其他原生子任务按 YOLO 权限执行。'
+                  : nativeDevEnabled
+                    ? `· 原生 Codex：已开启开发，workspace-write / on-request 沙箱内可自主修改文件并执行命令且不经逐次 Hub 审批；额外原生请求交由${currentMode === 'server' ? '代审服务' : '本人审批'}，整轮权限始终交本人手动确认；一键 Review 仍独立只读。`
+                    : '· 原生 Codex：默认仅允许只读 Codex（如一键 Review），未开放原生 Codex 开发。'}
             </p>
           </div>
         </div>
@@ -992,6 +1105,185 @@ type ConfirmProps = {
   onConfirm: () => void;
 };
 
+type ConfirmDetailsProps = {
+  draft: ControlDraft;
+  prompt: string;
+  targetDevice?: Device;
+  targetCatalog?: Catalog;
+  ackYolo?: boolean;
+  onAckYoloChange?: (checked: boolean) => void;
+};
+
+export function modeConfirmTitle(draft: Pick<ControlDraft, 'mode' | 'scope' | 'allowNativeDev'>) {
+  if (draft.mode === 'yolo') return '确认启用 YOLO 模式';
+  if (draft.mode === 'server') return '确认启用「替我审批」';
+  if (draft.scope === 'full') return '确认启用跨目录访问';
+  if (intendedAllowNativeDev(draft)) return '确认开启原生 Codex 开发';
+  return '确认跨设备控制设置';
+}
+
+export function ModeConfirmDetails({
+  draft,
+  prompt,
+  targetDevice,
+  targetCatalog,
+  ackYolo = false,
+  onAckYoloChange,
+}: ConfirmDetailsProps) {
+  const caps = targetCatalog?.control_v1;
+  const review = caps?.review_v1;
+  const targetLabel = deviceTitle(targetDevice, draft.target);
+  const effectiveGoal = defaultGoalFromPrompt(prompt, draft.goal);
+
+  const isYolo = draft.mode === 'yolo';
+  const isServer = draft.mode === 'server';
+  const isFullScope = !isYolo && draft.scope === 'full';
+  const isNativeDev = intendedAllowNativeDev(draft);
+  const actualControlMode = toBindingSpec(draft.mode, draft.scope).control_mode;
+  const scopeLabel = controlScopeLabel(actualControlMode);
+
+  return (
+    <div className="space-y-2.5 text-left text-xs leading-5 text-muted-foreground">
+      <div className="rounded-xl border border-border/80 bg-muted/40 p-2.5 text-foreground">
+        <div className="grid grid-cols-[5.5rem_1fr] gap-y-1">
+          <span className="text-muted-foreground">目标设备</span>
+          <span className="font-medium wrap-anywhere">{targetLabel}</span>
+          {isYolo && (
+            <>
+              <span className="text-muted-foreground">系统用户</span>
+              <code className="font-mono font-semibold text-destructive">
+                {caps?.system_user || '当前系统用户'}
+              </code>
+            </>
+          )}
+          <span className="text-muted-foreground">{isYolo ? '初始目录' : '目标工作区'}</span>
+          <code className="font-mono wrap-anywhere">{draft.workspace}</code>
+          <span className="text-muted-foreground">访问范围</span>
+          <span
+            data-confirm-scope={actualControlMode}
+            className={cn('font-medium wrap-anywhere', (isYolo || isFullScope) && 'text-destructive')}
+          >
+            {scopeLabel}
+          </span>
+          {!isYolo && (
+            <>
+              <span className="text-muted-foreground">原生 Codex</span>
+              <span
+                data-confirm-native-dev={isNativeDev ? 'true' : 'false'}
+                className={cn(
+                  'font-medium wrap-anywhere',
+                  isNativeDev ? 'text-amber-800' : 'text-foreground',
+                )}
+              >
+                {isNativeDev
+                  ? '已开启开发（workspace-write / on-request 沙箱内自主读写与执行）'
+                  : '仅只读（默认关闭开发）'}
+              </span>
+            </>
+          )}
+          <span className="text-muted-foreground">任务目标</span>
+          <span className="wrap-anywhere">{effectiveGoal}</span>
+          {isServer && review && (
+            <>
+              <span className="text-muted-foreground">代审模型</span>
+              <span className="font-mono wrap-anywhere">
+                {review.model}（{review.provider}）
+              </span>
+              <span className="text-muted-foreground">配置指纹</span>
+              <code className="font-mono text-[11px]">{review.fingerprint.slice(0, 16)}</code>
+            </>
+          )}
+        </div>
+      </div>
+
+      {isYolo ? (
+        <>
+          <p className="text-destructive">
+            YOLO 模式将继承目标机系统用户的全部目录、命令和网络权限，跳过全部 Hub 审批且不经过 Go
+            代审。工作区仅作为初始目录，不限制跨目录读写。
+          </p>
+          <p>
+            本次有效对话仅确认一次；确认后界面将常驻醒目标识。你可随时解除绑定或停止已启动任务，历史失效绑定不会自动恢复
+            YOLO。
+          </p>
+          <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/5 p-2.5 text-foreground">
+            <Checkbox
+              id="confirmYoloAck"
+              checked={ackYolo}
+              onCheckedChange={(v) => onAckYoloChange?.(v === true)}
+              className="mt-0.5"
+            />
+            <span>
+              我确认在 {targetLabel} 以系统用户{' '}
+              <code className="font-mono font-semibold">{caps?.system_user || '当前用户'}</code> 开启
+              YOLO
+            </span>
+          </label>
+        </>
+      ) : isServer ? (
+        <>
+          {isFullScope && (
+            <p
+              data-confirm-full-warning="true"
+              className="rounded-xl border border-amber-600/35 bg-amber-50 p-2 text-amber-950"
+            >
+              当前访问范围为<strong>跨目录访问</strong>
+              ：目标机 Hub 直接操作可免审读取工作区以外的文件，Hub
+              直接写入、命令执行与进程输入将先交由代审模型评估或转人工确认。
+            </p>
+          )}
+          {isNativeDev ? (
+            <p
+              data-confirm-native-dev-warning="true"
+              className="rounded-xl border border-amber-600/40 bg-amber-50 p-2 text-amber-950"
+            >
+              已开启<strong>原生 Codex 开发</strong>：Codex 可在目标机{' '}
+              <code className="font-mono">workspace-write / on-request</code>{' '}
+              沙箱内自主修改文件并执行命令，<strong>不经过逐次 Hub 审批</strong>
+              ；超出沙箱的额外原生请求交由代审服务评估（敏感或超限转人工），整轮权限始终交本人手动确认。
+            </p>
+          ) : (
+            <p data-confirm-native-dev-info="true">
+              默认未开启原生 Codex 开发：仅允许经审批的 Hub 直接写入与只读 Codex（如一键 Review）。
+            </p>
+          )}
+          <p>
+            中转服务、终止 TLS
+            的代理与上述模型提供方将看到本次提交的最小审批材料（任务目标、允许范围、操作类型及判断所需参数或变更片段）。
+          </p>
+          <p>
+            含敏感信息、超过大小上限、模型判定需人工判断或申请整轮权限的操作，将直接经端到端加密转交本人确认。若提供方、模型或配置变更，本授权将自动失效。
+          </p>
+        </>
+      ) : (
+        <>
+          {isFullScope && (
+            <p data-confirm-full-warning="true">
+              跨目录访问允许在目标机通过 Hub 直接读取工作区以外的文件（读取免审），Hub
+              直接写入、命令执行和进程输入仍需逐次经由你审批确认。
+            </p>
+          )}
+          {isNativeDev ? (
+            <p
+              data-confirm-native-dev-warning="true"
+              className="rounded-xl border border-amber-600/40 bg-amber-50 p-2 text-amber-950"
+            >
+              已开启<strong>原生 Codex 开发</strong>：Codex 可在目标机{' '}
+              <code className="font-mono">workspace-write / on-request</code>{' '}
+              沙箱内自主修改文件并执行命令，<strong>不经过逐次 Hub 审批</strong>
+              ；超出沙箱的额外原生请求交由本人审批，整轮权限始终交本人手动确认。
+            </p>
+          ) : (
+            <p data-confirm-native-dev-info="true">
+              默认未开启原生 Codex 开发：仅允许经审批的 Hub 直接写入与只读 Codex（如一键 Review）。
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 export function ModeConfirmDialog({
   open,
   onOpenChange,
@@ -1007,16 +1299,8 @@ export function ModeConfirmDialog({
     if (!open) setAckYolo(false);
   }, [open]);
 
-  const caps = targetCatalog?.control_v1;
-  const review = caps?.review_v1;
-  const targetLabel = deviceTitle(targetDevice, draft.target);
-  const effectiveGoal = defaultGoalFromPrompt(prompt, draft.goal);
-
   const isYolo = draft.mode === 'yolo';
   const isServer = draft.mode === 'server';
-  const isFullScope = !isYolo && draft.scope === 'full';
-  const actualControlMode = toBindingSpec(draft.mode, draft.scope).control_mode;
-  const scopeLabel = controlScopeLabel(actualControlMode);
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
@@ -1030,100 +1314,17 @@ export function ModeConfirmDialog({
             ) : (
               <Shield className="size-5 text-accent-foreground" aria-hidden="true" />
             )}
-            <span>
-              {isYolo ? '确认启用 YOLO 模式' : isServer ? '确认启用「替我审批」' : '确认启用跨目录访问'}
-            </span>
+            <span>{modeConfirmTitle(draft)}</span>
           </AlertDialogTitle>
           <AlertDialogDescription asChild>
-            <div className="space-y-2.5 text-left text-xs leading-5 text-muted-foreground">
-              <div className="rounded-xl border border-border/80 bg-muted/40 p-2.5 text-foreground">
-                <div className="grid grid-cols-[5.5rem_1fr] gap-y-1">
-                  <span className="text-muted-foreground">目标设备</span>
-                  <span className="font-medium wrap-anywhere">{targetLabel}</span>
-                  {isYolo && (
-                    <>
-                      <span className="text-muted-foreground">系统用户</span>
-                      <code className="font-mono font-semibold text-destructive">
-                        {caps?.system_user || '当前系统用户'}
-                      </code>
-                    </>
-                  )}
-                  <span className="text-muted-foreground">{isYolo ? '初始目录' : '目标工作区'}</span>
-                  <code className="font-mono wrap-anywhere">{draft.workspace}</code>
-                  <span className="text-muted-foreground">访问范围</span>
-                  <span
-                    data-confirm-scope={actualControlMode}
-                    className={cn(
-                      'font-medium wrap-anywhere',
-                      (isYolo || isFullScope) && 'text-destructive',
-                    )}
-                  >
-                    {scopeLabel}
-                  </span>
-                  <span className="text-muted-foreground">任务目标</span>
-                  <span className="wrap-anywhere">{effectiveGoal}</span>
-                  {isServer && review && (
-                    <>
-                      <span className="text-muted-foreground">代审模型</span>
-                      <span className="font-mono wrap-anywhere">
-                        {review.model}（{review.provider}）
-                      </span>
-                      <span className="text-muted-foreground">配置指纹</span>
-                      <code className="font-mono text-[11px]">{review.fingerprint.slice(0, 16)}</code>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {isYolo ? (
-                <>
-                  <p className="text-destructive">
-                    YOLO 模式将继承目标机系统用户的全部目录、命令和网络权限，跳过全部 Hub 审批且不经过 Go
-                    代审。工作区仅作为初始目录，不限制跨目录读写。
-                  </p>
-                  <p>
-                    本次有效对话仅确认一次；确认后界面将常驻醒目标识。你可随时解除绑定或停止已启动任务，历史失效绑定不会自动恢复
-                    YOLO。
-                  </p>
-                  <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/5 p-2.5 text-foreground">
-                    <Checkbox
-                      id="confirmYoloAck"
-                      checked={ackYolo}
-                      onCheckedChange={(v) => setAckYolo(v === true)}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      我确认在 {targetLabel} 以系统用户{' '}
-                      <code className="font-mono font-semibold">{caps?.system_user || '当前用户'}</code>{' '}
-                      开启 YOLO
-                    </span>
-                  </label>
-                </>
-              ) : isServer ? (
-                <>
-                  {isFullScope && (
-                    <p
-                      data-confirm-full-warning="true"
-                      className="rounded-xl border border-amber-600/35 bg-amber-50 p-2 text-amber-950"
-                    >
-                      当前访问范围为<strong>跨目录访问</strong>
-                      ：目标机可免审读取工作区以外的文件，跨目录写入、命令执行与进程输入将先交由代审模型评估或转人工确认。
-                    </p>
-                  )}
-                  <p>
-                    中转服务、终止 TLS
-                    的代理与上述模型提供方将看到本次提交的最小审批材料（任务目标、允许范围、操作类型及判断所需参数或变更片段）。
-                  </p>
-                  <p>
-                    含敏感信息、超过大小上限、模型判定需人工判断或申请整轮权限的操作，将直接经端到端加密转交本人确认。若提供方、模型或配置变更，本授权将自动失效。
-                  </p>
-                </>
-              ) : (
-                <p>
-                  跨目录访问允许在目标机读取工作区以外的文件（读取免审），但所有写入、命令执行和进程输入仍需逐次经由你审批确认。
-                </p>
-              )}
-            </div>
+            <ModeConfirmDetails
+              draft={draft}
+              prompt={prompt}
+              targetDevice={targetDevice}
+              targetCatalog={targetCatalog}
+              ackYolo={ackYolo}
+              onAckYoloChange={setAckYolo}
+            />
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

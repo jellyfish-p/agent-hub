@@ -90,10 +90,18 @@ test('mode mapping, confirmation requirements, and target capabilities gating', 
   });
 
   assert.equal(control.needsModeConfirmation('read-only', 'workspace'), false);
+  assert.equal(control.needsModeConfirmation('read-only', 'workspace', true), false);
   assert.equal(control.needsModeConfirmation('ask', 'workspace'), false);
+  assert.equal(control.needsModeConfirmation('ask', 'workspace', false), false);
+  assert.equal(control.needsModeConfirmation('ask', 'workspace', true), true);
   assert.equal(control.needsModeConfirmation('ask', 'full'), true);
   assert.equal(control.needsModeConfirmation('server', 'workspace'), true);
   assert.equal(control.needsModeConfirmation('yolo', 'full'), true);
+
+  assert.match(control.controlModeHint('ask'), /Hub 直接/);
+  assert.match(control.controlModeHint('ask'), /只读 Codex/);
+  assert.match(control.controlModeHint('server'), /Hub 直接/);
+  assert.match(control.controlModeHint('server'), /只读 Codex/);
 
   assert.deepEqual(control.availableModesForTarget(baseTargetCatalog.control_v1), [
     'read-only',
@@ -142,6 +150,32 @@ test('mode mapping, confirmation requirements, and target capabilities gating', 
     control.persistedFreshControlDraft({ ...yoloDraft, mode: 'server', scope: 'full' }).scope,
     'workspace',
   );
+
+  // Native Codex dev opt-in defaults off, is never persisted, and resets on mode or target change.
+  assert.equal(control.defaultControlDraft().allowNativeDev, false);
+  const optedInDraft = {
+    target: 'mac-a',
+    workspace: '/Users/dev/app',
+    mode: 'ask',
+    scope: 'full',
+    goal: '开发任务',
+    allowNativeDev: true,
+  };
+  const persistedOptedIn = control.persistedFreshControlDraft(optedInDraft);
+  assert.equal(Object.hasOwn(persistedOptedIn, 'allowNativeDev'), false);
+  assert.equal(control.intendedAllowNativeDev(persistedOptedIn), false);
+  assert.equal(control.nextControlDraftMode(optedInDraft, 'server').allowNativeDev, false);
+  assert.equal(control.nextControlDraftMode(optedInDraft, 'read-only').allowNativeDev, false);
+  assert.equal(control.nextControlDraftMode(optedInDraft, 'yolo').allowNativeDev, false);
+  assert.equal(
+    control.nextControlDraftTarget(optedInDraft, 'mac-b', '/Users/dev/b').allowNativeDev,
+    false,
+  );
+  assert.equal(control.nextControlDraftTarget(optedInDraft, '').allowNativeDev, false);
+  assert.equal(control.intendedAllowNativeDev({ mode: 'ask', allowNativeDev: true }), true);
+  assert.equal(control.intendedAllowNativeDev({ mode: 'server', allowNativeDev: true }), true);
+  assert.equal(control.intendedAllowNativeDev({ mode: 'read-only', allowNativeDev: true }), false);
+  assert.equal(control.intendedAllowNativeDev({ mode: 'yolo', allowNativeDev: true }), false);
 });
 
 test('raw Codex native history defaults to read-only or omits permission when unavailable', () => {
@@ -267,6 +301,7 @@ test('openAndStartControlled opens fresh binding, revokes on confirmed control.s
     system_user: 'dev',
     control_mode: 'workspace',
     reviewer: 'server',
+    allow_native_dev: false,
     fingerprint: 'fp-1234567890abcdef',
     goal: '修 bug',
     expires_at: Math.floor(Date.now() / 1000) + 3600,
@@ -306,6 +341,7 @@ test('openAndStartControlled opens fresh binding, revokes on confirmed control.s
   assert.equal(calls[0].to, 'mac-a');
   assert.equal(calls[0].action, 'control.open');
   assert.equal(calls[0].args.confirmed, true);
+  assert.equal(Object.hasOwn(calls[0].args, 'allow_native_dev'), false);
   assert.equal(calls[0].args.fingerprint, 'fp-1234567890abcdef');
   assert.equal(calls[1].to, 'tz');
   assert.equal(calls[1].action, 'control.start');
@@ -394,6 +430,177 @@ test('openAndStartControlled opens fresh binding, revokes on confirmed control.s
   assert.equal(resumeCalls[0].args.parent, '2'.repeat(32));
 });
 
+test('openAndStartControlled enforces explicit allow_native_dev opt-in and verifies reply before control.start', async () => {
+  const baseBinding = {
+    binding_id: '5'.repeat(32),
+    orchestrator: 'tz',
+    target: 'mac-a',
+    workspace: '/Users/dev/app',
+    system_user: 'dev',
+    control_mode: 'workspace',
+    reviewer: 'user',
+    goal: '修复构建',
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+  };
+
+  // 1. Explicit opt-in in ask/full sends allow_native_dev: true and succeeds when reply confirms true.
+  const optInCalls = [];
+  const optInRemote = {
+    mutate: async (to, action, args) => {
+      optInCalls.push({ to, action, args });
+      if (action === 'control.open') {
+        return { ...baseBinding, control_mode: 'full', allow_native_dev: true };
+      }
+      if (action === 'control.start') {
+        return { id: '6'.repeat(32), state: 'running', remote_target: baseBinding };
+      }
+      throw Error('unexpected ' + action);
+    },
+  };
+  const optedIn = await control.openAndStartControlled({
+    remote: optInRemote,
+    orchestrator: 'tz',
+    orchestratorWorkspace: '/srv/tz',
+    prompt: '使用 Codex 修复',
+    model: 'sonnet',
+    effort: 'high',
+    draft: {
+      target: 'mac-a',
+      workspace: '/Users/dev/app',
+      mode: 'ask',
+      scope: 'full',
+      goal: '修复构建',
+      allowNativeDev: true,
+    },
+  });
+  assert.equal(optedIn.binding.allow_native_dev, true);
+  assert.equal(optInCalls[0].args.allow_native_dev, true);
+  assert.deepEqual(
+    optInCalls.map((c) => `${c.to}:${c.action}`),
+    ['mac-a:control.open', 'tz:control.start'],
+  );
+
+  // 2. Stale target missing allow_native_dev in reply aborts before control.start and revokes binding.
+  for (const allowNativeDev of [false, true]) {
+    const staleCalls = [];
+    const staleRemote = {
+      mutate: async (to, action, args) => {
+        staleCalls.push({ to, action, args });
+        if (action === 'control.open') return { ...baseBinding };
+        if (action === 'control.revoke') return { revoked: true };
+        throw Error('must not call ' + action);
+      },
+    };
+    await assert.rejects(
+      control.openAndStartControlled({
+        remote: staleRemote,
+        orchestrator: 'tz',
+        orchestratorWorkspace: '/srv/tz',
+        prompt: '检查项目',
+        model: 'sonnet',
+        effort: 'high',
+        draft: {
+          target: 'mac-a',
+          workspace: '/Users/dev/app',
+          mode: 'ask',
+          scope: 'workspace',
+          goal: '',
+          allowNativeDev,
+        },
+      }),
+      /不兼容|原生 Codex/,
+    );
+    assert.deepEqual(
+      staleCalls.map((c) => `${c.to}:${c.action}`),
+      ['mac-a:control.open', 'mac-a:control.revoke'],
+    );
+    assert.equal(staleCalls[1].args.binding_id, baseBinding.binding_id);
+  }
+
+  // 3. Mismatched allow_native_dev reply (true when false intended, or false when true intended) aborts and revokes.
+  for (const [intended, replied] of [
+    [false, true],
+    [true, false],
+  ]) {
+    const mismatchCalls = [];
+    const mismatchRemote = {
+      mutate: async (to, action, args) => {
+        mismatchCalls.push({ to, action, args });
+        if (action === 'control.open') {
+          return { ...baseBinding, reviewer: 'server', allow_native_dev: replied };
+        }
+        if (action === 'control.revoke') return { revoked: true };
+        throw Error('must not call ' + action);
+      },
+    };
+    await assert.rejects(
+      control.openAndStartControlled({
+        remote: mismatchRemote,
+        orchestrator: 'tz',
+        orchestratorWorkspace: '/srv/tz',
+        prompt: '检查项目',
+        model: 'sonnet',
+        effort: 'high',
+        draft: {
+          target: 'mac-a',
+          workspace: '/Users/dev/app',
+          mode: 'server',
+          scope: 'workspace',
+          goal: '',
+          allowNativeDev: intended,
+        },
+        reviewService: baseTargetCatalog.control_v1.review_v1,
+      }),
+      /原生 Codex/,
+    );
+    assert.deepEqual(
+      mismatchCalls.map((c) => `${c.to}:${c.action}`),
+      ['mac-a:control.open', 'mac-a:control.revoke'],
+    );
+  }
+
+  // 4. YOLO and read-only remain unchanged: never send allow_native_dev and do not require it in reply.
+  for (const [mode, scope, controlMode] of [
+    ['read-only', 'workspace', 'read-only'],
+    ['yolo', 'full', 'yolo'],
+  ]) {
+    const unchangedCalls = [];
+    const unchangedRemote = {
+      mutate: async (to, action, args) => {
+        unchangedCalls.push({ to, action, args });
+        if (action === 'control.open') {
+          return { ...baseBinding, control_mode: controlMode, reviewer: 'none' };
+        }
+        if (action === 'control.start') {
+          return { id: '7'.repeat(32), state: 'running' };
+        }
+        throw Error('unexpected ' + action);
+      },
+    };
+    await control.openAndStartControlled({
+      remote: unchangedRemote,
+      orchestrator: 'tz',
+      orchestratorWorkspace: '/srv/tz',
+      prompt: '检查项目',
+      model: 'sonnet',
+      effort: 'high',
+      draft: {
+        target: 'mac-a',
+        workspace: '/Users/dev/app',
+        mode,
+        scope,
+        goal: '',
+        allowNativeDev: true,
+      },
+    });
+    assert.equal(Object.hasOwn(unchangedCalls[0].args, 'allow_native_dev'), false);
+    assert.deepEqual(
+      unchangedCalls.map((c) => `${c.to}:${c.action}`),
+      ['mac-a:control.open', 'tz:control.start'],
+    );
+  }
+});
+
 test('verifyBindingWithCatalog validates live binding, expiry, and server review fingerprint changes', async () => {
   const nowSec = Math.floor(Date.now() / 1000);
   const serverBinding = {
@@ -404,6 +611,7 @@ test('verifyBindingWithCatalog validates live binding, expiry, and server review
     system_user: 'dev',
     control_mode: 'workspace',
     reviewer: 'server',
+    allow_native_dev: false,
     fingerprint: 'fp-old',
     goal: 'test',
     expires_at: nowSec + 600,

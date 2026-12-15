@@ -7,6 +7,8 @@ import { createServer } from 'vite';
 let server;
 let FleetContext;
 let RemoteTargetBar;
+let ModeConfirmDetails;
+let modeConfirmTitle;
 let ControlPanel;
 let ApprovalPanel;
 let AgentForm;
@@ -20,7 +22,8 @@ test.before(async () => {
     appType: 'custom',
   });
   ({ FleetContext } = await server.ssrLoadModule('/fleet.ts'));
-  ({ RemoteTargetBar } = await server.ssrLoadModule('/RemoteTargetBar.tsx'));
+  ({ RemoteTargetBar, ModeConfirmDetails, modeConfirmTitle } =
+    await server.ssrLoadModule('/RemoteTargetBar.tsx'));
   ({ ControlPanel } = await server.ssrLoadModule('/ControlPanel.tsx'));
   ({ ApprovalPanel } = await server.ssrLoadModule('/ApprovalPanel.tsx'));
   ({ AgentForm } = await server.ssrLoadModule('/AgentForm.tsx'));
@@ -125,6 +128,10 @@ test('RemoteTargetBar renders target settings, strict remote warning, and locked
   assert.match(serverHtml, /高级设置/);
   assert.match(serverHtml, /guardian-1/);
   assert.match(serverHtml, /受限文件与只读 Git 工具/);
+  assert.match(serverHtml, /id="controlNativeDevOption"/);
+  assert.match(serverHtml, /data-native-dev-enabled="false"/);
+  assert.match(serverHtml, /允许原生 Codex 开发/);
+  assert.match(serverHtml, /默认关闭 · 仅只读 Codex/);
 
   // 2. Orchestrator missing strict_remote renders explicit blocking error
   const noStrictCatalog = {
@@ -194,6 +201,8 @@ test('RemoteTargetBar renders target settings, strict remote warning, and locked
   assert.match(boundHtml, /发起账号 web-desktop · 共同管理/);
   assert.match(boundHtml, /待审 2/);
   assert.match(boundHtml, /解除绑定/);
+  assert.doesNotMatch(boundHtml, /data-native-dev-badge/);
+  assert.doesNotMatch(boundHtml, /data-native-dev-banner/);
 
   // 4. Unconfirmed offline revoke never shows "已解除" or "已停止"
   const unconfirmedHtml = renderWithFleet(
@@ -234,6 +243,265 @@ test('RemoteTargetBar renders target settings, strict remote warning, and locked
   assert.match(unconfirmedHtml, /重试解除/);
 });
 
+test('RemoteTargetBar and ModeConfirmDetails render native Codex dev opt-in disclosures accurately', () => {
+  const session = {
+    remote: { cfg: { name: 'web-phone' }, peer: async () => ({}), mutate: async () => ({}) },
+    target: 'tz',
+    available: true,
+    toast: () => {},
+  };
+  const fleet = makeFleetValue();
+  const orchCatalog = fleet.catalog('tz');
+  const targetCatalog = fleet.catalog('mac-a');
+  const targetDevice = fleet.devices[1];
+
+  // 1. Basic UI before send in ask mode: default off vs explicit opt-in
+  const askDefaultHtml = renderWithFleet(
+    React.createElement(RemoteTargetBar, {
+      session,
+      orchestratorCatalog: orchCatalog,
+      draft: {
+        target: 'mac-a',
+        workspace: '/Users/dev/project',
+        mode: 'ask',
+        scope: 'workspace',
+        goal: '',
+        allowNativeDev: false,
+      },
+      setDraft: () => {},
+      disabled: false,
+    }),
+  );
+  assert.match(askDefaultHtml, /data-native-dev-enabled="false"/);
+  assert.match(askDefaultHtml, /默认仅允许经本人审批的 Hub 直接写入与只读 Codex/);
+
+  const askOptInHtml = renderWithFleet(
+    React.createElement(RemoteTargetBar, {
+      session,
+      orchestratorCatalog: orchCatalog,
+      draft: {
+        target: 'mac-a',
+        workspace: '/Users/dev/project',
+        mode: 'ask',
+        scope: 'workspace',
+        goal: '',
+        allowNativeDev: true,
+      },
+      setDraft: () => {},
+      disabled: false,
+    }),
+  );
+  assert.match(askOptInHtml, /data-native-dev-enabled="true"/);
+  assert.match(askOptInHtml, /沙箱内免逐次 Hub 审批/);
+  assert.match(askOptInHtml, /workspace-write \/ on-request/);
+  assert.match(askOptInHtml, /自主修改文件并执行命令/);
+  assert.match(askOptInHtml, /不经过逐次 Hub 审批/);
+  assert.match(askOptInHtml, /整轮权限始终交本人手动确认/);
+
+  // 2. read-only and yolo drafts keep basic UI unchanged without native dev opt-in
+  for (const [mode, scope] of [
+    ['read-only', 'workspace'],
+    ['yolo', 'full'],
+  ]) {
+    const html = renderWithFleet(
+      React.createElement(RemoteTargetBar, {
+        session,
+        orchestratorCatalog: orchCatalog,
+        draft: {
+          target: 'mac-a',
+          workspace: '/Users/dev/project',
+          mode,
+          scope,
+          goal: '',
+        },
+        setDraft: () => {},
+        disabled: false,
+      }),
+    );
+    assert.doesNotMatch(html, /id="controlNativeDevOption"/);
+  }
+
+  // 3. Bound summary shows read-only Codex badge when allow_native_dev: false and full warning banner when true
+  const baseJob = {
+    id: 'a'.repeat(32),
+    title: '开发任务',
+    kind: 'agent',
+    agent: 'claude',
+    state: 'done',
+    pid: null,
+    version: 'v1',
+    device: 'tz',
+    owner: 'web-phone',
+    started: Math.floor(Date.now() / 1000),
+  };
+  const boundDefault = {
+    binding_id: 'b'.repeat(32),
+    orchestrator: 'tz',
+    target: 'mac-a',
+    workspace: '/Users/dev/project',
+    system_user: 'dev',
+    control_mode: 'workspace',
+    reviewer: 'user',
+    allow_native_dev: false,
+    goal: '检查',
+    expires_at: Math.floor(Date.now() / 1000) + 1800,
+  };
+  const boundDefaultHtml = renderWithFleet(
+    React.createElement(RemoteTargetBar, {
+      session,
+      orchestratorCatalog: orchCatalog,
+      job: { ...baseJob, remote_target: boundDefault },
+      draft: { target: '', workspace: '', mode: 'ask', scope: 'workspace', goal: '' },
+      setDraft: () => {},
+      verification: { status: 'valid', binding: boundDefault },
+      disabled: false,
+    }),
+  );
+  assert.match(boundDefaultHtml, /data-binding-native-dev="false"/);
+  assert.match(boundDefaultHtml, /data-native-dev-badge="false"/);
+  assert.match(boundDefaultHtml, /仅只读 Codex/);
+  assert.doesNotMatch(boundDefaultHtml, /data-native-dev-banner="true"/);
+
+  const boundNativeDev = {
+    ...boundDefault,
+    control_mode: 'full',
+    reviewer: 'server',
+    allow_native_dev: true,
+  };
+  const boundNativeDevHtml = renderWithFleet(
+    React.createElement(RemoteTargetBar, {
+      session,
+      orchestratorCatalog: orchCatalog,
+      job: { ...baseJob, remote_target: boundNativeDev },
+      draft: { target: '', workspace: '', mode: 'ask', scope: 'workspace', goal: '' },
+      setDraft: () => {},
+      verification: { status: 'valid', binding: boundNativeDev },
+      disabled: false,
+    }),
+  );
+  assert.match(boundNativeDevHtml, /data-binding-native-dev="true"/);
+  assert.match(boundNativeDevHtml, /data-native-dev-badge="true"/);
+  assert.match(boundNativeDevHtml, /原生 Codex 开发/);
+  assert.match(boundNativeDevHtml, /data-native-dev-banner="true"/);
+  assert.match(boundNativeDevHtml, /workspace-write \/ on-request/);
+  assert.match(boundNativeDevHtml, /不经逐次 Hub 审批/);
+  assert.match(boundNativeDevHtml, /代审服务/);
+  assert.match(boundNativeDevHtml, /整轮权限始终交本人手动确认/);
+
+  const boundReadOnly = {
+    ...boundDefault,
+    control_mode: 'read-only',
+    reviewer: 'none',
+    allow_native_dev: undefined,
+  };
+  const boundReadOnlyHtml = renderWithFleet(
+    React.createElement(RemoteTargetBar, {
+      session,
+      orchestratorCatalog: orchCatalog,
+      job: { ...baseJob, remote_target: boundReadOnly },
+      draft: { target: '', workspace: '', mode: 'ask', scope: 'workspace', goal: '' },
+      setDraft: () => {},
+      verification: { status: 'valid', binding: boundReadOnly },
+      disabled: false,
+    }),
+  );
+  assert.doesNotMatch(boundReadOnlyHtml, /data-native-dev-badge/);
+  assert.doesNotMatch(boundReadOnlyHtml, /data-native-dev-banner/);
+
+  // 4. Confirmation dialogs clearly disclose Hub direct vs native Codex sandbox behavior
+  const askFullOptInDraft = {
+    target: 'mac-a',
+    workspace: '/Users/dev/project',
+    mode: 'ask',
+    scope: 'full',
+    goal: '跨目录修改',
+    allowNativeDev: true,
+  };
+  assert.equal(modeConfirmTitle(askFullOptInDraft), '确认启用跨目录访问');
+  const askFullOptInHtml = renderToStaticMarkup(
+    React.createElement(ModeConfirmDetails, {
+      draft: askFullOptInDraft,
+      prompt: '修复测试',
+      targetDevice,
+      targetCatalog,
+    }),
+  );
+  assert.match(askFullOptInHtml, /data-confirm-native-dev="true"/);
+  assert.match(askFullOptInHtml, /data-confirm-native-dev-warning="true"/);
+  assert.match(askFullOptInHtml, /Hub 直接写入、命令执行和进程输入/);
+  assert.doesNotMatch(askFullOptInHtml, /所有写入、命令执行和进程输入/);
+  assert.match(askFullOptInHtml, /workspace-write \/ on-request/);
+  assert.match(askFullOptInHtml, /不经过逐次 Hub 审批/);
+  assert.match(askFullOptInHtml, /整轮权限始终交本人手动确认/);
+
+  const askWsOptInDraft = {
+    target: 'mac-a',
+    workspace: '/Users/dev/project',
+    mode: 'ask',
+    scope: 'workspace',
+    goal: '',
+    allowNativeDev: true,
+  };
+  assert.equal(modeConfirmTitle(askWsOptInDraft), '确认开启原生 Codex 开发');
+
+  const serverDefaultHtml = renderToStaticMarkup(
+    React.createElement(ModeConfirmDetails, {
+      draft: {
+        target: 'mac-a',
+        workspace: '/Users/dev/project',
+        mode: 'server',
+        scope: 'full',
+        goal: '',
+        allowNativeDev: false,
+      },
+      prompt: '检查项目',
+      targetDevice,
+      targetCatalog,
+    }),
+  );
+  assert.match(serverDefaultHtml, /data-confirm-native-dev="false"/);
+  assert.match(serverDefaultHtml, /data-confirm-native-dev-info="true"/);
+  assert.match(serverDefaultHtml, /Hub 直接操作可免审读取/);
+  assert.match(serverDefaultHtml, /仅允许经审批的 Hub 直接写入与只读 Codex/);
+
+  const serverOptInHtml = renderToStaticMarkup(
+    React.createElement(ModeConfirmDetails, {
+      draft: {
+        target: 'mac-a',
+        workspace: '/Users/dev/project',
+        mode: 'server',
+        scope: 'workspace',
+        goal: '',
+        allowNativeDev: true,
+      },
+      prompt: '开发新功能',
+      targetDevice,
+      targetCatalog,
+    }),
+  );
+  assert.match(serverOptInHtml, /data-confirm-native-dev="true"/);
+  assert.match(serverOptInHtml, /data-confirm-native-dev-warning="true"/);
+  assert.match(serverOptInHtml, /代审服务评估/);
+
+  // YOLO dialog stays unchanged without native dev row
+  const yoloDialogHtml = renderToStaticMarkup(
+    React.createElement(ModeConfirmDetails, {
+      draft: {
+        target: 'mac-a',
+        workspace: '/Users/dev/project',
+        mode: 'yolo',
+        scope: 'full',
+        goal: '',
+      },
+      prompt: '检查',
+      targetDevice,
+      targetCatalog,
+    }),
+  );
+  assert.doesNotMatch(yoloDialogHtml, /data-confirm-native-dev/);
+  assert.match(yoloDialogHtml, /跳过全部 Hub 审批/);
+});
+
 test('ControlPanel renders tabs, Review button, shared trusted web notice, and activity timeline', () => {
   const binding = {
     binding_id: 'c'.repeat(32),
@@ -243,6 +511,7 @@ test('ControlPanel renders tabs, Review button, shared trusted web notice, and a
     system_user: 'dev',
     control_mode: 'workspace',
     reviewer: 'user',
+    allow_native_dev: false,
     goal: '开发任务',
     expires_at: Math.floor(Date.now() / 1000) + 1800,
   };
@@ -379,6 +648,7 @@ test('ApprovalPanel preserves owner-only rule for legacy jobs and allows shared 
           system_user: 'dev',
           control_mode: 'workspace',
           reviewer: 'user',
+          allow_native_dev: false,
           goal: 'test',
           expires_at: 9999999999,
         },
@@ -545,6 +815,7 @@ test('JobDisplay surfaces inline pending remote approvals, activity pill, and ch
     system_user: 'dev',
     control_mode: 'workspace',
     reviewer: 'user',
+    allow_native_dev: false,
     goal: 'test',
     expires_at: Math.floor(Date.now() / 1000) + 600,
   };

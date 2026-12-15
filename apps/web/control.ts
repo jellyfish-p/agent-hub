@@ -19,7 +19,10 @@ export type ControlDraft = {
   mode: WebControlMode;
   scope: ControlScope;
   goal: string;
+  allowNativeDev?: boolean;
 };
+
+type BindingWithNativeDev = Binding & { allow_native_dev?: boolean };
 
 export type BindingStatus =
   'verifying' | 'valid' | 'invalid' | 'offline' | 'revoked' | 'revoke_unconfirmed';
@@ -97,7 +100,26 @@ export function defaultControlDraft(): ControlDraft {
     mode: 'ask',
     scope: 'workspace',
     goal: '',
+    allowNativeDev: false,
   };
+}
+
+export function supportsNativeDevOptIn(mode: WebControlMode): boolean {
+  return mode === 'ask' || mode === 'server';
+}
+
+export function bindingSupportsNativeDev(binding: Pick<Binding, 'control_mode'>): boolean {
+  return binding.control_mode === 'workspace' || binding.control_mode === 'full';
+}
+
+export function bindingAllowsNativeDev(
+  binding?: Pick<Binding, 'control_mode'> & { allow_native_dev?: boolean },
+): boolean {
+  return Boolean(binding && bindingSupportsNativeDev(binding) && binding.allow_native_dev === true);
+}
+
+export function intendedAllowNativeDev(draft: Pick<ControlDraft, 'mode' | 'allowNativeDev'>): boolean {
+  return supportsNativeDevOptIn(draft.mode) && draft.allowNativeDev === true;
 }
 
 export function nextControlDraftMode(draft: ControlDraft, nextMode: WebControlMode): ControlDraft {
@@ -112,14 +134,33 @@ export function nextControlDraftMode(draft: ControlDraft, nextMode: WebControlMo
           : draft.mode === 'yolo'
             ? 'workspace'
             : draft.scope,
+    allowNativeDev: false,
+  };
+}
+
+export function nextControlDraftTarget(
+  draft: ControlDraft,
+  target: string,
+  workspace = '',
+): ControlDraft {
+  if (!target) return defaultControlDraft();
+  return {
+    target,
+    workspace,
+    mode: 'ask',
+    scope: 'workspace',
+    goal: draft.goal,
+    allowNativeDev: false,
   };
 }
 
 export function persistedFreshControlDraft(draft: ControlDraft): ControlDraft {
   return {
-    ...draft,
+    target: draft.target,
+    workspace: draft.workspace,
     mode: draft.mode === 'yolo' ? 'ask' : draft.mode,
     scope: 'workspace',
+    goal: draft.goal,
   };
 }
 
@@ -167,9 +208,9 @@ export function controlModeHint(mode: WebControlMode) {
     case 'read-only':
       return '仅限工作区读取、搜索、只读 Git 和只读 Review';
     case 'ask':
-      return '范围内读取免审，写入、命令和进程输入逐次交本人确认';
+      return 'Hub 直接读取免审，Hub 直接写入、命令与进程输入逐次交本人确认；默认仅允许只读 Codex';
     case 'server':
-      return '先经本机检查，再由中转服务调用独立模型评估或转人工';
+      return 'Hub 直接写入、命令等先经本机检查，再由中转模型评估或转人工；默认仅允许只读 Codex';
     case 'yolo':
       return '在目标机以当前系统用户直接操作，跳过全部 Hub 审批与目录限制';
   }
@@ -209,8 +250,14 @@ export function bindingStatusLabel(status: BindingStatus) {
   }
 }
 
-export function needsModeConfirmation(mode: WebControlMode, scope: ControlScope) {
-  return mode === 'yolo' || mode === 'server' || (mode === 'ask' && scope === 'full');
+export function needsModeConfirmation(
+  mode: WebControlMode,
+  scope: ControlScope,
+  allowNativeDev = false,
+) {
+  return (
+    mode === 'yolo' || mode === 'server' || (mode === 'ask' && (scope === 'full' || allowNativeDev))
+  );
 }
 
 export function canWebApproveJob(
@@ -443,17 +490,36 @@ export async function openAndStartControlled(params: {
     if (!draft) throw Error('缺少跨设备控制配置');
     const { control_mode, reviewer } = toBindingSpec(draft.mode, draft.scope);
     const goal = defaultGoalFromPrompt(prompt, draft.goal);
-    binding = await remote.mutate<Binding>(draft.target, 'control.open', {
+    const requiresNativeDevReply = control_mode === 'workspace' || control_mode === 'full';
+    const wantNativeDev = intendedAllowNativeDev(draft);
+    const opened = await remote.mutate<BindingWithNativeDev>(draft.target, 'control.open', {
       orchestrator,
       workspace: draft.workspace.trim(),
       control_mode,
       reviewer,
       goal,
       confirmed: true,
+      ...(wantNativeDev ? { allow_native_dev: true } : {}),
       ...(reviewer === 'server' && reviewService?.fingerprint
         ? { fingerprint: reviewService.fingerprint }
         : {}),
     });
+    if (requiresNativeDevReply && opened?.allow_native_dev !== wantNativeDev) {
+      const revokeTarget = opened?.target || draft.target;
+      if (opened?.binding_id && revokeTarget) {
+        await remote
+          .mutate(revokeTarget, 'control.revoke', { binding_id: opened.binding_id })
+          .catch(() => {});
+      }
+      throw Error(
+        typeof opened?.allow_native_dev !== 'boolean'
+          ? '目标设备未返回有效的原生 Codex 开发权限字段（可能版本过旧或不兼容），已撤销本次绑定并中止启动'
+          : wantNativeDev
+            ? '目标设备未确认开启原生 Codex 开发权限，已撤销本次绑定并中止启动'
+            : '目标设备返回的原生 Codex 开发权限与预期不一致，已撤销本次绑定并中止启动',
+      );
+    }
+    binding = opened;
     openedFresh = true;
   }
 
