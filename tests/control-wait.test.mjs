@@ -75,5 +75,6 @@ test('zero timeout gets a snapshot of each job and preserves the first output wh
   assert.equal(result.page.output, 'a');
   assert.equal(result.page.more, true);
   assert.equal(result.page.offset, 1);
+  assert.equal(result.offset, 1);
   assert.equal(result.page.status.state, 'done');
 });

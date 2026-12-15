@@ -48,11 +48,12 @@ export async function waitMany(
     async function watch(index: number) {
       const row = results[index];
       let version: string | undefined;
+      let cursor = row.offset ?? 0;
       try {
         while (!stopped) {
           const page = await read(jobs[index], {
             id: row.id,
-            offset: row.offset ?? 0,
+            offset: cursor,
             ...(version && { version, wait_ms: Math.max(0, Math.min(12000, deadline - Date.now())) }),
           });
           if (stopped) return;
@@ -68,7 +69,8 @@ export async function waitMany(
                 more: first.more || page.offset > first.offset,
               }
             : page;
-          row.offset = page.offset;
+          cursor = page.offset;
+          row.offset = row.page.offset;
           if (page.status.approval_id) return finish();
           if (seconds === 0) break;
           if (Date.now() >= deadline) return finish();
