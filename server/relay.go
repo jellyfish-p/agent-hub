@@ -36,16 +36,19 @@ type message struct {
 	Alias *string     `json:"alias,omitempty"`
 	Data  string      `json:"data"`
 	Args  libraryArgs `json:"args"`
+	reviewRequest
 }
 
 type hub struct {
-	origin  string
-	devices map[string]device
-	library *library
+	origin   string
+	devices  map[string]device
+	library  *library
+	reviewer *reviewer
 
-	mu      sync.Mutex // Guards both maps. Never wait on network or disk while holding it.
-	hosts   map[string]*session
-	pending map[string]*call
+	mu        sync.Mutex // Guards hosts, pending calls and reviews. Never wait on network or disk while holding it.
+	hosts     map[string]*session
+	pending   map[string]*call
+	reviewing int
 }
 
 type call struct {
@@ -54,10 +57,11 @@ type call struct {
 }
 
 type session struct {
-	name   string
-	conn   *websocket.Conn
-	out    chan []byte
-	cancel context.CancelFunc
+	name    string
+	conn    *websocket.Conn
+	out     chan []byte
+	cancel  context.CancelFunc
+	reviews map[string]context.CancelFunc
 }
 
 func newHub(devices map[string]device, lib *library) *hub {
@@ -169,7 +173,11 @@ func (h *hub) socket(w http.ResponseWriter, r *http.Request) {
 	}
 	s := &session{name: login.Name, conn: conn, out: make(chan []byte, 32), cancel: cancel}
 	// Always queue the handshake before advertising a new execution host.
-	s.send(map[string]any{"ready": login.Name})
+	ready := map[string]any{"ready": login.Name}
+	if login.Serve && h.reviewer != nil {
+		ready["review_v1"] = h.reviewer.capability
+	}
+	s.send(ready)
 	if login.Serve {
 		if !validLabel(login.OS, 48) {
 			conn.Close(4009, "Unauthorized or invalid device")
@@ -214,6 +222,12 @@ func (h *hub) disconnect(s *session) {
 	if h.hosts[s.name] == s {
 		delete(h.hosts, s.name)
 	}
+	for _, cancel := range s.reviews {
+		if cancel != nil {
+			cancel()
+		}
+	}
+	s.reviews = nil
 	for id, c := range h.pending {
 		if c.from == s || c.to == s {
 			delete(h.pending, id)
@@ -286,6 +300,8 @@ func (h *hub) route(s *session, m message) {
 			return
 		}
 		s.send(map[string]any{"id": m.ID, "data": h.devicesList()})
+	case m.Op == "review.submit" || m.Op == "review.cancel":
+		h.review(s, m)
 	case m.Op == "peer":
 		h.forward(s, m)
 	case strings.HasPrefix(m.Op, "library."):

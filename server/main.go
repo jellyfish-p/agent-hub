@@ -168,6 +168,7 @@ func run(args []string) error {
 	cmd := flag.NewFlagSet("agent-hub-server", flag.ContinueOnError)
 	bind := cmd.String("bind", "127.0.0.1", "local IP address")
 	port := cmd.Int("port", -1, "override the listening port (0 for an available port)")
+	reviewConfig := cmd.String("review-config", "", "optional JSON configuration for server-side action review")
 	dir := cmd.String("library", "library-v2", "encrypted file storage directory")
 	cmd.Usage = func() {
 		fmt.Fprintln(cmd.Output(), "Usage: agent-hub-server [server] PROFILE [options]")
@@ -219,6 +220,12 @@ func run(args []string) error {
 	defer lib.root.Close()
 	h := newHub(cfg.Devices, lib)
 	h.origin = publicOrigin(cfg.URL)
+	if *reviewConfig != "" {
+		h.reviewer = loadReviewer(*reviewConfig)
+		if h.reviewer == nil {
+			fmt.Fprintln(os.Stderr, "Server review disabled. Check --review-config and its API key environment variable.")
+		}
+	}
 	srv.Handler = h
 	maintenance := time.NewTicker(time.Minute)
 	defer maintenance.Stop()
