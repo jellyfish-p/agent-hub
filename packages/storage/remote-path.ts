@@ -31,7 +31,12 @@ export function filePath(binding: FileBinding, input: unknown, missing = false) 
 }
 
 export function gitPath(binding: FileBinding, input: unknown) {
-  const path = filePath({ ...binding, control_mode: 'read-only' }, input, true);
+  // Git tracks a symlink as its own entry. Validate the destination, then
+  // address the original index path instead of silently diffing the link target.
+  check(typeof input === 'string', 'Invalid path');
+  filePath({ ...binding, control_mode: 'read-only' }, input, true);
+  const path = resolve(binding.workspace, input);
+  check(inside(binding.workspace, path), 'Path outside workspace');
   return relative(binding.workspace, path) || '.';
 }
 

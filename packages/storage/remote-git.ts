@@ -98,7 +98,20 @@ export async function gitQuery(state: string, binding: FileBinding, args: FileAr
   await checkFilters(workspace);
   const bytes =
     mode === 'status'
-      ? await git(workspace, 'status', '--porcelain', '--untracked-files=all', ...flags, '--', path)
+      ? await git(
+          workspace,
+          '-c',
+          'status.relativePaths=true',
+          '-c',
+          'color.status=false',
+          'status',
+          '--short',
+          '--no-branch',
+          '--untracked-files=all',
+          ...flags,
+          '--',
+          path,
+        )
       : await diff(workspace, path, args.staged ? ['--cached'] : []);
   return page(bytes, args.cursor);
 }

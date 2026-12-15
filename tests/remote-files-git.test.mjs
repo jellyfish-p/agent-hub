@@ -109,3 +109,21 @@ test('per-job HEAD delta covers first commit, clean-to-clean changes, branch swi
   assert.match((await query({ mode: 'committed', job_id, path: 'a' })).text, /\+second/);
   assert.match((await headDelta(root, initial)).limitation, /unavailable/);
 });
+
+test('Git returns workspace-relative names even for a nested project and addresses tracked symlinks by name', async (t) => {
+  const { root, workspace, git, write } = repo(t);
+  mkdirSync(join(workspace, 'sub'));
+  write('other', 'outside\n');
+  write('sub/example', 'target\n');
+  symlinkSync('example', join(workspace, 'sub', 'link'));
+  git('add', '.');
+  git('config', 'status.relativePaths', 'false');
+  const binding = { binding_id: 'one', workspace: join(workspace, 'sub'), control_mode: 'workspace' };
+  const files = new RemoteFiles(root);
+  const args = { mode: 'diff', staged: true };
+  const status = await files.query(binding, 'remote.git', {});
+  assert.equal(status.text, 'A  example\nA  link\n');
+  const diff = await files.query(binding, 'remote.git', { ...args, path: 'link' });
+  assert.match(diff.text, /\+example/);
+  assert.doesNotMatch(diff.text, /target/);
+});
