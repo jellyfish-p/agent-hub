@@ -94,6 +94,28 @@ type Props = {
 
 const DEFAULT_REVIEW_PROMPT = '请只读审查当前工作区的代码变更，重点关注正确性、边界条件与潜在风险。';
 
+type JobListCursor = { id: string; started: number };
+type JobListPage = { items: Job[]; more: boolean; cursor?: JobListCursor };
+
+function normalizeJobListPage(raw: JobListPage | Job[] | null | undefined): JobListPage {
+  if (Array.isArray(raw)) return { items: raw, more: false };
+  if (raw && Array.isArray(raw.items)) {
+    const cursor =
+      raw.cursor && typeof raw.cursor.id === 'string' && Number.isFinite(raw.cursor.started)
+        ? { id: raw.cursor.id, started: raw.cursor.started }
+        : undefined;
+    return { items: raw.items, more: Boolean(raw.more && cursor), cursor };
+  }
+  return { items: [], more: false };
+}
+
+function mergeChildJobs(existing: Job[], incoming: Job[]): Job[] {
+  const byId = new Map<string, Job>();
+  for (const item of existing) byId.set(item.id, item);
+  for (const item of incoming) byId.set(item.id, item);
+  return [...byId.values()].sort((a, b) => b.started - a.started || b.id.localeCompare(a.id));
+}
+
 function actionLabel(action: string) {
   switch (action) {
     case 'remote.write':
@@ -188,6 +210,9 @@ export function ControlPanel({
 
   // Child jobs state
   const [childJobs, setChildJobs] = useState<Job[]>([]);
+  const [jobsCursor, setJobsCursor] = useState<JobListCursor | undefined>();
+  const [jobsMore, setJobsMore] = useState(false);
+  const [jobsLoadingMore, setJobsLoadingMore] = useState(false);
   const [jobsError, setJobsError] = useState('');
   const [selectedChildId, setSelectedChildId] = useState<string | null>(null);
   const [stoppingIds, setStoppingIds] = useState<Set<string>>(() => new Set());
@@ -196,6 +221,8 @@ export function ControlPanel({
   const [reviewModel, setReviewModel] = useState('');
   const [reviewEffort, setReviewEffort] = useState('');
   const [startingReview, setStartingReview] = useState(false);
+  const loadedMoreJobsRef = useRef(false);
+  const activeBindingIdRef = useRef(binding.binding_id);
 
   // Approvals state
   const [approvals, setApprovals] = useState<ApprovalSummary[]>([]);
@@ -204,6 +231,7 @@ export function ControlPanel({
   const [loadedMaterials, setLoadedMaterials] = useState<Record<string, LoadedApproval>>({});
   const [loadingApprovalId, setLoadingApprovalId] = useState<string | null>(null);
   const [decidingId, setDecidingId] = useState<string | null>(null);
+  const approvalReqRef = useRef<Record<string, number>>({});
 
   // Activity timeline state
   const [timeline, setTimeline] = useState<ToolActivity[]>(() => job.activity ?? []);
@@ -258,11 +286,20 @@ export function ControlPanel({
 
   // Reset per-binding local states if binding changes.
   useEffect(() => {
+    activeBindingIdRef.current = binding.binding_id;
+    loadedMoreJobsRef.current = false;
+    approvalReqRef.current = {};
     setChildJobs([]);
+    setJobsCursor(undefined);
+    setJobsMore(false);
+    setJobsLoadingMore(false);
+    setJobsError('');
     setSelectedChildId(null);
     setApprovals([]);
+    setApprovalsError('');
     setSelectedApprovalId(null);
     setLoadedMaterials({});
+    setLoadingApprovalId(null);
     setTimeline(job.activity ?? []);
     setActivityCursor(0);
     setActivityMore(false);
@@ -292,17 +329,60 @@ export function ControlPanel({
     if (!targetOnline) return;
     return watch(
       async (signal) => {
-        const list = await remote.peer<Job[]>(binding.target, 'job.list', {
+        const raw = await remote.peer<JobListPage | Job[]>(binding.target, 'job.list', {
           binding_id: binding.binding_id,
+          page: true,
         });
         if (signal.aborted) return;
-        setChildJobs(Array.isArray(list) ? list : []);
+        const page = normalizeJobListPage(raw);
+        setChildJobs((prev) =>
+          loadedMoreJobsRef.current ? mergeChildJobs(prev, page.items) : page.items,
+        );
+        if (!loadedMoreJobsRef.current) {
+          setJobsMore(page.more);
+          setJobsCursor(page.cursor);
+        }
         setJobsError('');
         return 2500;
       },
       (err) => setJobsError(err),
     );
   }, [targetOnline, remote, binding.target, binding.binding_id, refreshTick]);
+
+  async function loadMoreChildJobs() {
+    if (!targetOnline || jobsLoadingMore || !jobsMore || !jobsCursor) return;
+    const requestBindingId = binding.binding_id;
+    const requestCursor = jobsCursor;
+    setJobsLoadingMore(true);
+    try {
+      const raw = await remote.peer<JobListPage | Job[]>(binding.target, 'job.list', {
+        binding_id: requestBindingId,
+        page: true,
+        cursor: requestCursor,
+      });
+      if (activeBindingIdRef.current !== requestBindingId) return;
+      const page = normalizeJobListPage(raw);
+      const sameCursor =
+        page.cursor &&
+        page.cursor.id === requestCursor.id &&
+        page.cursor.started === requestCursor.started;
+      loadedMoreJobsRef.current = true;
+      if (page.items.length) {
+        setChildJobs((prev) => mergeChildJobs(prev, page.items));
+      }
+      setJobsMore(Boolean(page.more && page.cursor && !sameCursor));
+      setJobsCursor(page.more && !sameCursor ? page.cursor : undefined);
+      setJobsError('');
+    } catch (error) {
+      if (activeBindingIdRef.current === requestBindingId) {
+        setJobsError(message(error));
+      }
+    } finally {
+      if (activeBindingIdRef.current === requestBindingId) {
+        setJobsLoadingMore(false);
+      }
+    }
+  }
 
   // Poll approval queue on target.
   useEffect(() => {
@@ -326,6 +406,7 @@ export function ControlPanel({
   useEffect(() => {
     activityCursorRef.current = activityCursor;
   }, [activityCursor]);
+  const jobLive = live(job);
 
   useEffect(() => {
     if (!orchestratorAvailable) return;
@@ -345,11 +426,11 @@ export function ControlPanel({
         }
         setActivityMore(Boolean(page?.more));
         setActivityError('');
-        return live(job) ? 2400 : 8000;
+        return jobLive ? 2400 : 8000;
       },
       (err) => setActivityError(err),
     );
-  }, [orchestratorAvailable, remote, orchestrator, job, refreshTick]);
+  }, [orchestratorAvailable, remote, orchestrator, job.id, jobLive, refreshTick]);
 
   async function loadMoreActivity() {
     if (!orchestratorAvailable || activityLoadingMore || !activityMore) return;
@@ -403,23 +484,54 @@ export function ControlPanel({
 
   const fetchApprovalDetail = useCallback(
     async (item: ApprovalSummary) => {
-      if (!targetOnline) return;
+      if (!targetOnline || item.state !== 'pending') return;
+      const requestBindingId = binding.binding_id;
+      const seq = (approvalReqRef.current[item.id] ?? 0) + 1;
+      approvalReqRef.current[item.id] = seq;
       setLoadingApprovalId(item.id);
-      const loaded = await loadApprovalMaterial(remote, binding.target, item);
-      setLoadedMaterials((prev) => ({ ...prev, [item.id]: loaded }));
-      setLoadingApprovalId((curr) => (curr === item.id ? null : curr));
+      try {
+        const loaded = await loadApprovalMaterial(
+          remote,
+          binding.target,
+          item,
+          undefined,
+          requestBindingId,
+        );
+        if (activeBindingIdRef.current !== requestBindingId || approvalReqRef.current[item.id] !== seq) {
+          return;
+        }
+        setLoadedMaterials((prev) => ({ ...prev, [item.id]: loaded }));
+      } catch (error) {
+        if (activeBindingIdRef.current !== requestBindingId || approvalReqRef.current[item.id] !== seq) {
+          return;
+        }
+        setLoadedMaterials((prev) => ({
+          ...prev,
+          [item.id]: {
+            id: item.id,
+            action_digest: item.action_digest,
+            rawText: '',
+            pages: 0,
+            complete: false,
+            error: message(error),
+          },
+        }));
+      } finally {
+        if (approvalReqRef.current[item.id] === seq) {
+          setLoadingApprovalId((curr) => (curr === item.id ? null : curr));
+        }
+      }
     },
-    [remote, binding.target, targetOnline],
+    [remote, binding.target, binding.binding_id, targetOnline],
   );
 
   useEffect(() => {
     if (activeTab !== 'approvals' || !activeApproval || !targetOnline) return;
+    // Backend only serves approval.get for `pending` items; skip `reviewing` to avoid error loops.
+    if (activeApproval.state !== 'pending') return;
     const existing = loadedMaterials[activeApproval.id];
-    if (
-      existing &&
-      existing.action_digest === activeApproval.action_digest &&
-      (existing.complete || existing.mismatch)
-    ) {
+    // Cache any settled result (complete, mismatch, or fetch failure) until manual retry or new digest.
+    if (existing && existing.action_digest === activeApproval.action_digest) {
       return;
     }
     if (loadingApprovalId === activeApproval.id) return;
@@ -485,6 +597,28 @@ export function ControlPanel({
     }
   }
 
+  const handleChildUpdated = useCallback((latest: Job) => {
+    setChildJobs((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        if (item.id !== latest.id) return item;
+        if (item.version === latest.version) return item;
+        changed = true;
+        return latest;
+      });
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const handleChildCreated = useCallback((created: Job) => {
+    setChildJobs((prev) => mergeChildJobs(prev, [created]));
+    setSelectedChildId(created.id);
+    setRefreshTick((n) => n + 1);
+  }, []);
+
+  const handleBackToJobs = useCallback(() => setSelectedChildId(null), []);
+  const handleUnknownOp = useCallback((op: { id: string; text: string } | null) => setUnknownOp(op), []);
+
   async function startReviewJob() {
     if (!targetOnline || !bindingValid || startingReview) return;
     const text = reviewPrompt.trim();
@@ -494,6 +628,7 @@ export function ControlPanel({
     try {
       const created = await remote.mutate<Job>(binding.target, 'agent.start', {
         binding_id: binding.binding_id,
+        parent_job: job.id,
         review: true,
         agent: 'codex',
         prompt: text,
@@ -502,9 +637,7 @@ export function ControlPanel({
       });
       toast('已发起只读 Codex Review');
       setReviewOpen(false);
-      setChildJobs((prev) => (prev.some((j) => j.id === created.id) ? prev : [created, ...prev]));
-      setSelectedChildId(created.id);
-      setRefreshTick((n) => n + 1);
+      handleChildCreated(created);
     } catch (error) {
       if (error instanceof UnknownOperation) {
         const hint = formatUnknownOperationHint(error);
@@ -803,6 +936,7 @@ export function ControlPanel({
             {childJobs.length > 0 && (
               <span className="rounded-full bg-secondary px-1.5 text-[10px] text-accent-foreground tabular-nums">
                 {childJobs.length}
+                {jobsMore ? '+' : ''}
               </span>
             )}
           </TabsTrigger>
@@ -838,17 +972,23 @@ export function ControlPanel({
           {selectedChild ? (
             <ChildJobDetail
               binding={binding}
+              parentJobId={job.id}
               child={selectedChild}
               remote={remote}
               targetOnline={targetOnline}
               bindingValid={bindingValid}
+              codexAvailable={Boolean(codexEntry)}
+              sessionRunning={childJobs.some(
+                (c) =>
+                  live(c) &&
+                  (c.session_root ?? c.id) === (selectedChild.session_root ?? selectedChild.id),
+              )}
               stopping={stoppingIds.has(selectedChild.id)}
-              onBack={() => setSelectedChildId(null)}
+              onBack={handleBackToJobs}
               onStop={() => void stopChild(selectedChild.id)}
-              onUpdated={(latest) =>
-                setChildJobs((prev) => prev.map((item) => (item.id === latest.id ? latest : item)))
-              }
-              onUnknownOp={(op) => setUnknownOp(op)}
+              onUpdated={handleChildUpdated}
+              onCreated={handleChildCreated}
+              onUnknownOp={handleUnknownOp}
               toast={toast}
             />
           ) : (
@@ -909,7 +1049,17 @@ export function ControlPanel({
                         <select
                           aria-label="Review 模型"
                           value={reviewModel}
-                          onChange={(e) => setReviewModel(e.target.value)}
+                          onChange={(e) => {
+                            const nextModel = e.target.value;
+                            setReviewModel(nextModel);
+                            const nextEfforts =
+                              codexEntry.model_efforts?.[nextModel] ?? codexEntry.efforts ?? [];
+                            if (nextEfforts.length && !nextEfforts.includes(reviewEffort)) {
+                              setReviewEffort(nextEfforts[0] ?? '');
+                            } else if (!nextEfforts.length && reviewEffort) {
+                              setReviewEffort('');
+                            }
+                          }}
                           className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
                         >
                           {codexEntry.models.map((m) => (
@@ -1014,6 +1164,21 @@ export function ControlPanel({
                       />
                     ))}
                   </div>
+                )}
+
+                {jobsMore && jobsCursor && (
+                  <Button
+                    type="button"
+                    id="loadMoreChildJobs"
+                    variant="outline"
+                    size="sm"
+                    disabled={jobsLoadingMore || !targetOnline}
+                    className="h-8 w-full rounded-xl text-xs"
+                    onClick={() => void loadMoreChildJobs()}
+                  >
+                    {jobsLoadingMore && <LoaderCircle className="size-3.5 motion-safe:animate-spin" />}
+                    加载更多子任务
+                  </Button>
                 )}
               </div>
             </ScrollArea>
@@ -1622,7 +1787,7 @@ function ChildJobRow({
           <span>
             {isCommand ? '命令' : harnessName(child.agent || 'agent')} · {stateText}
           </span>
-          {child.review && (
+          {(child.review || (child.agent === 'codex' && child.permission === 'read-only')) && (
             <Badge variant="secondary" className="h-4 rounded-full px-1.5 text-[10px]">
               只读 Review
             </Badge>
@@ -1660,26 +1825,34 @@ function ChildJobRow({
 
 function ChildJobDetail({
   binding,
+  parentJobId,
   child,
   remote,
   targetOnline,
   bindingValid,
+  codexAvailable,
+  sessionRunning,
   stopping,
   onBack,
   onStop,
   onUpdated,
+  onCreated,
   onUnknownOp,
   toast,
 }: {
   binding: Binding;
+  parentJobId: string;
   child: Job;
   remote: Session['remote'];
   targetOnline: boolean;
   bindingValid: boolean;
+  codexAvailable: boolean;
+  sessionRunning: boolean;
   stopping: boolean;
   onBack: () => void;
   onStop: () => void;
   onUpdated: (job: Job) => void;
+  onCreated: (job: Job) => void;
   onUnknownOp: (op: { id: string; text: string } | null) => void;
   toast: (msg: string) => void;
 }) {
@@ -1688,10 +1861,14 @@ function ChildJobDetail({
   const [truncated, setTruncated] = useState(false);
   const [steerInput, setSteerInput] = useState('');
   const [steering, setSteering] = useState(false);
+  const [resumeInput, setResumeInput] = useState('');
+  const [resuming, setResuming] = useState(false);
 
   useEffect(() => {
     offsetRef.current = 0;
     setTruncated(false);
+    setSteerInput('');
+    setResumeInput('');
     if (outputRef.current) outputRef.current.textContent = '';
   }, [child.id]);
 
@@ -1734,6 +1911,16 @@ function ChildJobDetail({
     Boolean(child.can_steer) &&
     Boolean(child.turn_id);
 
+  const isCompletedBoundCodexReview =
+    child.kind === 'agent' &&
+    child.agent === 'codex' &&
+    child.state === 'done' &&
+    child.binding_id === binding.binding_id &&
+    Boolean(child.review || child.permission === 'read-only');
+
+  const canResumeReview =
+    isCompletedBoundCodexReview && bindingValid && targetOnline && codexAvailable && !sessionRunning;
+
   async function sendSteer() {
     const text = steerInput.trim();
     if (!text || !canSteer || !child.turn_id || steering) return;
@@ -1761,6 +1948,37 @@ function ChildJobDetail({
     }
   }
 
+  async function sendResumeReview() {
+    const text = resumeInput.trim();
+    if (!text || !canResumeReview || resuming) return;
+    setResuming(true);
+    onUnknownOp(null);
+    try {
+      // Resume completed bound Codex Review without review:true or local files;
+      // target retains read-only permission and active binding_id from parent.
+      const created = await remote.mutate<Job>(binding.target, 'agent.start', {
+        binding_id: binding.binding_id,
+        parent_job: parentJobId,
+        agent: 'codex',
+        parent: child.id,
+        prompt: text,
+      });
+      setResumeInput('');
+      toast('已继续只读 Codex Review');
+      onCreated(created);
+    } catch (error) {
+      if (error instanceof UnknownOperation) {
+        const hint = formatUnknownOperationHint(error);
+        onUnknownOp({ id: error.operation_id, text: hint });
+        toast(hint);
+      } else {
+        toast(message(error));
+      }
+    } finally {
+      setResuming(false);
+    }
+  }
+
   return (
     <div id="childJobDetail" data-child-id={child.id} className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-2 border-b border-border/75 bg-background/80 px-3 py-2">
@@ -1781,7 +1999,9 @@ function ChildJobDetail({
             <span>
               {child.reviewing ? '代审中' : child.approval_id ? '等待审批' : labels[child.state]}
             </span>
-            {child.review && <span>· 只读 Review</span>}
+            {(child.review || (child.agent === 'codex' && child.permission === 'read-only')) && (
+              <span>· 只读 Review</span>
+            )}
             {child.exit_code != null && <span>· 退出码 {child.exit_code}</span>}
             <code className="font-mono">{child.id.slice(0, 7)}</code>
           </p>
@@ -1854,6 +2074,63 @@ function ChildJobDetail({
           </Button>
         </form>
       )}
+
+      {isCompletedBoundCodexReview && (
+        <form
+          id="childReviewResumeForm"
+          data-review-resume={child.id}
+          className="shrink-0 space-y-1.5 border-t border-border/75 bg-background p-2.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void sendResumeReview();
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+            <span className="flex items-center gap-1 font-medium text-foreground">
+              <ShieldCheck className="size-3.5 text-accent-foreground" aria-hidden="true" />
+              继续只读 Review
+            </span>
+            <span className="text-[10px] text-muted-foreground">
+              沿用只读权限与当前绑定 · 不支持本机附件
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Input
+              id="childReviewResumeInput"
+              aria-label="继续只读 Codex Review"
+              placeholder={
+                !targetOnline
+                  ? '目标设备离线，恢复在线后可继续审查'
+                  : !bindingValid
+                    ? '当前绑定已失效或已解除，不可继续审查'
+                    : !codexAvailable
+                      ? '目标设备未检测到 Codex，不可继续审查'
+                      : sessionRunning
+                        ? '该 Review 会话已有运行中轮次，请前往运行中任务追加'
+                        : '输入追问或补充审查要求（保持只读）…'
+              }
+              disabled={!canResumeReview || resuming}
+              value={resumeInput}
+              onChange={(e) => setResumeInput(e.target.value)}
+              className="h-8 text-xs"
+            />
+            <Button
+              type="submit"
+              id="childReviewResumeSend"
+              size="sm"
+              disabled={!canResumeReview || !resumeInput.trim() || resuming}
+              className="h-8 shrink-0 gap-1 px-2.5 text-xs"
+            >
+              {resuming ? (
+                <LoaderCircle className="size-3.5 motion-safe:animate-spin" />
+              ) : (
+                <Send className="size-3.5" />
+              )}
+              继续
+            </Button>
+          </div>
+        </form>
+      )}
     </div>
   );
 }
@@ -1881,11 +2158,16 @@ function ApprovalMaterialCard({
   onDecide: (allow: boolean) => void;
   onJumpJob: (jobId: string) => void;
 }) {
-  const allowEnabled = canApproveMaterial(item, loaded, bindingValid, targetOnline, nowMs) && !deciding;
+  const currentLoaded =
+    item.state === 'pending' && loaded && loaded.action_digest === item.action_digest
+      ? loaded
+      : undefined;
+  const allowEnabled =
+    canApproveMaterial(item, currentLoaded, bindingValid, targetOnline, nowMs) && !deciding;
   const denyEnabled = item.state === 'pending' && targetOnline && !deciding;
-  const turnWide = isTurnWideApproval(loaded);
+  const turnWide = isTurnWideApproval(currentLoaded);
   const expired = Number.isFinite(item.expires_at) && item.expires_at * 1000 <= nowMs;
-  const parsed = loaded?.parsed;
+  const parsed = currentLoaded?.parsed;
 
   return (
     <section
@@ -1927,7 +2209,7 @@ function ApprovalMaterialCard({
             variant="ghost"
             size="icon-xs"
             aria-label="重新加载审批材料"
-            disabled={loading || !targetOnline}
+            disabled={loading || !targetOnline || item.state !== 'pending'}
             onClick={onReload}
           >
             <RefreshCw className={cn('size-3.5', loading && 'motion-safe:animate-spin')} />
@@ -1952,31 +2234,31 @@ function ApprovalMaterialCard({
         </div>
       )}
 
-      {loading && (
+      {loading && item.state === 'pending' && (
         <div className="flex items-center gap-2 py-4 text-muted-foreground">
           <LoaderCircle className="size-3.5 motion-safe:animate-spin" />
           <span>正在经端到端加密分页读取完整审批材料…</span>
         </div>
       )}
 
-      {!loading && loaded?.error && (
+      {!loading && currentLoaded?.error && (
         <div
           role="alert"
           data-approval-error="true"
           className="space-y-1.5 rounded-xl border border-destructive/30 bg-destructive/8 p-2.5 text-destructive"
         >
-          <p className="font-medium">{loaded.error}</p>
+          <p className="font-medium">{currentLoaded.error}</p>
           <Button type="button" size="xs" variant="outline" onClick={onReload}>
             重新加载核对
           </Button>
         </div>
       )}
 
-      {!loading && loaded?.complete && parsed && (
+      {!loading && currentLoaded?.complete && parsed && (
         <div className="space-y-2">
-          {loaded.pages > 1 && (
+          {currentLoaded.pages > 1 && (
             <p className="text-[11px] text-emerald-800">
-              已完整加载 {loaded.pages} 页审批材料并完成摘要校验。
+              已完整加载 {currentLoaded.pages} 页审批材料并完成摘要校验。
             </p>
           )}
           <div className="space-y-1.5 rounded-xl border border-border/80 bg-muted/35 p-2.5">
