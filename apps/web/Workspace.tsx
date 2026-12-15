@@ -208,7 +208,9 @@ export function Workspace({
   const activePage = useRef<() => boolean>(() => false);
   const updateJob = useCallback(
     (latest: Job) => {
-      setJob((active) => (active?.id === latest.id ? latest : active));
+      setJob((active) =>
+        active?.id === latest.id && active.version !== latest.version ? latest : active,
+      );
     },
     [setJob],
   );
@@ -232,8 +234,14 @@ export function Workspace({
     ? devices.find((d) => d.name === remoteSnapshot.target)
     : undefined;
   const remoteTargetOnline = connected && Boolean(remoteTargetDevice?.online);
-  const [bindingVerification, setBindingVerification] = useState<BindingVerification>({
-    status: 'verifying',
+  const [bindingState, setBindingState] = useState<{
+    bindingId: string;
+    target: string;
+    verification: BindingVerification;
+  }>({
+    bindingId: '',
+    target: '',
+    verification: { status: 'verifying' },
   });
   const [verifyTick, setVerifyTick] = useState(0);
   const [revokingBindingId, setRevokingBindingId] = useState<string | null>(null);
@@ -245,16 +253,33 @@ export function Workspace({
   const bindingTarget = remoteSnapshot?.target ?? '';
   const revokingBinding = Boolean(bindingId && revokingBindingId === bindingId);
 
+  // Never expose a previous job's verification state while the active job/binding is switching.
+  const bindingVerification: BindingVerification = !remoteSnapshot
+    ? { status: 'verifying' }
+    : bindingState.bindingId === remoteSnapshot.binding_id &&
+        bindingState.target === remoteSnapshot.target &&
+        (!bindingState.verification.binding ||
+          (bindingState.verification.binding.binding_id === remoteSnapshot.binding_id &&
+            bindingState.verification.binding.target === remoteSnapshot.target))
+      ? bindingState.verification
+      : { status: 'verifying', binding: remoteSnapshot };
+
   useEffect(() => {
     if (!remoteSnapshot) {
-      setBindingVerification({ status: 'verifying' });
+      setBindingState({ bindingId: '', target: '', verification: { status: 'verifying' } });
       setPanelCounts({ pendingApprovals: 0, reviewingApprovals: 0, runningChildren: 0 });
       setControlDrawer(false);
       return;
     }
     const snapshot = remoteSnapshot;
+    const setScoped = (verification: BindingVerification) =>
+      setBindingState({
+        bindingId: snapshot.binding_id,
+        target: snapshot.target,
+        verification,
+      });
     if (confirmedRevokes.current.has(snapshot.binding_id)) {
-      setBindingVerification({
+      setScoped({
         status: 'revoked',
         binding: snapshot,
         reason: '已解除绑定，不再接受新操作；已启动的子任务仍可在联动面板中查看与停止',
@@ -263,13 +288,13 @@ export function Workspace({
     }
     if (!remoteTargetOnline) {
       if (unconfirmedRevokes.current.has(snapshot.binding_id)) {
-        setBindingVerification({
+        setScoped({
           status: 'revoke_unconfirmed',
           binding: snapshot,
           reason: '目标设备离线，绑定撤销尚未确认，恢复连接后将自动重发解除请求',
         });
       } else {
-        setBindingVerification({
+        setScoped({
           status: 'offline',
           binding: snapshot,
           reason: '目标设备离线，已暂停新操作，恢复在线后将自动核验绑定状态',
@@ -281,7 +306,7 @@ export function Workspace({
     // Prefer re-sending idempotent control.revoke on reconnect instead of inferring revoke from
     // an ambiguous catalog lookup failure (e.g. network timeout).
     if (unconfirmedRevokes.current.has(snapshot.binding_id)) {
-      setBindingVerification({
+      setScoped({
         status: 'revoke_unconfirmed',
         binding: snapshot,
         reason: '目标设备已恢复连接，正在重新发送解除绑定请求…',
@@ -295,7 +320,7 @@ export function Workspace({
             unconfirmedRevokes.current.delete(snapshot.binding_id);
             confirmedRevokes.current.add(snapshot.binding_id);
             if (!cancelled) {
-              setBindingVerification({
+              setScoped({
                 status: 'revoked',
                 binding: snapshot,
                 reason: '已确认解除绑定，不再接受新操作；已启动的子任务仍可在联动面板中查看与停止',
@@ -306,7 +331,7 @@ export function Workspace({
           }
           unconfirmedRevokes.current.add(snapshot.binding_id);
           if (!cancelled) {
-            setBindingVerification({
+            setScoped({
               status: 'revoke_unconfirmed',
               binding: snapshot,
               reason: outcome.error || '重新发送解除绑定未获确认，请稍后点击「重试解除」',
@@ -322,26 +347,47 @@ export function Workspace({
       };
     }
 
-    setBindingVerification((prev) =>
-      prev.binding?.binding_id === snapshot.binding_id && prev.status === 'valid'
+    setBindingState((prev) =>
+      prev.bindingId === snapshot.binding_id &&
+      prev.target === snapshot.target &&
+      prev.verification.status === 'valid' &&
+      prev.verification.binding?.binding_id === snapshot.binding_id &&
+      prev.verification.binding?.target === snapshot.target
         ? prev
-        : { status: 'verifying', binding: snapshot },
+        : {
+            bindingId: snapshot.binding_id,
+            target: snapshot.target,
+            verification: { status: 'verifying', binding: snapshot },
+          },
     );
     void verifyBindingWithCatalog(remote, snapshot).then((result) => {
       if (cancelled) return;
+      const matched =
+        result.binding &&
+        result.binding.binding_id === snapshot.binding_id &&
+        result.binding.target === snapshot.target
+          ? result.binding
+          : undefined;
       // Never mark an unconfirmed revoke as confirmed based on a lookup failure (incl. network error).
       if (unconfirmedRevokes.current.has(snapshot.binding_id)) {
-        setBindingVerification({
+        setScoped({
           status: 'revoke_unconfirmed',
-          binding: result.status === 'valid' ? result.binding : snapshot,
+          binding: result.status === 'valid' && matched ? matched : snapshot,
           reason:
-            result.status === 'valid'
+            result.status === 'valid' && matched
               ? '目标机已恢复连接，但此绑定仍处于有效状态，请点击「重试解除」确认撤销'
               : '绑定撤销尚未确认，请点击「重试解除」以确认撤销',
         });
         return;
       }
-      setBindingVerification(result);
+      if (result.status === 'valid' && !matched) {
+        setScoped({
+          status: 'invalid',
+          reason: '目标设备返回的绑定标识不匹配，已暂停操作',
+        });
+        return;
+      }
+      setScoped(matched ? { ...result, binding: matched } : { ...result, binding: undefined });
     });
     return () => {
       cancelled = true;
@@ -424,25 +470,33 @@ export function Workspace({
       if (outcome.status === 'revoked') {
         unconfirmedRevokes.current.delete(snapshot.binding_id);
         confirmedRevokes.current.add(snapshot.binding_id);
-        setBindingVerification((prev) =>
-          prev.binding?.binding_id && prev.binding.binding_id !== snapshot.binding_id
+        setBindingState((prev) =>
+          prev.bindingId && (prev.bindingId !== snapshot.binding_id || prev.target !== snapshot.target)
             ? prev
             : {
-                status: 'revoked',
-                binding: snapshot,
-                reason: '已解除绑定，不再接受新操作；已启动的子任务仍可在联动面板中查看与停止',
+                bindingId: snapshot.binding_id,
+                target: snapshot.target,
+                verification: {
+                  status: 'revoked',
+                  binding: snapshot,
+                  reason: '已解除绑定，不再接受新操作；已启动的子任务仍可在联动面板中查看与停止',
+                },
               },
         );
         toast('已解除跨设备绑定');
       } else {
         unconfirmedRevokes.current.add(snapshot.binding_id);
-        setBindingVerification((prev) =>
-          prev.binding?.binding_id && prev.binding.binding_id !== snapshot.binding_id
+        setBindingState((prev) =>
+          prev.bindingId && (prev.bindingId !== snapshot.binding_id || prev.target !== snapshot.target)
             ? prev
             : {
-                status: 'revoke_unconfirmed',
-                binding: snapshot,
-                reason: outcome.error || '撤销尚未确认，目标恢复连接后将自动重发解除请求',
+                bindingId: snapshot.binding_id,
+                target: snapshot.target,
+                verification: {
+                  status: 'revoke_unconfirmed',
+                  binding: snapshot,
+                  reason: outcome.error || '撤销尚未确认，目标恢复连接后将自动重发解除请求',
+                },
               },
         );
         toast(outcome.error || '绑定撤销尚未确认');
@@ -582,6 +636,7 @@ export function Workspace({
   function attach(receipt: Receipt) {
     if (
       job?.remote_target ||
+      job?.binding_id ||
       (!job && !nativeConv && selection?.agent === 'claude' && controlDraft.target)
     ) {
       return toast('跨设备严格远程模式下不支持添加本机附件');
@@ -1027,6 +1082,7 @@ export function Workspace({
                 {showDesktopControlPanel && job?.remote_target && (
                   <div className="h-full w-[24rem] shrink-0 border-l xl:w-[27rem]">
                     <ControlPanel
+                      key={job.id}
                       session={session}
                       job={job}
                       verification={bindingVerification}
@@ -1053,6 +1109,7 @@ export function Workspace({
                         查看目标机子任务、审批队列、工具时间线与 Git 变更
                       </SheetDescription>
                       <ControlPanel
+                        key={job.id}
                         session={session}
                         job={job}
                         verification={bindingVerification}
