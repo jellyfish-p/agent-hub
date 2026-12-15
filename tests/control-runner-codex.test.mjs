@@ -60,18 +60,17 @@ test('bound Codex requires explicit verified sandbox on both initial and resumed
     { images: ['/file'] },
   ])
     await assert.rejects(run(options), /bound Codex|app-server/);
-  for (const field of [
-    "cwd: '/unexpected'",
-    "runtimeWorkspaceRoots:['/other']",
-    'sandbox:{ type, networkAccess:true }',
-    'sandbox:{ type, excludeSlashTmp:false }',
+  for (const [field, value] of [
+    ['cwd: process.cwd(),', "cwd: '/unexpected',"],
+    ['cwd: process.cwd(),', ''],
+    ['id: threadId, cwd: process.cwd(),', 'id: threadId,'],
+    ['runtimeWorkspaceRoots: [process.cwd()]', "runtimeWorkspaceRoots:['/other']"],
+    ['networkAccess: false', 'networkAccess:true'],
+    ['excludeSlashTmp:', 'ignored:'],
+    ['excludeTmpdirEnvVar:', 'ignored:'],
+    ['writableRoots: []', "writableRoots:['/outside']"],
   ]) {
-    const { run } = setup(t, (s) =>
-      s.replace(
-        "sandbox: { type: existsSync(join(__dirname, 'ignore-sandbox')) ? 'dangerFullAccess' : type },",
-        'sandbox:{type}, ' + field + ',',
-      ),
-    );
+    const { run } = setup(t, (s) => s.replace(field, value));
     await assert.rejects(run({ permission: 'ask', session }), /workspace or sandbox/);
   }
 });

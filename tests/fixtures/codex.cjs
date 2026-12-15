@@ -281,13 +281,23 @@ async function main() {
       assert([undefined, null, 'priority', 'ultrafast', 'fast'].includes(tier));
       threadId = resumed ? params.threadId : randomUUID();
       reply({
-        thread: { id: threadId, status: { type: 'idle' } },
+        cwd: process.cwd(),
+        thread: { id: threadId, cwd: process.cwd(), status: { type: 'idle' } },
+        runtimeWorkspaceRoots: [process.cwd()],
         serviceTier: tier,
         approvalPolicy,
         approvalsReviewer: existsSync(join(__dirname, 'ignore-reviewer'))
           ? 'user'
           : approvalsReviewer || 'user',
-        sandbox: { type: existsSync(join(__dirname, 'ignore-sandbox')) ? 'dangerFullAccess' : type },
+        sandbox: {
+          type: existsSync(join(__dirname, 'ignore-sandbox')) ? 'dangerFullAccess' : type,
+          networkAccess: false,
+          ...(type === 'workspaceWrite' && {
+            excludeSlashTmp: params.config?.sandbox_workspace_write?.exclude_slash_tmp === true,
+            excludeTmpdirEnvVar: params.config?.sandbox_workspace_write?.exclude_tmpdir_env_var === true,
+            writableRoots: [],
+          }),
+        },
       });
       if (resumed && existsSync(join(__dirname, 'codex-replay')))
         notify('thread/tokenUsage/updated', {

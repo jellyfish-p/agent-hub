@@ -348,14 +348,14 @@ export function codex(spec: AgentSpec, hooks: AgentHooks) {
         const matches = (paths?: string[]) =>
           paths === undefined || (Array.isArray(paths) && paths.every((path) => path === spec.cwd));
         check(
-          (thread.cwd === undefined || thread.cwd === spec.cwd) &&
-            (thread.thread.cwd === undefined || thread.thread.cwd === spec.cwd) &&
+          thread.cwd === spec.cwd &&
+            thread.thread.cwd === spec.cwd &&
             (mode === 'full' ||
-              (policy.networkAccess !== true &&
+              (policy.networkAccess === false &&
                 matches(thread.runtimeWorkspaceRoots) &&
                 matches(policy.writableRoots) &&
-                policy.excludeTmpdirEnvVar !== false &&
-                policy.excludeSlashTmp !== false)),
+                (mode !== 'ask' ||
+                  (policy.excludeTmpdirEnvVar === true && policy.excludeSlashTmp === true)))),
           'Codex returned a different workspace or sandbox scope',
         );
       }
