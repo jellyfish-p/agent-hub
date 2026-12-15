@@ -140,7 +140,7 @@ export class Control {
   mcp(job: string, binding: Binding, tools: string[]) {
     return {
       command: process.execPath,
-      args: [entry, this.socket, job, tools.join(',')],
+      args: [entry, this.socket, job, tools.join(','), binding.target],
       tools,
       target: binding.target,
       workspace: binding.workspace,
