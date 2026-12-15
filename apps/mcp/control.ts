@@ -59,6 +59,7 @@ async function call(action: string, args: Fields = empty, mutation = false) {
         ', operation_id ' +
         operation_id +
         '; query before retrying)',
+      { cause: error },
     );
   }
 }

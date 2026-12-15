@@ -63,7 +63,7 @@ export class Remote {
   }
 
   // Transport failures are ambiguous. Look up the original request, never reissue it.
-  async mutate<T = any>(to: string, action: string, args: object = {}): Promise<T> {
+  async mutate<T = unknown>(to: string, action: string, args: object = {}): Promise<T> {
     const params = { operation_id: id(), ...args };
     let receipt;
     try {
