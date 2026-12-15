@@ -31,6 +31,7 @@ import { ModelPicker } from './ModelPicker';
 import { PermissionPicker } from './PermissionPicker';
 import { QuotaStrip } from './QuotaStrip';
 import { ModeConfirmDialog, RemoteTargetBar } from './RemoteTargetBar';
+import { usePageNavigation, workspacePath } from './routes';
 import {
   live,
   message,
@@ -154,6 +155,7 @@ export function AgentForm({
 }: Props) {
   const { remote, target, available } = session;
   const fleet = useFleet();
+  const navigate = usePageNavigation();
   const [waiting, setWaiting] = useState(false);
   const [progress, setProgress] = useState('');
   const [chosenPriority, setPriority] = useState('next');
@@ -165,8 +167,10 @@ export function AgentForm({
   const setControlDraft = setExternalControlDraft ?? setLocalControlDraft;
   const boundSnapshot = job?.remote_target;
   const bound = Boolean(boundSnapshot);
+  const boundChild = Boolean(job?.binding_id && !boundSnapshot);
   const isFreshClaude = !job && !nativeConv && selection.agent === 'claude';
   const remoteControlActive = bound || (isFreshClaude && Boolean(controlDraft.target));
+  const strictNoFiles = remoteControlActive || boundChild;
   const controlBarVisible =
     !nativeConv &&
     (!job || bound) &&
@@ -188,11 +192,9 @@ export function AgentForm({
   );
   const first = mentions[0];
   const autoDirect = !!first && prompt.slice(0, first.start).trim() === '';
-  const hasLeadingMention = remoteControlActive && (autoDirect || (!!first && mentionMode === 'direct'));
+  const hasLeadingMention = strictNoFiles && (autoDirect || (!!first && mentionMode === 'direct'));
   const direct =
-    !remoteControlActive &&
-    !!first &&
-    (mentionMode === 'direct' || (mentionMode === 'auto' && autoDirect));
+    !strictNoFiles && !!first && (mentionMode === 'direct' || (mentionMode === 'auto' && autoDirect));
   const isCommand = direct && !!first.command;
   const directTarget = direct && first ? first.device.name : '';
   const directAgentHint = direct && first?.agent ? first.agent : '';
@@ -212,10 +214,8 @@ export function AgentForm({
 
   const activeQuery = useMemo(
     () =>
-      focused && !waiting && !remoteControlActive
-        ? mentionQuery(prompt, cursor, fleet.devices)
-        : undefined,
-    [focused, waiting, remoteControlActive, prompt, cursor, fleet.devices],
+      focused && !waiting && !strictNoFiles ? mentionQuery(prompt, cursor, fleet.devices) : undefined,
+    [focused, waiting, strictNoFiles, prompt, cursor, fleet.devices],
   );
   const queryDismissed =
     !!activeQuery &&
@@ -343,9 +343,11 @@ export function AgentForm({
   const supportsSwarm = agent === 'agy' && !!entry?.supports_swarm;
   const done = job?.state === 'done';
   const steer = job?.kind === 'agent' && job.state === 'running' && !!job.can_steer && !!job.turn_id;
+  const boundChildCanResume = Boolean(boundChild && job?.agent === 'codex' && done);
+  const boundChildCanSteer = Boolean(boundChild && steer);
   const directOnline = fleet.connected && !!first?.device.online;
   const locked = direct ? waiting || !directOnline : waiting || (!!job && !done);
-  const harnessLocked = locked || continuingNative || bound;
+  const harnessLocked = locked || continuingNative || bound || boundChild;
   const hint = direct || job?.approval_id ? '' : job ? steerHint(job, available, steer) : '';
   const choices =
     !direct && steer && job.agent === 'claude'
@@ -360,6 +362,28 @@ export function AgentForm({
     ? fleet.devices.find((d) => d.name === remoteTargetName)
     : undefined;
   const remoteTargetCatalog = remoteTargetName ? fleet.catalog(remoteTargetName) : undefined;
+  const verifiedBinding =
+    boundSnapshot &&
+    bindingVerification?.status === 'valid' &&
+    bindingVerification.binding &&
+    bindingVerification.binding.binding_id === boundSnapshot.binding_id &&
+    bindingVerification.binding.target === boundSnapshot.target
+      ? bindingVerification.binding
+      : undefined;
+  const matchedVerification = useMemo<BindingVerification | undefined>(() => {
+    if (!boundSnapshot) return bindingVerification;
+    if (
+      bindingVerification &&
+      (!bindingVerification.binding ||
+        (bindingVerification.binding.binding_id === boundSnapshot.binding_id &&
+          bindingVerification.binding.target === boundSnapshot.target))
+    ) {
+      return bindingVerification.status === 'valid' && !verifiedBinding
+        ? { status: 'verifying', binding: boundSnapshot }
+        : bindingVerification;
+    }
+    return { status: 'verifying', binding: boundSnapshot };
+  }, [boundSnapshot, bindingVerification, verifiedBinding]);
   const controlValidation = useMemo(() => {
     if (!remoteControlActive) return { ok: true as const };
     return validateControlStart({
@@ -368,7 +392,7 @@ export function AgentForm({
       targetCatalog: remoteTargetCatalog,
       draft: controlDraft,
       boundJob: job,
-      verification: bindingVerification,
+      verification: matchedVerification,
       attachmentsCount: attachments.length,
       hasDirectMention: hasLeadingMention,
       prompt: prompt || 'placeholder',
@@ -380,12 +404,21 @@ export function AgentForm({
     remoteTargetCatalog,
     controlDraft,
     job,
-    bindingVerification,
+    matchedVerification,
     attachments.length,
     hasLeadingMention,
     prompt,
   ]);
   const controlBlockedReason = !controlValidation.ok ? controlValidation.reason : '';
+  const boundChildBlockedReason = boundChild
+    ? attachments.length > 0
+      ? '跨设备绑定子任务不支持上传本机附件，请先移除附件后再发送'
+      : hasLeadingMention
+        ? '跨设备绑定子任务不支持句首 @设备 直达派单，请删除 @提及'
+        : !boundChildCanSteer && !boundChildCanResume
+          ? '请在调度机对应主任务的联动面板中管理此绑定子任务'
+          : ''
+    : '';
   const controlModelReady = Boolean(entry && validModel && (!values.length || !!effort));
 
   const stripped = useMemo(
@@ -424,14 +457,17 @@ export function AgentForm({
     isCommand ||
     (remoteControlActive
       ? controlModelReady && (!job || (done && job.agent === 'claude'))
-      : ready &&
-        (direct ||
-          (continuingNative && nativeConv
-            ? agent === nativeConv.source
-            : !job || (done && job.agent === agent))));
+      : boundChild
+        ? boundChildCanResume
+        : ready &&
+          (direct ||
+            (continuingNative && nativeConv
+              ? agent === nativeConv.source
+              : !job || (done && job.agent === agent))));
   const enabled =
     !blockReason &&
     !controlBlockedReason &&
+    !boundChildBlockedReason &&
     !waiting &&
     (direct
       ? directOnline && !!directCatalog && valid && (isCommand || !!stripped.text)
@@ -454,7 +490,7 @@ export function AgentForm({
 
   function add(files: FileList | null) {
     if (waiting || !files) return;
-    if (remoteControlActive) {
+    if (strictNoFiles) {
       toast.error('跨设备严格远程模式不支持添加本机附件');
       return;
     }
@@ -481,13 +517,18 @@ export function AgentForm({
       targetCatalog: remoteTargetCatalog,
       draft: controlDraft,
       boundJob: job,
-      verification: bindingVerification,
+      verification: matchedVerification,
       attachmentsCount: attachments.length,
       hasDirectMention: hasLeadingMention,
       prompt,
     });
     if (!check.ok) {
       toast.error(check.reason);
+      return;
+    }
+    const existingBinding = bound ? verifiedBinding : undefined;
+    if (bound && !existingBinding) {
+      toast.error('正在核验目标设备上的绑定状态，请稍候');
       return;
     }
     const current = guard();
@@ -512,7 +553,6 @@ export function AgentForm({
         return;
       }
 
-      const existingBinding = bound ? (bindingVerification?.binding ?? boundSnapshot) : undefined;
       const { job: started } = await openAndStartControlled({
         remote,
         orchestrator: target,
@@ -552,6 +592,66 @@ export function AgentForm({
         return;
       }
       await runControlledSubmit();
+      return;
+    }
+    if (boundChild && job?.binding_id) {
+      if (!prompt.trim()) return toast('请输入任务内容');
+      if (attachments.length > 0) {
+        toast.error('跨设备绑定子任务不支持上传本机附件，请先移除附件后再发送');
+        return;
+      }
+      if (hasLeadingMention) {
+        toast.error('跨设备绑定子任务不支持句首 @设备 直达派单，请删除 @提及');
+        return;
+      }
+      if (!boundChildCanSteer && !boundChildCanResume) {
+        toast.error('请在调度机对应主任务的联动面板中管理此绑定子任务');
+        return;
+      }
+      const current = guard();
+      setWaiting(true);
+      setUnknownOp(null);
+      try {
+        if (boundChildCanSteer && job.turn_id) {
+          const ack = await remote.mutate<Ack>(target, 'agent.steer', {
+            binding_id: job.binding_id,
+            id: job.id,
+            message: prompt,
+            expected_turn_id: job.turn_id,
+          });
+          if (!ack.accepted || ack.id !== job.id || ack.turn_id !== job.turn_id)
+            throw Error('未确认追加结果，请先查看任务状态');
+          if (current()) {
+            clearDraft();
+            toast('指令已追加到绑定子任务');
+          }
+          return;
+        }
+        // Resume bound target child via remote.mutate with binding_id + parent;
+        // never pass review:true, permission, workspace, or local files.
+        const started = await remote.mutate<Job>(target, 'agent.start', {
+          binding_id: job.binding_id,
+          ...(job.parent_orchestrator?.job_id ? { parent_job: job.parent_orchestrator.job_id } : {}),
+          agent: 'codex',
+          parent: job.id,
+          prompt,
+        });
+        if (current()) {
+          clearDraft();
+          select(started);
+        }
+      } catch (error) {
+        if (error instanceof UnknownOperation) {
+          const hintText = formatUnknownOperationHint(error);
+          setUnknownOp({ id: error.operation_id, text: hintText });
+          toast.error(hintText);
+        } else {
+          toast.error(message(error));
+        }
+      } finally {
+        setWaiting(false);
+        setProgress('');
+      }
       return;
     }
     if (direct && first) {
@@ -738,7 +838,7 @@ export function AgentForm({
           job={job}
           draft={controlDraft}
           setDraft={setControlDraft}
-          verification={bindingVerification}
+          verification={matchedVerification}
           revoking={revokingBinding}
           disabled={waiting || (!!job && !done)}
           pendingApprovalsCount={pendingApprovalsCount}
@@ -749,6 +849,42 @@ export function AgentForm({
           onReauthorize={onReauthorizeBinding}
           onRetryVerify={onRetryVerifyBinding}
         />
+      )}
+      {boundChild && job?.binding_id && (
+        <div
+          id="boundChildBanner"
+          data-bound-child-id={job.binding_id}
+          role="status"
+          className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-accent-foreground/25 bg-secondary/50 px-3 py-1.5 text-xs text-accent-foreground"
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <Lock className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 wrap-anywhere">
+              {boundChildCanResume || boundChildCanSteer
+                ? `跨设备绑定子任务（${job.binding_id.slice(0, 7)}）· 沿用原权限与绑定，不支持本机附件`
+                : `跨设备绑定子任务（${job.binding_id.slice(0, 7)}）· 请在调度机主任务的联动面板中继续或管理`}
+            </span>
+          </span>
+          {job.parent_orchestrator && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="h-7 shrink-0 rounded-lg bg-background text-xs"
+              onClick={() =>
+                navigate(
+                  workspacePath(
+                    job.parent_orchestrator!.device,
+                    'agent',
+                    job.parent_orchestrator!.job_id,
+                  ),
+                )
+              }
+            >
+              前往调度机主任务
+            </Button>
+          )}
+        </div>
       )}
       {unknownOp && (
         <div
@@ -772,7 +908,7 @@ export function AgentForm({
           </Button>
         </div>
       )}
-      {remoteControlActive && (attachments.length > 0 || hasLeadingMention) && (
+      {strictNoFiles && (attachments.length > 0 || hasLeadingMention) && (
         <div
           id="remoteStrictGuardBanner"
           role="alert"
@@ -798,7 +934,7 @@ export function AgentForm({
                 清空附件
               </Button>
             )}
-            {hasLeadingMention && !bound && (
+            {hasLeadingMention && !bound && !boundChild && (
               <Button
                 type="button"
                 id="switchToLocalForMention"
@@ -813,7 +949,7 @@ export function AgentForm({
           </div>
         </div>
       )}
-      {!remoteControlActive && (
+      {!strictNoFiles && (
         <MentionBar
           mentions={mentions}
           mode={direct ? 'direct' : 'reference'}
@@ -970,17 +1106,23 @@ export function AgentForm({
             placeholder={
               continuingNative && nativeConv
                 ? `在 ${harnessName(nativeConv.source)} 原生会话中继续对话…`
-                : remoteControlActive
-                  ? !job
-                    ? `向 ${remoteTargetDevice?.alias || remoteTargetName} 发送跨设备任务（严格远程，不支持本机附件）…`
-                    : done
-                      ? '继续当前跨设备对话…'
-                      : '向当前跨设备任务补充要求…'
-                  : !job
-                    ? '描述任务，输入 @ 提及设备，或粘贴截图…'
-                    : done
-                      ? '继续上一轮对话…'
-                      : '补充要求，或粘贴一张截图…'
+                : boundChild
+                  ? boundChildCanResume
+                    ? '继续该绑定子任务（沿用原权限与绑定，不支持本机附件）…'
+                    : boundChildCanSteer
+                      ? '向该绑定子任务追加指令（不支持本机附件）…'
+                      : '请在调度机主任务的联动面板中管理此绑定子任务…'
+                  : remoteControlActive
+                    ? !job
+                      ? `向 ${remoteTargetDevice?.alias || remoteTargetName} 发送跨设备任务（严格远程，不支持本机附件）…`
+                      : done
+                        ? '继续当前跨设备对话…'
+                        : '向当前跨设备任务补充要求…'
+                    : !job
+                      ? '描述任务，输入 @ 提及设备，或粘贴截图…'
+                      : done
+                        ? '继续上一轮对话…'
+                        : '补充要求，或粘贴一张截图…'
             }
           />
           <InputGroupAddon
@@ -997,10 +1139,10 @@ export function AgentForm({
               multiple
               size="icon-lg"
               variant="ghost"
-              title={remoteControlActive ? '跨设备严格远程模式不支持上传本机附件' : '添加附件'}
-              aria-label={remoteControlActive ? '跨设备严格远程模式不支持上传本机附件' : '添加附件'}
+              title={strictNoFiles ? '跨设备严格远程模式不支持上传本机附件' : '添加附件'}
+              aria-label={strictNoFiles ? '跨设备严格远程模式不支持上传本机附件' : '添加附件'}
               className="rounded-full"
-              disabled={waiting || isCommand || remoteControlActive}
+              disabled={waiting || isCommand || strictNoFiles}
               onChange={(e) => {
                 add(e.target.files);
                 e.target.value = '';
@@ -1021,6 +1163,19 @@ export function AgentForm({
                 <Lock className="size-3.5 shrink-0" aria-hidden="true" />
                 <span className="hidden sm:inline">
                   {catalog?.agents?.claude?.permission_prompt ? '严格远程 · 调度机需确认' : '严格远程'}
+                </span>
+              </span>
+            ) : boundChild ? (
+              <span
+                data-bound-child-pill="true"
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-border/80 bg-secondary/70 px-2.5 text-xs font-medium text-accent-foreground"
+                title="跨设备绑定子任务 · 沿用原权限与绑定"
+              >
+                <Lock className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">
+                  {job?.review || job?.permission === 'read-only'
+                    ? '绑定只读'
+                    : `绑定 · ${job?.permission || '原权限'}`}
                 </span>
               </span>
             ) : (
@@ -1076,7 +1231,7 @@ export function AgentForm({
                     sourceLabel={sourceLabel}
                     warning={warning}
                     notes={notes}
-                    disabled={locked || !entry}
+                    disabled={locked || !entry || boundChild}
                     onModelChange={(nextModel) =>
                       updateSelection(
                         selectionFor(activeCatalog, agent, {
