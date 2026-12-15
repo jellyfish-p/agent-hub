@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -22,7 +22,7 @@ async function waitFor(test) {
 }
 
 async function command(t, program, options = {}, initial = {}) {
-  const cwd = mkdtempSync(join(tmpdir(), 'hub-bound-runner-'));
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'hub-bound-runner-')));
   const jobs = new Jobs(cwd);
   const jid = id(),
     binding_id = id(),
