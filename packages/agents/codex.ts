@@ -1,4 +1,5 @@
 import type { QuotaWindow } from '../protocol/jobs.js';
+import { codexReview } from './codexReview.js';
 import { codexQuota, CodexUsage } from './codexUsage.js';
 import {
   check,
@@ -208,19 +209,34 @@ export function codex(spec: AgentSpec, hooks: AgentHooks) {
         'Unsupported Codex request',
       );
       const active = () =>
-        threadId &&
-        turnId &&
+        !!threadId &&
+        !!turnId &&
         params.threadId === threadId &&
         params.turnId === turnId &&
         !state.finished &&
         !signal.aborted &&
         !hooks.signal.aborted;
-      const preview =
+      const item = items.get(params.itemId);
+      let allowed = false;
+      if (
         approvalPolicy === 'on-request' &&
         active() &&
-        (!params.availableDecisions || params.availableDecisions.includes('accept')) &&
-        approvalPreview(method, params, items.get(params.itemId));
-      const allowed = preview && (await hooks.approve?.(preview, signal)) === true && active();
+        (params.availableDecisions == null ||
+          (Array.isArray(params.availableDecisions) && params.availableDecisions.includes('accept')))
+      ) {
+        if (spec.binding_id) {
+          try {
+            const frozen = codexReview(method, params, item, spec.cwd);
+            if (frozen && (await hooks.approveNative?.(frozen.request, signal)) === true)
+              allowed = active() && items.get(params.itemId) === item && frozen.unchanged();
+          } catch {
+            // Missing evidence, runner interruption or a lost reply cannot grant access.
+          }
+        } else {
+          const preview = approvalPreview(method, params, item);
+          if (preview) allowed = (await hooks.approve?.(preview, signal)) === true && active();
+        }
+      }
       // Never grant a session-wide exemption or save a command/network rule.
       if (grant) return { permissions: allowed ? params.permissions : {}, scope: 'turn' };
       return { decision: allowed ? 'accept' : 'decline' };
@@ -270,6 +286,7 @@ export function codex(spec: AgentSpec, hooks: AgentHooks) {
           }
           case 'turn/started':
             turnId = id;
+            if (spec.binding_id) hooks.publish({ turn_id: id });
             break;
           case 'item/started':
             if (params.item?.type === 'commandExecution' || params.item?.type === 'fileChange')
@@ -293,7 +310,10 @@ export function codex(spec: AgentSpec, hooks: AgentHooks) {
       if (turnId && !state.finished) rpc.request('turn/interrupt', { threadId, turnId });
     };
     try {
-      await initializeCodex(rpc, approvalPolicy === 'on-request' && !!hooks.approve);
+      await initializeCodex(
+        rpc,
+        approvalPolicy === 'on-request' && (spec.binding_id ? !!hooks.approveNative : !!hooks.approve),
+      );
       const thread = await rpc.call(spec.session ? 'thread/resume' : 'thread/start', {
         cwd: spec.cwd,
         ...(spec.binding_id &&

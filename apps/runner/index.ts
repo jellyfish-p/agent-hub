@@ -159,7 +159,11 @@ async function supervise(root: string, jid: string) {
       publish({ activity: [...recent.slice(-7), entry] });
     },
     recordInput: (text) => jobs.conversations.input(jid, text, now()),
-    approve: spec.web ? (request, signal) => approvals.request(request, signal) : undefined,
+    approve:
+      spec.web && !spec.binding_id ? (request, signal) => approvals.request(request, signal) : undefined,
+    approveNative: bound
+      ? (request, signal) => bound.native(request, AbortSignal.any([signal, abort.signal]))
+      : undefined,
     started: (pid) => {
       publish({ pid });
       if (status.kind === 'terminal' && spec.run_limit_sec !== undefined)
@@ -229,6 +233,7 @@ async function supervise(root: string, jid: string) {
     }
   } finally {
     clearTimeout(deadline);
+    bound?.close();
     if (before && status.pid) await saveHeadDelta(root, jid, spec.cwd, before);
     approvals.close();
     delete status.approval_id;

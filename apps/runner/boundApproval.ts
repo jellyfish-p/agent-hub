@@ -1,5 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { check } from '../../packages/storage/common.js';
+import type { NativeReview } from '../../packages/agents/codexReview.js';
+import { id } from '../../packages/protocol/index.js';
+import { check, validId } from '../../packages/storage/common.js';
 import { contact } from '../../packages/transport/ipc.js';
 
 type State = { approval_id?: string; reviewing?: boolean };
@@ -9,6 +11,7 @@ type State = { approval_id?: string; reviewing?: boolean };
 export class BoundApproval {
   private requests = new Map<string, State>();
   private visible: State = {};
+  private closed = new AbortController();
   constructor(
     private socket: string,
     private id: string,
@@ -16,7 +19,12 @@ export class BoundApproval {
     private publish: (state: State) => void,
   ) {}
 
+  close() {
+    this.closed.abort();
+  }
+
   private update(key: string, state?: State) {
+    if (this.closed.signal.aborted) return;
     if (state) this.requests.set(key, state);
     else this.requests.delete(key);
     const states = [...this.requests.values()];
@@ -28,6 +36,20 @@ export class BoundApproval {
 
   async command(signal: AbortSignal) {
     check(await this.poll('command', signal), 'Command was not approved');
+  }
+
+  async native(request: NativeReview, signal: AbortSignal) {
+    const request_id = id();
+    const pending = AbortSignal.any([signal, this.closed.signal]);
+    pending.throwIfAborted();
+    const { approval_id } = await contact(this.socket, {
+      op: 'native.open',
+      id: this.id,
+      binding_id: this.binding_id,
+      request_id,
+      ...request,
+    });
+    return this.poll('native', pending, request_id, validId(approval_id));
   }
 
   private async poll(
