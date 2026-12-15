@@ -4,7 +4,7 @@
 
 支持 Codex、Claude Code、Antigravity CLI、Gemini CLI、OpenCode 和 Ollama。不同客户端的能力见[实时输出与追加指令](#查看实时输出追加指令与续聊)。
 
-> **仅在你管理的可信设备上部署。** Web 中的子代理权限只作用于当前任务。持有 Web Key 的人仍可在已配对的电脑上以客户端进程的用户身份运行任意 Shell 命令，项目目录只是初始工作目录。通过 MCP 派发的 Codex 任务沿用 Full Access。请保护 Web Key 和电脑配对文件，勿将密钥、运行目录或个人文件提交到仓库。
+> **仅在你管理的可信设备上部署。** Web 中的子代理权限只作用于当前任务。持有 Web Key 的人仍可在已配对的电脑上以客户端进程的用户身份运行任意 Shell 命令，项目目录只是初始工作目录。通过独立 MCP 新建的普通 Codex 开发任务沿用 Full Access。绑定任务与只读 Review 使用各自的权限。请保护 Web Key 和电脑配对文件，勿将密钥、运行目录或个人文件提交到仓库。
 
 ## 构建与运行
 
@@ -14,7 +14,7 @@ Agent Hub 2 使用 `a2` 协议。首次部署请在构建完成后[生成配对�
 | -------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | 中转主机 | [Go Server](server/)                                  | 接受 WSS 连接，转发加密消息，保存共享密文，提供内嵌网页                                    |
 | 执行电脑 | [Node Client](apps/client/) 和 [Runner](apps/runner/) | 探测本地工具、启动任务、通过 Unix 域套接字追加指令与停止任务                               |
-| 调度电脑 | [Node MCP](apps/mcp/)                                 | 通过 stdio 提供 23 个工具和 3 个提示模板，多个请求复用一条 WSS 连接                        |
+| 调度电脑 | [Node MCP](apps/mcp/)                                 | 通过 stdio 提供 24 个工具和 3 个提示模板，多个请求复用一条 WSS 连接                        |
 | 浏览器   | [React Web](apps/web/)                                | 使用 shadcn/ui 响应式界面，与 MCP 共用 [TypeScript 协议和文件传输代码](packages/protocol/) |
 
 ### 安装发布版
@@ -250,6 +250,29 @@ TZ 只通过 MCP 发起任务时，无需运行 Client，也不会出现在在�
 HUB="$HOME/agent-hub"
 codex mcp add agenthub -- node "$HUB/dist/apps/client/cli.js" mcp "$HUB/vault-v2/mac-a.secret.json"
 ```
+
+### 让 TZ 的 Claude 直接操作另一台电脑
+
+以下流程面向纯自用、设备与操作均互信的环境。使用同一版本的 Go 中转和两台在线 Node Client。TZ 需要支持严格工具限制和独立 MCP 配置的 Claude Code，目标机要做原生 Review 时需要支持 App Server 和只读沙箱的 Codex。绑定的 MCP 由 Hub 单独启动，无需手动注册。
+
+1. 在**目标机**的 `~/.agent-hub/v2/control.json` 写入下方配置。把示例根目录改成本机已存在的目录。这个文件对同一用户的所有已配对连接生效。未配置时直控关闭。
+2. 在 Web 打开 TZ 上的新 Claude 对话，选在线目标和工作区，选择只读或「我来审批」。先请它读取文件、检查 Git 状态，再提出一次精确修改。在联动面板核对内容后确认，换另一个自用 Web 账号也能处理。
+3. 若需要执行通用命令，在高级设置选择跨目录访问并确认。当前版本未提供 Hub 工作区命令隔离，工作区模式只能使用受限文件、搜索、Git 和支持的原生 Agent。跨目录模式可以读取系统用户可访问的其他目录，直接写入和运行命令仍需审批。
+4. 在原对话继续操作。每个绑定有效七天，换目标或模式须重新授权。解除绑定会取消待审操作，已启动的进程需另行停止。若回执丢失，先按操作 ID 或任务 ID 核实结果。
+
+```json
+{
+  "remote_control": true,
+  "workspace_roots": ["~/code"],
+  "allow_yolo": false
+}
+```
+
+**YOLO** 需要在目标机显式开启 `allow_yolo` 并在 Web 确认。一次有效对话内不再逐项询问，命令、网络和文件均继承目标机系统用户的权限。调度机仍限制为该绑定的 MCP 工具。只读 Review 始终只读。原生 Codex 开发任务在自身沙箱内可能自行写入，只有额外权限请求才进入审批队列。
+
+**替我审批** 需在 Go 主机单独设置[审批模型和密钥环境变量](docs/design/server-approval.md#独立配置)，再运行 `./bin/agent-hub-server vault-v2/server.secret.json --review-config /etc/agent-hub/review.json`。确认后，任务目标及本次动作所需参数会单独发给 Go 和模型提供方。检测到敏感内容、材料过长或申请整轮权限时交本人审批。模型失败不会自动放行。未启用代审时无需配置模型。
+
+详见[跨设备控制与验收](docs/design/cross-device-control.md)和[实际权限与披露范围](docs/design/server-approval.md)。绑定和操作回执保存在对应状态目录的 `control.sqlite`。Worker 重启后未完成的审批不重放。已运行的命令仍由独立 Runner 管理。需要重新连接 MCP 或处理后续原生审批时，请在有效绑定下重新派发新轮次。
 
 ### 响应式 Web 控制台
 
@@ -502,7 +525,7 @@ pnpm hub register vault-v2/mac-a.secret.json web-build -- npm run build
 pnpm hub register vault-v2/mac-a.secret.json unit-tests -- node --test
 ```
 
-登记内容保存在目标端的 `commands.json`。命令在选定项目中运行，不要把密钥写进命令参数。每条后台命令保留前 16 MiB 日志。
+登记内容保存在目标端的 `commands.json`。命令在选定项目中运行，不要把密钥写进命令参数。命令日志按约 8 MiB 轮转并保留最近两段。用 `read_job` 的 `tail_lines` 看末尾，或按绝对字节偏移续读，`truncated` 表示更早的内容已轮转。
 
 ### 记录与运行限制
 
@@ -517,6 +540,10 @@ pnpm hub register vault-v2/mac-a.secret.json unit-tests -- node --test
 - **访问范围**。电脑间的任务和直传使用每对设备独享的 AES-GCM 密钥。中转知道设备 ID、显示名、系统标签、路由、时间、消息大小和在线状态。已配对的 Web 控制台和电脑均可向目标电脑派单。Codex 处于 [Full Access](https://learn.chatgpt.com/docs/sandboxing) 时，能访问其本机用户有权访问的其他文件和网络。项目目录只指定起点。配对文件和运行账户都应视为高权限凭据。请只在自己的授权设备中使用。
 
 ## MCP 工具清单
+
+独立 MCP 的 `agent_spawn` 和 `quick_dispatch` 可用 `review: true` 新建只读 Codex Review。该任务续聊仍保持只读。原生 Codex 历史无法核实原权限时也只允许可验证的只读续聊。需要写入时请新建开发任务。
+
+`agent_wait_many` 接受最多 12 个带 `device`、`id` 和可选 `offset` 的任务。设置 `mode` 为 `any` 或 `all`，等待默认 30 秒，最长 120 秒。遇到待人工审批会提前返回，其他任务继续执行。绑定 MCP 的设备固定，调用时省略 `device`。
 
 所有工具的 `device` 和转发用的 `target` 均支持设备 ID 或唯一别名。每次操作开始时解析一次，上传、启动和等待期间始终使用同一台电脑的 ID。下面是两次独立的调用示例，快捷派单不要求先查询目录。
 
