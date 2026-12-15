@@ -722,6 +722,7 @@ test(
       ['remote_exec', { command: 'echo ok' }],
       ['agent_spawn', { review: true, prompt: '当前权限' }],
     ]);
+    await assert.rejects(turn([['remote_read', { path: 'example' }]]), /already has a conversation/);
     assert.equal(first.results[0].status, 'done');
     assert.match(first.results[1].error, /device/);
     assert.equal(first.results[2].output, 'ok\n');

@@ -255,6 +255,10 @@ export class Workstation {
       if (args.native_session !== undefined) {
         check(!parent && web && safeSession(args.native_session), 'Invalid native conversation');
         session = args.native_session;
+        check(
+          !this.jobs.boundSession(agent, workspace, session),
+          'Bound conversation requires control context',
+        );
         status.native_session = session;
         linked = this.jobs.conversations.latest(agent, session, workspace);
       }
@@ -301,6 +305,11 @@ export class Workstation {
           'This session is already running. Use agent_steer.',
         );
       const prior = prev ?? (linked ? this.jobs.status(linked.id) : null);
+      if (context?.tools && !prior)
+        check(
+          !this.jobs.startedBinding(context.binding.binding_id),
+          'Binding already has a conversation. Continue its latest turn',
+        );
       if (context?.tools && prior) {
         const last = this.jobs.bound(prior.session_root ?? prior.id);
         check(
@@ -324,14 +333,15 @@ export class Workstation {
       const modes: string[] = entry.permission_modes ?? [];
       check(web || args.permission === undefined, 'Only the Web console can select permissions');
       if (web && agent === 'codex') check(modes.length, '无法确认 Codex 权限，请刷新设备后重试');
-      let permission = web
-        ? (args.permission ?? prior?.permission ?? initialPermission(modes))
-        : prior?.permission;
+      const priorMode =
+        prior?.permission ??
+        (prior && agent === 'codex' ? this.jobs.spec(prior.id).effective_permission : undefined);
+      let permission = web ? (args.permission ?? priorMode ?? initialPermission(modes)) : priorMode;
       if (
         agent === 'codex' &&
         (args.review === true ||
-          prior?.permission === 'read-only' ||
-          (args.native_session !== undefined && !prior?.permission))
+          priorMode === 'read-only' ||
+          ((prior || args.native_session !== undefined) && !priorMode))
       ) {
         check(
           entry.supports_steer && modes.includes('read-only'),
@@ -370,6 +380,7 @@ export class Workstation {
         options.transport = 'acp';
         if (args.swarm) options.swarm = true;
       }
+      if (agent === 'codex') spec.effective_permission = permission ?? 'full';
       if (agent === 'codex' && speed === 'fast' && entry.legacy_fast_models?.includes(model))
         spec.legacy_fast = true;
       if (agent === 'ollama' && effort) spec.think = entry.think_values[model][effort];

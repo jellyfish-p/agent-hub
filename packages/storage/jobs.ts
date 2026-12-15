@@ -158,6 +158,22 @@ export class Jobs {
       .map((r) => this.current(r))
       .filter((s) => live(s.state));
   }
+  startedBinding(binding: string) {
+    return !!this.db
+      .prepare("SELECT 1 FROM jobs WHERE json_extract(status,'$.remote_target.binding_id')=? LIMIT 1")
+      .get(validId(binding));
+  }
+  boundSession(agent: string, workspace: string, session: string) {
+    return !!this.db
+      .prepare(
+        `SELECT 1 FROM jobs WHERE json_extract(status,'$.agent')=?
+      AND coalesce(json_extract(status,'$.workspace'),json_extract(spec,'$.cwd'))=?
+      AND (json_extract(status,'$.session')=? OR json_extract(status,'$.native_session')=?)
+      AND (json_extract(status,'$.binding_id') IS NOT NULL OR json_extract(status,'$.remote_target') IS NOT NULL)
+      LIMIT 1`,
+      )
+      .get(agent, workspace, session, session);
+  }
   bound(root: string) {
     const row = this.db
       .prepare(
