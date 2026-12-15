@@ -156,30 +156,27 @@ jobs:
           sha256sum -c SHA256SUMS
           version=${GITHUB_REF_NAME#v}
           file="jellyfish-p-agent-hub-$version.tgz"
-          expected="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
-          registry_integrity() {
-            npm view "@jellyfish-p/agent-hub@$version" dist.integrity \
-              --prefer-online --fetch-retries=0 --fetch-timeout=5000 2>/dev/null || true
-          }
-          published=$(registry_integrity)
+          spec="@jellyfish-p/agent-hub@$version"
+          published=$(npm view "$spec" dist.integrity --prefer-online 2>/dev/null || true)
           if [[ -z "$published" ]]; then
             flags=()
             if [[ "$version" == *-* ]]; then flags+=(--tag next); fi
             npm publish "./$file" --access public --provenance "${flags[@]}"
-            # npm can accept a publish before its registry scan finishes.
-            for attempt in {1..40}; do
-              published=$(registry_integrity)
-              if [[ -n "$published" ]]; then break; fi
-              echo "Waiting for npm to serve $version ($attempt/40)"
-              sleep 25
-            done
-            if [[ -z "$published" ]]; then
-              echo "::error::npm accepted $version but it is not yet available. Check its status before retrying."
-              exit 1
-            fi
           fi
-          if [[ "$published" != "$expected" ]]; then
-            echo "::error::Registry integrity mismatch for $version"
+          # Metadata can appear before npm finishes distributing the actual tarball.
+          download=$(mktemp -d)
+          for attempt in {1..40}; do
+            if npm pack "$spec" --ignore-scripts --pack-destination "$download" --silent \
+              --prefer-online --fetch-retries=0 --fetch-timeout=10000; then break; fi
+            echo "Waiting for npm to serve $version ($attempt/40)"
+            sleep 25
+          done
+          if [[ ! -f "$download/$file" ]]; then
+            echo "::error::npm download unavailable for $version. Check its status before retrying."
+            exit 1
+          fi
+          if ! cmp "$file" "$download/$file"; then
+            echo "::error::Registry tarball differs from the tested artifact for $version"
             exit 1
           fi
           # Re-running an older tag must not roll back the latest image.
