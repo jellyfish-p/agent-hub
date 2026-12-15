@@ -17,7 +17,23 @@ Agent Hub 2 使用 `a2` 协议。首次部署请在构建完成后[生成配对�
 | 调度电脑 | [Node MCP](apps/mcp/)                                 | 通过 stdio 提供 23 个工具和 3 个提示模板，多个请求复用一条 WSS 连接                        |
 | 浏览器   | [React Web](apps/web/)                                | 使用 shadcn/ui 响应式界面，与 MCP 共用 [TypeScript 协议和文件传输代码](packages/protocol/) |
 
-完整构建需要 Node.js 24、pnpm 11 和 Go 1.26 或更高版本。执行端使用 macOS 或 Linux。在需要编译 `node-pty` 的系统上，请先安装 Python 3、Make 和 C++ 编译工具。克隆后直接在仓库根目录构建。
+### 安装发布版
+
+执行端和 MCP 使用 macOS 或 Linux，需要 Node.js 24 或更高版本。需要编译 `node-pty` 时请先安装 Python 3、Make 和 C++ 编译工具。
+
+```bash
+npm install -g @jellyfish-p/agent-hub
+agent-hub --version
+agent-hub --help
+```
+
+[npm 包](https://www.npmjs.com/package/@jellyfish-p/agent-hub)包含电脑客户端、Runner 和 MCP。安装后将下文的 `pnpm hub` 换成 `agent-hub`。如果 npm 要求批准安装脚本，请在安装命令中加上 `--allow-scripts=@jellyfish-p/agent-hub,node-pty,sharp`。
+
+中转主机可从 [GitHub Releases](https://github.com/jellyfish-p/agent-hub/releases) 下载 Linux、macOS 或 Windows 的 amd64 或 arm64 压缩包，按同一版本的 `SHA256SUMS` 核对文件后解压到 `bin/`。中转已经内嵌 Web，也可直接[使用容器](#使用容器运行中转)。
+
+### 从源码构建
+
+完整构建另需 pnpm 11 和 Go 1.26 或更高版本。克隆后直接在仓库根目录构建。
 
 ```bash
 git clone https://github.com/jellyfish-p/agent-hub.git
@@ -127,6 +143,20 @@ relay.example.com {
 ```
 
 只有公网 IP 时，可在配对步骤改用 `pnpm hub init wss://203.0.113.10:8765/ws --self-signed`，替换示例 IP。US 执行 `./bin/agent-hub-server vault-v2/server.secret.json --bind 0.0.0.0`，只给所选端口开放必要的访问。电脑客户端会核对配置中的自签证书和地址。浏览器仍需信任该证书，配对 JSON 无法替代证书校验。自签证书有效期为一年。
+
+### 使用容器运行中转
+
+[GHCR 镜像](https://github.com/jellyfish-p/agent-hub/pkgs/container/agent-hub)支持 Linux amd64 和 arm64。镜像只包含中转和 Web。先完成配对，只将 `server.secret.json` 放在中转主机。以下示例使用 Linux 主机网络，由同一主机上的 Caddy 终止 TLS。中转继续监听 `127.0.0.1:8765`。
+
+```bash
+mkdir -p -m 700 library-v2
+docker run -d --name agent-hub --restart unless-stopped --read-only \
+  --user "$(id -u):$(id -g)" --network host \
+  -v "$PWD/vault-v2/server.secret.json:/config/server.secret.json:ro" \
+  -v "$PWD/library-v2:/data" ghcr.io/jellyfish-p/agent-hub:latest
+```
+
+使用自签证书时，将 `--network host` 换成 `-p 443:8765`，在镜像名称后追加 `--bind 0.0.0.0`，外部端口按配对地址调整。容器固定使用 8765 端口。请保留 `/data` 的挂载以持久化共享库、设备名称和会话。替换配置文件后需重新创建容器。
 
 ### 笔记本 A 和 B
 
@@ -470,6 +500,19 @@ pnpm run test:browser
 `pnpm test` 包含协议和适配器测试、真实 Go 中转、两台本机 Node 客户端、独立 Runner、stdio MCP 和 Go 测试。用例覆盖任务进行中重启客户端、避免重复派单、并发读取与追加、会话恢复、UTF-8 跨页、停止、图片与文件收发。浏览器测试使用 Chromium 操作内嵌网页，检查不同窗口宽度下的响应式布局。设置 `HUB_TEST_SCREENSHOTS=/绝对路径` 可保留截图。
 
 这些测试使用模拟 Agent，不能证明模型账号可用或公网设备已经连通。正式派单前可通过 `pnpm hub query vault-v2/tz.secret.json` 检查设备在线状态。
+
+## 构建产物与发版
+
+[CI](.github/workflows/ci.yml) 通过上述检查后，打包 npm 和六个中转压缩包，生成 `SHA256SUMS`，再用临时目录全局安装 npm 包并通过 HTTPS 验证容器内的 Web。可在完成 `pnpm build` 后运行 `pnpm run pack:release` 和 `bash scripts/test-release.sh` 复现，需安装 tar、zip、shasum 和 Docker。产物写入 `release/`。
+
+| 触发方式                           | 通过验证后执行的操作                                                                |
+| ---------------------------------- | ----------------------------------------------------------------------------------- |
+| PR 或手动运行                      | 在 Actions 上传可下载的构建产物                                                     |
+| 推送 `main`                        | 上传产物，推送 GHCR 的 `main` 和 `sha-<完整提交哈希>` 镜像                          |
+| 推送 `vX.Y.Z` 标签                 | 发布 npm `latest`、GHCR 的 `X.Y.Z` 和 `latest`，并将包与校验文件附到 GitHub Release |
+| 推送预发布标签，如 `v2.1.0-beta.1` | 发布 npm `next`、对应版本的镜像和 GitHub 预发布版，保留原来的 `latest`              |
+
+发布时先更新 `package.json` 里的版本并提交到 `main`，再为同一提交推送对应的 `v` 标签。版本不一致会中止构建。npm 使用 [Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) 授权 `jellyfish-p/agent-hub` 的 `ci.yml` 直接发布。GHCR 使用工作流自带的 `GITHUB_TOKEN`。
 
 ## 许可证
 

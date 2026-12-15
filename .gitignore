@@ -45,6 +45,7 @@ library-v2/
 *.sock
 
 # Reports, previews and release archives
+/release/
 coverage/
 test-results/
 playwright-report/

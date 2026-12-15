@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { existsSync } from 'node:fs';
 import { parseArgs } from 'node:util';
+import { version } from '../version.js';
 import { initialize, profile } from '../../packages/transport/profile.js';
 import { atomic, check, directory, errorText, load } from '../../packages/storage/common.js';
 
@@ -21,6 +22,10 @@ function print(value: unknown) {
 }
 
 async function main(command: string, args: string[]) {
+  if (command === '--version' || command === '-v') {
+    console.log(version);
+    return;
+  }
   if (!command || ['-h', '--help', 'help'].includes(command)) {
     console.log(help);
     return;

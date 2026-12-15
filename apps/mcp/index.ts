@@ -5,6 +5,7 @@ import { McpServer, type ToolCallback } from '@modelcontextprotocol/sdk/server/m
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { version } from '../version.js';
 import { bounded, filename, inspect } from '../../packages/storage/files.js';
 import { check, directory, errorText } from '../../packages/storage/common.js';
 import {
@@ -78,7 +79,7 @@ function save(name: string, data: Uint8Array) {
 }
 
 export async function mcp(config: Profile) {
-  const server = new McpServer({ name: 'Agent Hub', version: '2.0.0' });
+  const server = new McpServer({ name: 'Agent Hub', version });
   const conn = new Controller(config);
   const c = conn.remote;
   // Coalesce simultaneous lookups only. A rename must take effect on the next tool call.
