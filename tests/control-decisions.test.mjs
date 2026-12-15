@@ -7,7 +7,7 @@ import { sha } from '../dist/packages/storage/common.js';
 function fixture() {
   const binding = {
     binding_id: id(),
-    workspace: '/code',
+    workspace: '/Users/developer/Documents/multi-device-agent-lab',
     control_mode: 'workspace',
     goal: 'run test',
     reviewer: 'server',

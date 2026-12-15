@@ -23,7 +23,7 @@ function shareable(material: Fields) {
   const raw = JSON.stringify(material);
   return (
     Buffer.byteLength(raw) <= 16384 &&
-    !/authorization|bearer\s|cookie|api[_-]?key|password|passwd|secret|token|private key|\.env\b|\benv(?:ironment)?\b|printenv|sk-[\w-]{8,}|gh[pousr]_|github_pat_|AKIA[A-Z0-9]{16}|:\/\/[^/\s]+:[^/\s]+@|\b[A-Za-z\d_+/-]{40,}={0,2}\b/i.test(
+    !/authorization|bearer\s|cookie|api[_-]?key|password|passwd|secret|token|private key|\.env\b|\benv(?:ironment)?\b|printenv|sk-[\w-]{8,}|gh[pousr]_|github_pat_|AKIA[A-Z0-9]{16}|:\/\/[^/\s]+:[^/\s]+@|\b[A-Za-z\d_+-]{40,}={0,2}\b/i.test(
       JSON.stringify(material, (key, value) =>
         key === 'expected_sha256' || key === 'sha256' ? undefined : value,
       ),
@@ -114,7 +114,14 @@ export class Decisions {
       expires_at = Math.min(binding.expires_at, now() + 600);
     const { goal, workspace, control_mode, binding_id } = binding;
     const material = { goal, workspace, control_mode, action, parameters };
-    const text = JSON.stringify({ ...material, binding_id, ...owner, id: key, expires_at });
+    const text = JSON.stringify({
+      ...material,
+      binding_id,
+      ...owner,
+      id: key,
+      expires_at,
+      ...(manual && { turn_wide: true }),
+    });
     const p: Pending = {
       ...owner,
       id: key,
