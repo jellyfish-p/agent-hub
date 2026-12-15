@@ -735,14 +735,16 @@ export class Workstation {
           return control.store.operations.run(actor, action, args, async () => this.steer(args));
         return this.steer(args);
       case 'job.list':
-      case 'agent.list':
-        return this.jobs.list(
+      case 'agent.list': {
+        const page = this.jobs.listPage(
           action === 'agent.list',
           100,
           web && args.workspace !== undefined ? this.history.path(args.workspace) : undefined,
           args.binding_id,
           args.cursor,
         );
+        return args.page === true ? page : page.items;
+      }
       case 'job.read':
       case 'agent.get':
         return this.read(args);
