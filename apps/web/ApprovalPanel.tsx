@@ -12,7 +12,7 @@ import {
   type LoadedApproval,
 } from './control';
 import { isRevocationConfirmed, isRevocationPending, useRevocationStatus } from './revocations';
-import { message, type Job, type Session } from './types';
+import { message, type Binding, type Job, type Session } from './types';
 import { watch } from './watch';
 
 type Preview = { title: string; detail: string };
@@ -62,17 +62,39 @@ export async function decideBoundJobApproval(params: {
   });
 }
 
+export async function decideLegacyJobApproval(params: {
+  remote: Pick<Remote, 'peer'>;
+  target: string;
+  jobId: string;
+  approvalId: string;
+  allow: boolean;
+  remoteTarget?: Pick<Binding, 'target' | 'binding_id'>;
+  revocation?: { pending: boolean; confirmed: boolean };
+}) {
+  const { remote, target, jobId, approvalId, allow, remoteTarget, revocation } = params;
+  if (allow && remoteTarget?.target && remoteTarget?.binding_id) {
+    const blocked = boundApprovalRevocationReason(
+      remoteTarget.target,
+      remoteTarget.binding_id,
+      revocation,
+    );
+    if (blocked) throw Error(blocked);
+  }
+  await remote.peer(target, 'agent.approve', { id: jobId, approval_id: approvalId, allow });
+}
+
 export function ApprovalPanel({ job, session }: { job: Job; session: Session }) {
   const { remote, target, toast, available } = session;
-  const { id, owner, approval_id, binding_id } = job;
+  const { id, owner, approval_id, binding_id, remote_target } = job;
   const isBound = Boolean(binding_id);
-  const revocation = useRevocationStatus(isBound ? target : '', isBound ? (binding_id ?? '') : '');
-  const revokedLocally = Boolean(isBound && (revocation.pending || revocation.confirmed));
-  const revokeReason = !revokedLocally
-    ? ''
-    : revocation.pending
-      ? '该绑定撤销尚未确认，已禁用批准；仍可查看审批材料或拒绝。'
-      : '该绑定已解除，已禁用批准；仍可查看审批材料或拒绝。';
+  const revocationTarget = isBound ? target : (remote_target?.target ?? '');
+  const revocationBindingId = isBound ? (binding_id ?? '') : (remote_target?.binding_id ?? '');
+  const hasBindingScope = Boolean(revocationTarget && revocationBindingId);
+  const revocation = useRevocationStatus(revocationTarget, revocationBindingId);
+  const revokedLocally = Boolean(hasBindingScope && (revocation.pending || revocation.confirmed));
+  const revokeReason = hasBindingScope
+    ? boundApprovalRevocationReason(revocationTarget, revocationBindingId, revocation)
+    : '';
   // Any trusted Web account may review & decide approvals for a bound or remote_target job,
   // while keeping approval.get/decide strictly for target-side binding_id jobs.
   const canAct = canWebApproveJob(job, remote.cfg.name);
@@ -166,9 +188,28 @@ export function ApprovalPanel({ job, session }: { job: Job; session: Session }) 
       return;
     }
     if (!review) return;
+    if (allow && remote_target?.target && remote_target?.binding_id) {
+      const blocked = boundApprovalRevocationReason(
+        remote_target.target,
+        remote_target.binding_id,
+        revocation,
+      );
+      if (blocked) {
+        toast(blocked);
+        return;
+      }
+    }
     setSending(true);
     try {
-      await remote.peer(target, 'agent.approve', { id, approval_id, allow });
+      await decideLegacyJobApproval({
+        remote,
+        target,
+        jobId: id,
+        approvalId: approval_id,
+        allow,
+        remoteTarget: remote_target,
+        revocation,
+      });
     } catch (error) {
       toast(message(error));
       setSending(false);
@@ -282,6 +323,29 @@ export function ApprovalPanel({ job, session }: { job: Job; session: Session }) 
             ? '重新连接后可审批'
             : (review?.title ?? '正在获取审批请求…')}
       </AlertTitle>
+      {canAct && revokedLocally && (
+        <AlertDescription className="col-span-full mt-2 min-w-0">
+          <p
+            role="alert"
+            data-bound-approval-revoked={revocation.pending ? 'pending' : 'confirmed'}
+            className={
+              revocation.pending
+                ? 'flex items-start gap-1.5 rounded-lg border border-amber-600/35 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-950'
+                : 'flex items-start gap-1.5 rounded-lg border border-destructive/30 bg-destructive/8 px-2.5 py-1.5 text-xs text-destructive'
+            }
+          >
+            <ShieldAlert
+              className={
+                revocation.pending
+                  ? 'mt-0.5 size-3.5 shrink-0 text-amber-700'
+                  : 'mt-0.5 size-3.5 shrink-0'
+              }
+              aria-hidden="true"
+            />
+            <span className="wrap-anywhere">{revokeReason}</span>
+          </p>
+        </AlertDescription>
+      )}
       {canAct && review && (
         <AlertDescription className="col-span-full mt-2 min-w-0">
           <pre
@@ -299,7 +363,11 @@ export function ApprovalPanel({ job, session }: { job: Job; session: Session }) 
             >
               拒绝
             </Button>
-            <Button type="button" disabled={sending || !available} onClick={() => void decide(true)}>
+            <Button
+              type="button"
+              disabled={sending || !available || revokedLocally}
+              onClick={() => void decide(true)}
+            >
               允许本次
             </Button>
           </div>
