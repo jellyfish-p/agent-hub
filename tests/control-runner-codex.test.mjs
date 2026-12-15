@@ -198,3 +198,107 @@ test('explicit human command checkpoints stay manual, and a subcommand cannot bo
   assert.equal(request.detail.command, 'npm run build');
   assert.equal(request.detail.scope, undefined);
 });
+
+test('bound native requests travel from Codex runner to worker, server model and shared Web queue', async (t) => {
+  const { Workstation } = await import('../dist/apps/client/workstation.js');
+  const { setTimeout: delay } = await import('node:timers/promises');
+  const { sha } = await import('../dist/packages/storage/common.js');
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'hub-native-')));
+  const config = join(dir, 'control.json');
+  writeFileSync(config, JSON.stringify({ remote_control: true, allow_yolo: true }));
+  const executable = join(dir, 'codex');
+  writeFileSync(executable, readFileSync(new URL('./fixtures/codex.cjs', import.meta.url)), {
+    mode: 0o700,
+  });
+  const host = new Workstation('mac', dir, join(dir, 'state'), {
+    codex: {
+      executable,
+      models: ['fixture-model'],
+      efforts: ['high'],
+      streaming: true,
+      supports_steer: true,
+      permission_modes: ['ask', 'read-only', 'full'],
+    },
+  });
+  const control = await host.enableControl(
+    { name: 'mac', url: 'wss://relay/ws', password: 'fixture', peers: { tz: 'paired' } },
+    config,
+  );
+  const fingerprint = sha('fixture-model');
+  control.store.reviews.service = { model: 'fixture-model', provider: 'example.org', fingerprint };
+  const submissions = [];
+  control.store.reviews.submit = async (...args) => {
+    submissions.push(args.at(-1));
+    return 'allow';
+  };
+  control.online();
+  t.after(async () => {
+    for (const job of host.jobs.active()) await host.route('web', 'job.stop', { id: job.id }, true);
+    for (let i = 0; host.jobs.active().length && i < 200; i++) await delay(25);
+    control.close();
+    host.jobs.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const web = (action, args) => host.route('phone', action, { operation_id: id(), ...args }, true);
+  const open = (reviewer) =>
+    web('control.open', {
+      workspace: dir,
+      orchestrator: 'tz',
+      confirmed: true,
+      goal: 'Run tests',
+      control_mode: 'workspace',
+      reviewer,
+      ...(reviewer === 'server' && { fingerprint }),
+    });
+  const start = ({ binding_id }, prompt) =>
+    host.route('tz', 'control.call', {
+      method: 'agent.start',
+      prompt,
+      operation_id: id(),
+      parent_job: id(),
+      binding_id,
+    });
+  async function until(job, predicate) {
+    for (let i = 0; i < 300; i++) {
+      const status = host.jobs.status(job.id);
+      if (predicate(status)) return status;
+      assert(['queued', 'running'].includes(status.state), status.error ?? status.state);
+      await delay(25);
+    }
+    assert.fail('native decision timed out');
+  }
+  const finished = async (job) => {
+    const status = await until(job, (s) => s.state === 'done');
+    assert.equal(status.approval_id, undefined);
+    return host.jobs.result(job.id);
+  };
+  const model = await open('server');
+  const command = await start(model, '测试权限请求');
+  assert.match(await finished(command), /已批准/);
+  assert.equal(submissions.length, 1);
+  assert.equal(submissions[0].parameters.command, 'npm test');
+  assert.doesNotMatch(JSON.stringify(submissions), /运行项目测试/);
+  const turn = await start(model, '测试本轮权限');
+  const active = await until(turn, (s) => !!s.approval_id);
+  const { text, action_digest } = await web('approval.get', { id: active.approval_id });
+  const material = JSON.parse(text);
+  assert.equal(material.turn_wide, true);
+  assert.equal(material.turn_id, active.turn_id);
+  assert.equal(material.job_id, turn.id);
+  assert.equal(submissions.length, 1);
+  await web('approval.decide', { id: active.approval_id, action_digest, allow: true });
+  assert.match(await finished(turn), /已批准/);
+  const user = await open('user');
+  const file = await start(user, '测试文件权限');
+  const waiting = await until(file, (s) => !!s.approval_id);
+  const patch = await web('approval.get', { id: waiting.approval_id });
+  assert.match(patch.text, /PRIVATE_DIFF/);
+  assert.doesNotMatch(JSON.stringify(host.jobs.read(file.id)), /PRIVATE_DIFF/);
+  await web('control.revoke', { binding_id: user.binding_id });
+  await assert.rejects(
+    web('approval.decide', { id: waiting.approval_id, action_digest: patch.action_digest, allow: true }),
+    /pending/,
+  );
+  assert.match(await finished(file), /已拒绝/);
+  assert.equal(submissions.length, 1);
+});
