@@ -96,3 +96,34 @@ test('image chunks are versioned, correctly sized and inline only through 4 MiB'
   write('p.png', 'invalid');
   await assert.rejects(read('p.png'), /image type/);
 });
+
+test('glob and grep stay in the workspace, page large matches and work without rg', async (t) => {
+  const { workspace, binding, write } = fixture(t);
+  const files = new RemoteFiles(workspace);
+  const query = (args) => files.query(binding, 'remote.search', args);
+  mkdirSync(join(workspace, 'dir'));
+  write('dir/a.ts', 'first\nfindthis 中文\n');
+  write('dir/b.js', 'findthis js');
+  write('../other.ts', 'findthis outside');
+  symlinkSync('../other.ts', join(workspace, 'link.ts'));
+  const path = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = path;
+  });
+  for (const mode of ['system', 'node']) {
+    if (mode === 'node') process.env.PATH = '';
+    const glob = await query({ glob: '*.ts' });
+    assert.match(glob.text, /dir\/a.ts/);
+    assert.doesNotMatch(glob.text, /other|link|b.js/);
+    const grep = await query({ glob: '*.ts', pattern: '^findthis' });
+    assert.match(grep.text, /a.ts:2:findthis 中文/);
+    assert.doesNotMatch(grep.text, /outside|b.js/);
+    assert.equal((await query({ pattern: 'nonexistent' })).text, '');
+    await assert.rejects(query({ path: 'link.ts' }), /outside workspace/);
+    write('big', '汉'.repeat(100000));
+    const first = await query({ path: 'big', pattern: '汉' });
+    assert.ok(first.next_cursor);
+    const second = await query({ path: 'big', pattern: '汉', cursor: first.next_cursor });
+    assert.ok((first.text + second.text).includes('汉'.repeat(100000)));
+  }
+});

@@ -1,3 +1,4 @@
+import { search } from './remote-search.js';
 import { readFilePage } from './remote-read.js';
 import { gitQuery } from './remote-git.js';
 import type { FileArgs, FileBinding } from './remote-path.js';
@@ -10,6 +11,7 @@ export class RemoteFiles {
   async query(binding: FileBinding, action: string, args: FileArgs) {
     if (action === 'remote.git') return gitQuery(this.state, binding, args);
     if (action === 'remote.read') return readFilePage(binding, args);
+    if (action === 'remote.search') return search(binding, args);
     throw Error('Unsupported remote query');
   }
 }
