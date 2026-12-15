@@ -9,7 +9,8 @@ import { id } from '../../packages/protocol/index.js';
 import { initialPermission, type FleetStatus, type UsageSummary } from '../../packages/protocol/jobs.js';
 import type { Profile } from '../../packages/transport/profile.js';
 import type { Binding } from '../../packages/protocol/jobs.js';
-import { Control, checkBoundArgs, checkRunnerJob, boundPermission } from './control.js';
+import { Control, checkBoundArgs, checkRunnerJob } from './control.js';
+import { boundPermission, permitsBoundAgent } from './bindings.js';
 import { quickSelection } from '../../packages/protocol/jobs.js';
 import { validId } from '../../packages/storage/common.js';
 import { History } from './history.js';
@@ -483,10 +484,12 @@ export class Workstation {
       check(web && this.jobs.status(args.id).remote_target, 'Bound Web conversation required');
       action = 'agent.steer';
     }
-    if (action === 'control.call') {
+    if (action === 'control.codex' || action === 'control.call') {
+      const codex = args.method === 'agent.start' || args.method === 'agent.steer';
       check(
         typeof args.method === 'string' &&
           args.binding_id &&
+          codex === (action === 'control.codex') &&
           /^(catalog$|agent\.|job\.|remote\.|control\.operation\.get$)/.test(args.method),
         'Invalid bound method',
       );
@@ -542,8 +545,11 @@ export class Workstation {
         web &&
         ['job.read', 'job.stop', 'job.list', 'agent.list', 'agent.get', 'agent.stop'].includes(action);
       const binding = management ? undefined : control.store.get(key, web ? undefined : actor);
-      if (['job.read', 'job.stop', 'agent.get', 'agent.stop', 'agent.steer'].includes(action))
-        checkRunnerJob(this.jobs, key, args.id);
+      if (['job.read', 'job.stop', 'agent.get', 'agent.stop', 'agent.steer'].includes(action)) {
+        const job = checkRunnerJob(this.jobs, key, args.id);
+        if (binding && action === 'agent.steer')
+          check(permitsBoundAgent(binding, job), 'Codex permission outside binding');
+      }
       if (binding && action === 'remote.exec') {
         return control.store.operations.run(actor, action, args, async () => {
           const job = this.start(actor, 'terminal', { ...args, workspace: binding.workspace }, true, {

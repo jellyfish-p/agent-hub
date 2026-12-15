@@ -268,7 +268,9 @@ codex mcp add agenthub -- node "$HUB/dist/apps/client/cli.js" mcp "$HUB/vault-v2
 }
 ```
 
-**YOLO** 需要在目标机显式开启 `allow_yolo` 并在 Web 确认。一次有效对话内不再逐项询问，命令、网络和文件均继承目标机系统用户的权限。调度机仍限制为该绑定的 MCP 工具。只读 Review 始终只读。原生 Codex 开发任务在自身沙箱内可能自行写入，只有额外权限请求才进入审批队列。
+**原生 Codex 开发** 在「我来审批」和「替我审批」下默认关闭，只有创建绑定时显式开启，Codex 才能在自身沙箱内自行写入。只有额外权限请求才进入审批队列。
+
+**YOLO** 需要在目标机显式开启 `allow_yolo` 并在 Web 确认。一次有效对话内不再逐项询问，命令、网络和文件均继承目标机系统用户的权限。调度机仍限制为该绑定的 MCP 工具。只读 Review 始终只读。
 
 **替我审批** 需在 Go 主机单独设置[审批模型和密钥环境变量](docs/design/server-approval.md#独立配置)，再运行 `./bin/agent-hub-server vault-v2/server.secret.json --review-config /etc/agent-hub/review.json`。确认后，任务目标及本次动作所需参数会单独发给 Go 和模型提供方。检测到敏感内容、材料过长或申请整轮权限时交本人审批。模型失败不会自动放行。未启用代审时无需配置模型。
 

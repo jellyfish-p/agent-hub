@@ -2,12 +2,25 @@ import { realpathSync, statSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { id } from '../../packages/protocol/index.js';
-import type { Binding, ControlCapabilities } from '../../packages/protocol/jobs.js';
+import type { Binding, ControlCapabilities, Job } from '../../packages/protocol/jobs.js';
 import { check, load, sha, validId } from '../../packages/storage/common.js';
 import { now } from '../../packages/storage/jobs.js';
 import { Operations, type Fields } from '../../packages/storage/operations.js';
 import type { Profile } from '../../packages/transport/profile.js';
 import { Reviews } from './review.js';
+
+export function boundPermission(binding: Binding, review: boolean, previous?: string) {
+  if (review || previous === 'read-only' || binding.control_mode === 'read-only') return 'read-only';
+  if (binding.control_mode === 'yolo') return 'full';
+  return binding.allow_native_dev === true ? 'ask' : 'read-only';
+}
+
+export function permitsBoundAgent(binding: Binding, job: Job) {
+  return (
+    job.agent === 'codex' &&
+    job.permission === boundPermission(binding, job.review === true, job.permission)
+  );
+}
 
 function rootPath(raw: unknown) {
   check(
@@ -101,6 +114,10 @@ export class Bindings {
     );
     check(typeof goal === 'string' && goal.trim() && goal.length <= 2048, 'Confirm a short task goal');
     check(
+      args.allow_native_dev === undefined || typeof args.allow_native_dev === 'boolean',
+      'Invalid native development permission',
+    );
+    check(
       (['workspace', 'full'].includes(control_mode) && ['user', 'server'].includes(reviewer)) ||
         (['read-only', 'yolo'].includes(control_mode) && reviewer === 'none'),
       'Invalid permissions',
@@ -112,6 +129,9 @@ export class Bindings {
       workspace,
       control_mode,
       reviewer,
+      ...((control_mode === 'workspace' || control_mode === 'full') && {
+        allow_native_dev: args.allow_native_dev === true,
+      }),
       system_user: userInfo().username,
       goal,
       expires_at: now() + 7 * 86400,
@@ -129,6 +149,9 @@ export class Bindings {
       .get(validId(key), this.relay);
     check(row, 'Binding unavailable');
     const binding = JSON.parse(String(row.body)) as Binding;
+    // A binding created before native development was optional has no consent record.
+    if (binding.control_mode === 'workspace' || binding.control_mode === 'full')
+      binding.allow_native_dev = binding.allow_native_dev === true;
     if (actor !== undefined) check(actor === binding.orchestrator, 'Wrong orchestrator');
     try {
       check(

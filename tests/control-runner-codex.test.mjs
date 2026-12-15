@@ -247,11 +247,12 @@ test('bound native requests travel from Codex runner to worker, server model and
       confirmed: true,
       goal: 'Run tests',
       control_mode: 'workspace',
+      allow_native_dev: true,
       reviewer,
       ...(reviewer === 'server' && { fingerprint }),
     });
   const start = ({ binding_id }, prompt) =>
-    host.route('tz', 'control.call', {
+    host.route('tz', 'control.codex', {
       method: 'agent.start',
       prompt,
       operation_id: id(),

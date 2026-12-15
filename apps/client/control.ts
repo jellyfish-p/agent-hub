@@ -7,8 +7,9 @@ import { listen } from '../../packages/transport/ipc.js';
 import type { Profile } from '../../packages/transport/profile.js';
 import { RemoteFiles } from '../../packages/storage/remote.js';
 import { Controller } from '../../packages/transport/socket.js';
-import { Bindings } from './bindings.js';
+import { Bindings, permitsBoundAgent } from './bindings.js';
 import { Decisions } from './decisions.js';
+export { boundPermission } from './bindings.js';
 
 const entry = fileURLToPath(new URL('../mcp/control.js', import.meta.url));
 const tools = [
@@ -91,8 +92,9 @@ export class Control {
     this.ipc = await listen(async (msg) => {
       if (msg.op === 'mcp') return this.forward(msg);
       if (msg.op === 'job.validate') {
-        this.store.get(msg.binding_id);
+        const binding = this.store.get(msg.binding_id);
         const job = checkRunnerJob(this.jobs, msg.binding_id, msg.id, true);
+        if (job.kind === 'agent' && !permitsBoundAgent(binding, job)) return false;
         return !this.jobs.stopRequested(job.id);
       }
       return this.decisions.runner(msg);
@@ -135,6 +137,11 @@ export class Control {
         binding.orchestrator === this.cfg.name,
       'Unable to verify control_v1 binding',
     );
+    if (binding.control_mode === 'workspace' || binding.control_mode === 'full')
+      check(
+        typeof binding.allow_native_dev === 'boolean',
+        'Target cannot verify native development permission',
+      );
     return { binding, tools: boundTools(binding, catalog) };
   }
   mcp(job: string, binding: Binding, tools: string[]) {
@@ -194,11 +201,6 @@ export function checkBoundArgs(args: Fields) {
       !args.images,
     'Local attachments and native sessions are unavailable in strict remote mode',
   );
-}
-
-export function boundPermission(binding: Binding, review: boolean, previous?: string) {
-  if (review || previous === 'read-only' || binding.control_mode === 'read-only') return 'read-only';
-  return binding.control_mode === 'yolo' ? 'full' : 'ask';
 }
 
 export function checkRunnerJob(jobs: Jobs, key: string, id: string, requireLive = false) {

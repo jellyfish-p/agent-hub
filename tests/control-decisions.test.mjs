@@ -119,7 +119,8 @@ test('manual material is byte-exact across pages and decisions can be claimed on
   assert.equal(results.length, 1);
 });
 test('whole-turn Codex approvals remain manual and cannot transfer to a newer turn', async () => {
-  const { queue, job, calls } = fixture();
+  const { queue, job, calls, binding } = fixture();
+  binding.allow_native_dev = true;
   const data = { ...job, manual: true, request_id: 'r', detail: { permissions: { network: true } } };
   const { approval_id } = queue.runner({ ...data, op: 'native.open' });
   await tick();

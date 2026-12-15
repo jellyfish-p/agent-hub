@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { Workstation } from '../dist/apps/client/workstation.js';
 import { id } from '../dist/packages/protocol/index.js';
+import { contact } from '../dist/packages/transport/ipc.js';
 async function target(t) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'hub-control-')));
   const config = join(dir, 'control.json');
@@ -37,7 +38,7 @@ async function target(t) {
   });
   const web = (action, args = {}, actor = 'web') =>
     host.route(actor, action, { operation_id: id(), ...args }, true);
-  const open = (control_mode = 'workspace', reviewer = 'user') =>
+  const open = (control_mode = 'workspace', reviewer = 'user', options = {}) =>
     web('control.open', {
       workspace: dir,
       orchestrator: 'tz',
@@ -45,6 +46,7 @@ async function target(t) {
       reviewer,
       goal: 'run test',
       confirmed: true,
+      ...options,
     });
   async function done(jid) {
     for (let i = 0; i < 250; i++) {
@@ -63,7 +65,7 @@ test('target authenticates target binding and holds a read-only Codex review thr
   await assert.rejects(host.route('other', 'catalog', { binding_id }), /Wrong/);
   await assert.rejects(host.route('tz', 'control.open', { binding_id }), /Web/);
   const parent_job = id();
-  const first = await host.route('tz', 'control.call', {
+  const first = await host.route('tz', 'control.codex', {
     method: 'agent.start',
     prompt: '当前权限',
     operation_id: id(),
@@ -196,4 +198,93 @@ test('a standalone review receipt cannot be queried through a bound MCP context'
   await assert.rejects(
     host.route('tz', 'control.call', { ...args, binding_id, method: 'control.operation.get' }),
   );
+});
+
+test('native Codex development requires binding consent and cannot upgrade reviews', async (t) => {
+  const { open, host, control, done } = await target(t);
+  const fingerprint = 'fixture';
+  control.store.reviews.service = { model: 'fixture', provider: 'test', fingerprint };
+  const run = async ({ binding_id }, args = {}) => {
+    const job = await host.route('tz', 'control.codex', {
+      method: 'agent.start',
+      prompt: '当前权限',
+      operation_id: id(),
+      binding_id,
+      ...args,
+    });
+    return (await done(job.id)).result;
+  };
+  await assert.rejects(open('full', 'user', { allow_native_dev: 'true' }), /Invalid native/);
+  await assert.rejects(
+    host.route('tz', 'control.call', { method: 'agent.start', binding_id: id() }),
+    /Invalid bound method/,
+  );
+  await assert.rejects(
+    host.route('tz', 'control.codex', { method: 'remote.write', binding_id: id() }),
+    /Invalid bound method/,
+  );
+  for (const [mode, reviewer] of [
+    ['workspace', 'user'],
+    ['full', 'server'],
+  ]) {
+    const restricted = await open(mode, reviewer, { fingerprint });
+    assert.equal(restricted.allow_native_dev, false);
+    assert.equal(await run(restricted, { allow_native_dev: true }), 'read-only');
+    const allowed = await open(mode, reviewer, { fingerprint, allow_native_dev: true });
+    assert.equal(allowed.allow_native_dev, true);
+    assert.equal(await run(allowed), 'ask');
+    assert.equal(await run(allowed, { review: true }), 'read-only');
+  }
+  assert.equal(await run(await open('read-only', 'none', { allow_native_dev: true })), 'read-only');
+  assert.equal(await run(await open('yolo', 'none', { allow_native_dev: false })), 'full');
+});
+
+test('older bindings resume read-only and cannot steer or approve an existing writable job', async (t) => {
+  const { open, host, control, web, done } = await target(t);
+  const { binding_id } = await open('workspace', 'user', { allow_native_dev: true });
+  const start = (args) => web('agent.start', { binding_id, prompt: '当前权限', ...args });
+  const prior = await start();
+  assert.equal((await done(prior.id)).result, 'ask');
+  const active = await start({ prompt: '等待追加' });
+  for (let i = 0; i < 200 && !host.jobs.status(active.id).can_steer; i++) await delay(25);
+  const { turn_id, can_steer } = host.jobs.status(active.id);
+  assert(can_steer);
+  const job = { id: active.id, binding_id };
+  const validate = () => contact(control.socket, { ...job, op: 'job.validate' });
+  const request = () =>
+    contact(control.socket, {
+      ...job,
+      op: 'native.open',
+      turn_id,
+      request_id: id(),
+      detail: { command: 'npm test' },
+    });
+  assert.equal(await validate(), true);
+  const pending = await request();
+  assert.equal(pending.status, 'pending');
+  control.store.operations.db
+    .prepare("UPDATE bindings SET body=json_remove(body,'$.allow_native_dev') WHERE id=?")
+    .run(binding_id);
+  assert.equal(control.store.get(binding_id).allow_native_dev, false);
+  assert.equal(await validate(), false);
+  await assert.rejects(request(), /Inactive Codex/);
+  assert.deepEqual(await web('approval.list', { binding_id }), []);
+  await assert.rejects(
+    web('agent.steer', { ...job, expected_turn_id: turn_id, message: 'continue' }),
+    /permission outside binding/,
+  );
+  await web('job.stop', job);
+  await done(active.id);
+  const resumed = await start({ parent: prior.id });
+  assert.equal((await done(resumed.id)).result, 'read-only');
+});
+
+test('orchestrators reject outdated targets that cannot verify native consent', async (t) => {
+  const { open, control } = await target(t);
+  const binding = { ...(await open('full')), target: 'tz', orchestrator: 'mac' };
+  control.controller.remote.peer = async () => ({ binding, control_v1: { enabled: true }, agents: {} });
+  const preflight = () => control.preflight('tz', binding.binding_id);
+  assert.equal((await preflight()).binding.allow_native_dev, false);
+  delete binding.allow_native_dev;
+  await assert.rejects(preflight(), /cannot verify native/);
 });

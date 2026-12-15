@@ -3,7 +3,7 @@ import type { Binding, FileApproval } from '../../packages/protocol/jobs.js';
 import { check, errorText, sha, validId } from '../../packages/storage/common.js';
 import { live, now, type Jobs } from '../../packages/storage/jobs.js';
 import type { Fields, Operation } from '../../packages/storage/operations.js';
-import type { Bindings } from './bindings.js';
+import { type Bindings, permitsBoundAgent } from './bindings.js';
 
 type Owner = { job_id?: string; turn_id?: string; request_id?: string; operation?: Operation };
 type Pending = Owner & {
@@ -40,12 +40,14 @@ export class Decisions {
   private current(p: Pending) {
     if (this.queue.get(p.id) !== p || now() >= p.expires_at) return false;
     try {
-      this.store.get(p.binding_id);
+      const binding = this.store.get(p.binding_id);
       if (!p.job_id) return true;
       const job = this.jobs.status(p.job_id);
       return (
         live(job.state) &&
         job.binding_id === p.binding_id &&
+        (p.action !== 'codex.approval' ||
+          (job.permission === 'ask' && permitsBoundAgent(binding, job))) &&
         !this.jobs.stopRequested(job.id) &&
         (!p.turn_id || job.turn_id === p.turn_id)
       );
@@ -208,7 +210,7 @@ export class Decisions {
     if (args.op === 'native.open') {
       const binding = this.store.get(job.binding_id);
       check(
-        job.agent === 'codex' &&
+        permitsBoundAgent(binding, job) &&
           job.permission === 'ask' &&
           job.state === 'running' &&
           !this.jobs.stopRequested(job.id) &&

@@ -70,9 +70,12 @@ export class Remote {
     const params = { operation_id: id(), ...args };
     let receipt;
     try {
+      // Older targets accept control.call but cannot enforce the native development opt-in.
+      const envelope =
+        action === 'agent.start' || action === 'agent.steer' ? 'control.codex' : 'control.call';
       receipt =
         'binding_id' in params && /^(agent|job)\./.test(action)
-          ? await this.peer(to, 'control.call', { ...params, method: action })
+          ? await this.peer(to, envelope, { ...params, method: action })
           : await this.peer(to, action === 'agent.steer' ? 'control.steer' : action, params);
     } catch (err) {
       if (err instanceof PeerError) throw err;

@@ -123,6 +123,7 @@ export type Binding = {
   system_user: string;
   control_mode: 'read-only' | 'workspace' | 'full' | 'yolo';
   reviewer: 'none' | 'user' | 'server';
+  allow_native_dev?: boolean;
   fingerprint?: string;
   goal: string;
   expires_at: number;
