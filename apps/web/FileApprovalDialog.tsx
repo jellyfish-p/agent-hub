@@ -399,6 +399,14 @@ function FileApprovalDialogBody({
   const [decideError, setDecideError] = useState('');
   const [unknownOp, setUnknownOp] = useState<{ id: string; text: string } | null>(null);
   const reqRef = useRef({ seq: 0 });
+  const decideRef = useRef({ seq: 0 });
+
+  useEffect(() => {
+    const decideTracker = decideRef.current;
+    return () => {
+      decideTracker.seq += 1;
+    };
+  }, []);
 
   const loadAll = useCallback(async () => {
     if (!targetOnline || !stillPending) return;
@@ -440,6 +448,8 @@ function FileApprovalDialogBody({
 
   async function handleDecide(allow: boolean) {
     if (deciding || !targetOnline || !stillPending) return;
+    const tracker = decideRef.current;
+    const seq = ++tracker.seq;
     setDeciding(true);
     setDecideError('');
     setUnknownOp(null);
@@ -455,16 +465,18 @@ function FileApprovalDialogBody({
         nowMs: Date.now(),
       });
       onRefreshStatus();
+      if (tracker.seq !== seq) return;
       onDecided();
     } catch (error) {
+      onRefreshStatus();
+      if (tracker.seq !== seq) return;
       if (error instanceof UnknownOperation) {
         setUnknownOp({ id: error.operation_id, text: formatUnknownOperationHint(error) });
       } else {
         setDecideError(message(error));
       }
-      onRefreshStatus();
     } finally {
-      setDeciding(false);
+      if (tracker.seq === seq) setDeciding(false);
     }
   }
 
@@ -491,18 +503,8 @@ function FileApprovalDialogBody({
 
 export function FileApprovalDialog() {
   const fleet = useFleet();
-  const {
-    devices,
-    connected,
-    remote,
-    status,
-    activeFileApproval,
-    closeFileApproval,
-    refreshStatus,
-    registerFileApprovalHost,
-  } = fleet;
-
-  useEffect(() => registerFileApprovalHost?.(), [registerFileApprovalHost]);
+  const { devices, connected, remote, status, activeFileApproval, closeFileApproval, refreshStatus } =
+    fleet;
 
   const active = activeFileApproval ?? null;
   const targetDevice = active ? devices.find((d) => d.name === active.target) : undefined;
@@ -518,7 +520,9 @@ export function FileApprovalDialog() {
     <Dialog.Root
       open={active !== null}
       onOpenChange={(next) => {
-        if (!next) closeFileApproval?.();
+        if (!next && active) {
+          closeFileApproval?.({ target: active.target, id: active.approval.id });
+        }
       }}
     >
       <Dialog.Portal>
@@ -542,9 +546,9 @@ export function FileApprovalDialog() {
               stillPending={stillPending}
               targetOnline={targetOnline}
               remote={remote}
-              onDecided={() => closeFileApproval?.()}
+              onDecided={() => closeFileApproval?.({ target: active.target, id: active.approval.id })}
               onRefreshStatus={() => void refreshStatus?.(active.target)}
-              onClose={() => closeFileApproval?.()}
+              onClose={() => closeFileApproval?.({ target: active.target, id: active.approval.id })}
             />
           )}
         </Dialog.Content>

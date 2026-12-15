@@ -3,7 +3,6 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { canWebApproveJob } from './control';
-import { FileApprovalDialog } from './FileApprovalDialog';
 import {
   collectPendingFileApprovals,
   fileApprovalActionLabel,
@@ -84,7 +83,10 @@ export function FleetRail({ onNavigate }: Props) {
                     data-rail-file-approval={approval.id}
                     data-rail-file-target={approvalTarget}
                     aria-label={`审批 ${deviceName} 的${actionText}`}
-                    onClick={() => openFileApproval?.(approvalTarget, approval)}
+                    onClick={() => {
+                      onNavigate?.();
+                      openFileApproval?.(approvalTarget, approval);
+                    }}
                     className="flex w-full min-w-0 items-center gap-1.5 rounded-lg border border-amber-600/20 bg-background/95 px-2 py-1 text-left text-[11px] transition-colors outline-none hover:border-amber-600/45 hover:bg-background focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <span className="min-w-0 flex-1 truncate font-medium text-foreground">
@@ -209,7 +211,10 @@ export function FleetRail({ onNavigate }: Props) {
                           data-fleet-file-approval={fileApprovals[0].id}
                           data-fleet-file-target={device.name}
                           aria-label={`处理 ${label} 的待审批文件操作${fileApprovals.length > 1 ? `（共 ${fileApprovals.length} 项）` : ''}`}
-                          onClick={() => openFileApproval?.(device.name, fileApprovals[0])}
+                          onClick={() => {
+                            onNavigate?.();
+                            openFileApproval?.(device.name, fileApprovals[0]);
+                          }}
                           className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-amber-600/25 bg-amber-500/15 px-1.5 text-[11px] font-medium text-amber-800 transition-colors outline-none hover:bg-amber-500/25 focus-visible:ring-2 focus-visible:ring-ring tabular-nums"
                         >
                           <FilePenLine className="size-3.5 shrink-0" aria-hidden="true" />
@@ -229,7 +234,6 @@ export function FleetRail({ onNavigate }: Props) {
           </ul>
         )}
       </div>
-      <FileApprovalDialog />
     </section>
   );
 }

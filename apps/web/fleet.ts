@@ -280,6 +280,15 @@ function useApprovals(
   }, [remote, devices, snapshots, choose, openFileApproval, activeFileApproval]);
 }
 
+export function closeMatchingFileApproval(
+  current: ActiveFileApproval | null,
+  match?: { target: string; id: string },
+): ActiveFileApproval | null {
+  if (!current) return null;
+  if (!match) return null;
+  return current.target === match.target && current.approval.id === match.id ? null : current;
+}
+
 export function useFleetController(
   remote: Remote,
   connected: boolean,
@@ -317,25 +326,12 @@ export function useFleetController(
     setIntent(null);
   }, [target, pathname]);
   const [activeFileApproval, setActiveFileApproval] = useState<ActiveFileApproval | null>(null);
-  const fileDialogHosts = useRef(0);
-  const registerFileApprovalHost = useCallback(() => {
-    fileDialogHosts.current += 1;
-    return () => {
-      fileDialogHosts.current = Math.max(0, fileDialogHosts.current - 1);
-    };
+  const openFileApproval = useCallback((approvalTarget: string, approval: FileApproval) => {
+    toast.dismiss(fileApprovalToastId(approvalTarget, approval.id));
+    setActiveFileApproval({ target: approvalTarget, approval });
   }, []);
-  const openFileApproval = useCallback(
-    (approvalTarget: string, approval: FileApproval) => {
-      toast.dismiss(fileApprovalToastId(approvalTarget, approval.id));
-      setActiveFileApproval({ target: approvalTarget, approval });
-      if (fileDialogHosts.current === 0 && !overview) {
-        navigate(paths.overview);
-      }
-    },
-    [navigate, overview],
-  );
-  const closeFileApproval = useCallback(() => {
-    setActiveFileApproval(null);
+  const closeFileApproval = useCallback((match?: { target: string; id: string }) => {
+    setActiveFileApproval((current) => closeMatchingFileApproval(current, match));
   }, []);
   const { snapshots, update, refreshStatus } = useSnapshots(remote, devices, refresh);
   const metrics = useMetrics(remote, devices, snapshots, overview);
@@ -386,7 +382,6 @@ export function useFleetController(
     openFileApproval,
     closeFileApproval,
     refreshStatus,
-    registerFileApprovalHost,
     dispatch,
     forward,
     ...usePresets(remote.cfg.name),

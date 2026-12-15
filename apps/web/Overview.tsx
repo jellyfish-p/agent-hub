@@ -24,7 +24,6 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { canWebApproveJob, formatExpiryRemaining } from './control';
-import { FileApprovalDialog } from './FileApprovalDialog';
 import {
   collectPendingFileApprovals,
   fileApprovalActionLabel,
@@ -1220,7 +1219,6 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
           </CardContent>
         </Card>
       </div>
-      <FileApprovalDialog />
     </main>
   );
 }

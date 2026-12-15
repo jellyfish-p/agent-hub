@@ -7,6 +7,7 @@ import { createServer } from 'vite';
 
 let server;
 let FleetContext;
+let closeMatchingFileApproval;
 let TooltipProvider;
 let Overview;
 let FleetRail;
@@ -24,7 +25,7 @@ test.before(async () => {
     server: { middlewareMode: true, hmr: false },
     appType: 'custom',
   });
-  ({ FleetContext } = await server.ssrLoadModule('/fleet.ts'));
+  ({ FleetContext, closeMatchingFileApproval } = await server.ssrLoadModule('/fleet.ts'));
   ({ TooltipProvider } = await server.ssrLoadModule('/components/ui/tooltip.tsx'));
   ({ Overview } = await server.ssrLoadModule('/Overview.tsx'));
   ({ FleetRail } = await server.ssrLoadModule('/FleetRail.tsx'));
@@ -66,7 +67,6 @@ function makeFleetValue(overrides = {}) {
     openFileApproval: () => {},
     closeFileApproval: () => {},
     refreshStatus: async () => {},
-    registerFileApprovalHost: () => () => {},
     dispatch: async () => {},
     forward: async () => {},
     presets: () => [],
@@ -440,4 +440,32 @@ test('FileApprovalReviewCard gates Allow strictly on verified binding + digest a
   assert.match(verifiedHtml, /README\.md/);
   assert.match(verifiedHtml, /绑定与摘要已校验，可决定/);
   assert.doesNotMatch(verifiedHtml, /data-file-approval-allow="7{32}"[^>]*disabled=""/);
+});
+
+test('closeMatchingFileApproval prevents a late close for request A from dismissing newer approval B', () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const approvalA = {
+    id: 'a'.repeat(32),
+    binding_id: 'b'.repeat(32),
+    action: 'remote.write',
+    action_digest: '1'.repeat(64),
+    expires_at: nowSec + 300,
+  };
+  const approvalB = {
+    id: 'c'.repeat(32),
+    binding_id: 'b'.repeat(32),
+    action: 'remote.edit',
+    action_digest: '2'.repeat(64),
+    expires_at: nowSec + 300,
+  };
+  const activeB = { target: 'mac-a', approval: approvalB };
+
+  // Late close for A on same target must leave B open.
+  assert.equal(closeMatchingFileApproval(activeB, { target: 'mac-a', id: approvalA.id }), activeB);
+  // Late close for same ID on another target must leave B open.
+  assert.equal(closeMatchingFileApproval(activeB, { target: 'mac-b', id: approvalB.id }), activeB);
+  // Matching target + id closes B cleanly.
+  assert.equal(closeMatchingFileApproval(activeB, { target: 'mac-a', id: approvalB.id }), null);
+  // Explicit unguarded close clears active approval.
+  assert.equal(closeMatchingFileApproval(activeB), null);
 });

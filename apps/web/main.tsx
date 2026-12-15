@@ -18,6 +18,11 @@ const Overview = lazy(() => import('./Overview').then(({ Overview }) => ({ defau
 const QuickPanel = lazy(() =>
   import('./QuickPanel').then(({ QuickPanel }) => ({ default: QuickPanel })),
 );
+const FileApprovalDialog = lazy(() =>
+  import('./FileApprovalDialog').then(({ FileApprovalDialog }) => ({
+    default: FileApprovalDialog,
+  })),
+);
 const Workspace = lazy(() => import('./Workspace').then(({ Workspace }) => ({ default: Workspace })));
 
 function Loading({ children }: { children: string }) {
@@ -169,6 +174,7 @@ function Devices({
   return (
     <FleetContext.Provider value={fleet}>
       <QuickPanel />
+      <FileApprovalDialog />
       {!tab ? (
         <Overview
           connected={connected}
