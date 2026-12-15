@@ -4,6 +4,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { UnknownOperation } from '../../packages/protocol/remote.js';
 import {
+  canWebApproveJob,
   formatUnknownOperationHint,
   isTurnWideApproval,
   loadApprovalMaterial,
@@ -19,8 +20,9 @@ export function ApprovalPanel({ job, session }: { job: Job; session: Session }) 
   const { remote, target, toast, available } = session;
   const { id, owner, approval_id, binding_id } = job;
   const isBound = Boolean(binding_id);
-  // Any trusted Web account may review & decide approvals for a bound job.
-  const canAct = isBound || owner === remote.cfg.name;
+  // Any trusted Web account may review & decide approvals for a bound or remote_target job,
+  // while keeping approval.get/decide strictly for target-side binding_id jobs.
+  const canAct = canWebApproveJob(job, remote.cfg.name);
   const [review, setReview] = useState<Preview>();
   const [boundLoaded, setBoundLoaded] = useState<LoadedApproval>();
   const [boundLoading, setBoundLoading] = useState(false);
@@ -57,6 +59,7 @@ export function ApprovalPanel({ job, session }: { job: Job; session: Session }) 
         target,
         { id: approval_id, action_digest: first.action_digest },
         first,
+        binding_id,
       );
       setBoundLoaded(loaded);
     } catch (error) {
@@ -71,7 +74,7 @@ export function ApprovalPanel({ job, session }: { job: Job; session: Session }) 
     } finally {
       setBoundLoading(false);
     }
-  }, [isBound, available, approval_id, remote, target]);
+  }, [isBound, available, approval_id, binding_id, remote, target]);
 
   useEffect(() => {
     if (!isBound || !available || !approval_id) return;

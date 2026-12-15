@@ -4,6 +4,8 @@ import { createServer } from 'vite';
 
 let server;
 let control;
+let draftsMod;
+let protoMod;
 let remoteMod;
 
 test.before(async () => {
@@ -14,6 +16,8 @@ test.before(async () => {
     appType: 'custom',
   });
   control = await server.ssrLoadModule('/control.ts');
+  draftsMod = await server.ssrLoadModule('/drafts.ts');
+  protoMod = await server.ssrLoadModule('/../../packages/protocol/index.ts');
   remoteMod = await server.ssrLoadModule('/../../packages/protocol/remote.ts');
 });
 
@@ -106,12 +110,74 @@ test('mode mapping, confirmation requirements, and target capabilities gating', 
     ['read-only', 'ask'],
   );
 
-  // Sanitize unsupported draft mode back to safe default without silent escalation.
-  const sanitized = control.sanitizeControlDraft(
-    { target: 'mac-a', workspace: '/Users/dev/app', mode: 'yolo', scope: 'full', goal: '' },
-    { ...baseTargetCatalog.control_v1, allow_yolo: false },
+  // Never silently downgrade an unsupported selected mode; report explicitly instead.
+  assert.match(
+    control.unsupportedModeReason('yolo', { ...baseTargetCatalog.control_v1, allow_yolo: false }),
+    /YOLO/,
   );
-  assert.equal(sanitized.mode, 'ask');
+  assert.match(
+    control.unsupportedModeReason('server', {
+      ...baseTargetCatalog.control_v1,
+      review_v1: undefined,
+    }),
+    /代审/,
+  );
+
+  // Switching out of YOLO and restoring fresh drafts always return scope to safe workspace.
+  const yoloDraft = {
+    target: 'mac-a',
+    workspace: '/Users/dev/app',
+    mode: 'yolo',
+    scope: 'full',
+    goal: 'test',
+  };
+  assert.equal(control.nextControlDraftMode(yoloDraft, 'ask').scope, 'workspace');
+  assert.equal(control.nextControlDraftMode(yoloDraft, 'server').scope, 'workspace');
+  assert.deepEqual(control.persistedFreshControlDraft(yoloDraft), {
+    ...yoloDraft,
+    mode: 'ask',
+    scope: 'workspace',
+  });
+  assert.equal(
+    control.persistedFreshControlDraft({ ...yoloDraft, mode: 'server', scope: 'full' }).scope,
+    'workspace',
+  );
+});
+
+test('raw Codex native history defaults to read-only or omits permission when unavailable', () => {
+  const codexConv = {
+    source: 'codex',
+    id: 'native-codex-1',
+    agent: 'codex',
+    title: 'Native session',
+    workspace: '/Users/dev/app',
+    updated: 1700000000,
+  };
+  const withReadOnly = {
+    project: '/Users/dev/app',
+    commands: [],
+    agents: {
+      codex: {
+        models: ['fixture-model'],
+        efforts: ['high'],
+        permission_modes: ['ask', 'auto', 'read-only', 'full'],
+      },
+    },
+  };
+  assert.equal(draftsMod.nativeSelection(withReadOnly, codexConv).permission, 'read-only');
+
+  const withoutReadOnly = {
+    project: '/Users/dev/app',
+    commands: [],
+    agents: {
+      codex: {
+        models: ['fixture-model'],
+        efforts: ['high'],
+        permission_modes: ['ask', 'full'],
+      },
+    },
+  };
+  assert.equal(draftsMod.nativeSelection(withoutReadOnly, codexConv).permission, undefined);
 });
 
 test('strict remote validation forbids missing strict_remote, local attachments, and @ reroutes', () => {
@@ -425,62 +491,204 @@ test('revokeBindingSafe handles online revoke, offline unconfirmed, and UnknownO
   assert.equal(unknown.operationId, 'op-rev-1');
 });
 
-test('loadApprovalMaterial paginates JSON chunks and enforces strict action_digest verification', async () => {
-  const fullJson = JSON.stringify({
+test('loadApprovalMaterial verifies SHA-256, schema, advancing cursors, and >4MiB paginated writes', async () => {
+  const shaText = (text) => protoMod.digest(new TextEncoder().encode(text));
+  const bindingId = 'b'.repeat(32);
+  const payloadObj = {
+    id: 'apr-1',
+    binding_id: bindingId,
     action: 'remote.write',
-    path: 'src/index.ts',
-    patch: '@@ -1 +1 @@\n-old\n+new 中文内容',
-  });
+    goal: '修 bug',
+    workspace: '/Users/dev/app',
+    control_mode: 'workspace',
+    parameters: {
+      path: 'src/index.ts',
+      content: '@@ -1 +1 @@\n-old\n+new 中文内容',
+    },
+    expires_at: Math.floor(Date.now() / 1000) + 300,
+  };
+  const fullJson = JSON.stringify(payloadObj);
   const mid = Math.floor(fullJson.length / 2);
-  const digest = 'sha256-abcdef123456';
+  const validDigest = await shaText(fullJson);
   const item = {
     id: 'apr-1',
     action: 'remote.write',
     state: 'pending',
-    expires_at: Math.floor(Date.now() / 1000) + 300,
-    action_digest: digest,
+    expires_at: payloadObj.expires_at,
+    action_digest: validDigest,
   };
 
-  // Multi-page happy path
+  // 1. Multi-page happy path with real SHA-256 + schema verification
   const pagedRemote = {
     peer: async (_to, action, args) => {
       assert.equal(action, 'approval.get');
       if (args.cursor === undefined) {
-        return { id: 'apr-1', action_digest: digest, text: fullJson.slice(0, mid), next_cursor: mid };
+        return {
+          id: 'apr-1',
+          action_digest: validDigest,
+          text: fullJson.slice(0, mid),
+          next_cursor: mid,
+        };
       }
-      return { id: 'apr-1', action_digest: digest, text: fullJson.slice(mid) };
+      return { id: 'apr-1', action_digest: validDigest, text: fullJson.slice(mid) };
     },
   };
-  const loaded = await control.loadApprovalMaterial(pagedRemote, 'mac-a', item);
+  const loaded = await control.loadApprovalMaterial(pagedRemote, 'mac-a', item, undefined, bindingId);
   assert.equal(loaded.complete, true);
   assert.equal(loaded.pages, 2);
-  assert.equal(loaded.parsed.path, 'src/index.ts');
-  assert.match(loaded.parsed.patch, /中文内容/);
+  assert.equal(loaded.parsed.parameters.path, 'src/index.ts');
+  assert.match(loaded.parsed.parameters.content, /中文内容/);
   assert.equal(control.canApproveMaterial(item, loaded, true, true), true);
   assert.equal(control.canApproveMaterial({ ...item, state: 'reviewing' }, loaded, true, true), false);
   assert.equal(control.canApproveMaterial(item, loaded, false, true), false);
 
-  // Digest mismatch on second page MUST reject approval
+  // 2. Tampered valid JSON claiming the SAME action_digest MUST fail SHA-256 check
+  const tamperedJson = JSON.stringify({
+    ...payloadObj,
+    parameters: { path: 'src/index.ts', content: 'EVIL_PAYLOAD' },
+  });
+  const tamperedRemote = {
+    peer: async () => ({ id: 'apr-1', action_digest: validDigest, text: tamperedJson }),
+  };
+  const tampered = await control.loadApprovalMaterial(
+    tamperedRemote,
+    'mac-a',
+    item,
+    undefined,
+    bindingId,
+  );
+  assert.equal(tampered.complete, false);
+  assert.equal(tampered.mismatch, true);
+  assert.match(tampered.error, /SHA-256/);
+  assert.equal(control.canApproveMaterial(item, tampered, true, true), false);
+
+  // 3. Valid SHA-256 over JSON missing required fields (id / binding_id / action / parameters) MUST fail
+  for (const broken of [
+    { ...payloadObj, id: 'other-id' },
+    { ...payloadObj, binding_id: 'c'.repeat(32) },
+    { ...payloadObj, action: 'remote.exec' },
+    { ...payloadObj, parameters: {} },
+  ]) {
+    const text = JSON.stringify(broken);
+    const d = await shaText(text);
+    const brokenItem = { ...item, action_digest: d };
+    const res = await control.loadApprovalMaterial(
+      { peer: async () => ({ id: item.id, action_digest: d, text }) },
+      'mac-a',
+      brokenItem,
+      undefined,
+      bindingId,
+    );
+    assert.equal(res.complete, false);
+    assert.equal(control.canApproveMaterial(brokenItem, res, true, true), false);
+  }
+
+  // 4. Digest mismatch on second page header MUST reject
   const mismatchRemote = {
     peer: async (_to, _action, args) => {
       if (args.cursor === undefined) {
-        return { id: 'apr-1', action_digest: digest, text: fullJson.slice(0, mid), next_cursor: mid };
+        return {
+          id: 'apr-1',
+          action_digest: validDigest,
+          text: fullJson.slice(0, mid),
+          next_cursor: mid,
+        };
       }
-      return { id: 'apr-1', action_digest: 'sha256-tampered', text: fullJson.slice(mid) };
+      return { id: 'apr-1', action_digest: '0'.repeat(64), text: fullJson.slice(mid) };
     },
   };
-  const mismatched = await control.loadApprovalMaterial(mismatchRemote, 'mac-a', item);
+  const mismatched = await control.loadApprovalMaterial(
+    mismatchRemote,
+    'mac-a',
+    item,
+    undefined,
+    bindingId,
+  );
   assert.equal(mismatched.complete, false);
   assert.equal(mismatched.mismatch, true);
   assert.equal(control.canApproveMaterial(item, mismatched, true, true), false);
 
-  // Truncated/corrupt JSON MUST reject approval
-  const corruptRemote = {
-    peer: async () => ({ id: 'apr-1', action_digest: digest, text: '{"broken": ' }),
-  };
-  const corrupt = await control.loadApprovalMaterial(corruptRemote, 'mac-a', item);
+  // 5. Missing/skipped pages and non-finite or stalled cursors MUST reject
+  for (const badNext of [NaN, Infinity, -1, 0, mid + 5, mid - 1]) {
+    const badCursorRes = await control.loadApprovalMaterial(
+      {
+        peer: async () => ({
+          id: 'apr-1',
+          action_digest: validDigest,
+          text: fullJson.slice(0, mid),
+          next_cursor: badNext,
+        }),
+      },
+      'mac-a',
+      item,
+      undefined,
+      bindingId,
+    );
+    assert.equal(badCursorRes.complete, false);
+    assert.equal(control.canApproveMaterial(item, badCursorRes, true, true), false);
+  }
+
+  // Empty intermediate page MUST reject
+  const emptyChunkRes = await control.loadApprovalMaterial(
+    {
+      peer: async () => ({
+        id: 'apr-1',
+        action_digest: validDigest,
+        text: '',
+        next_cursor: 10,
+      }),
+    },
+    'mac-a',
+    item,
+    undefined,
+    bindingId,
+  );
+  assert.equal(emptyChunkRes.complete, false);
+
+  // Corrupt JSON with valid SHA-256 MUST reject
+  const corruptText = '{"broken": ';
+  const corruptDigest = await shaText(corruptText);
+  const corruptItem = { ...item, action_digest: corruptDigest };
+  const corrupt = await control.loadApprovalMaterial(
+    { peer: async () => ({ id: 'apr-1', action_digest: corruptDigest, text: corruptText }) },
+    'mac-a',
+    corruptItem,
+    undefined,
+    bindingId,
+  );
   assert.equal(corrupt.complete, false);
-  assert.equal(control.canApproveMaterial(item, corrupt, true, true), false);
+  assert.equal(control.canApproveMaterial(corruptItem, corrupt, true, true), false);
+
+  // 6. Large (>4 MiB, >64 pages at 64,000-char chunks) valid write succeeds
+  const bigJson = JSON.stringify({
+    ...payloadObj,
+    id: 'apr-big',
+    parameters: { path: 'big.txt', content: 'A'.repeat(4_500_000) },
+  });
+  const bigDigest = await shaText(bigJson);
+  const bigItem = { ...item, id: 'apr-big', action_digest: bigDigest };
+  const bigRemote = {
+    peer: async (_to, _action, args) => {
+      const start = args.cursor ?? 0;
+      const end = Math.min(start + 64000, bigJson.length);
+      return {
+        id: 'apr-big',
+        action_digest: bigDigest,
+        text: bigJson.slice(start, end),
+        next_cursor: end < bigJson.length ? end : undefined,
+      };
+    },
+  };
+  const bigLoaded = await control.loadApprovalMaterial(
+    bigRemote,
+    'mac-a',
+    bigItem,
+    undefined,
+    bindingId,
+  );
+  assert.equal(bigLoaded.complete, true);
+  assert(bigLoaded.pages > 70, 'Expected >70 pages for >4.5MiB payload');
+  assert.equal(control.canApproveMaterial(bigItem, bigLoaded, true, true), true);
 });
 
 test('shared trusted web allows any web account for bound jobs while preserving owner-only for legacy jobs', () => {

@@ -1217,7 +1217,7 @@ function DeviceOverviewCard({
   const running = device.online
     ? (status?.jobs ?? []).filter((job) => live(job) || !!job.approval_id)
     : [];
-  const myApprovalCount = running.filter((job) => job.owner === accountName && !!job.approval_id).length;
+  const myApprovalCount = running.filter((job) => canWebApproveJob(job, accountName)).length;
 
   const harnessIds = useMemo(() => {
     const ids: string[] = [];
@@ -1334,7 +1334,7 @@ function DeviceOverviewCard({
             运行中 ({running.length})
           </span>
           {running.slice(0, 3).map((job) => {
-            const mine = job.owner === accountName && !!job.approval_id;
+            const mine = canWebApproveJob(job, accountName);
             return (
               <button
                 key={job.id}

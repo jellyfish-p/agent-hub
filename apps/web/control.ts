@@ -1,3 +1,4 @@
+import { digest } from '../../packages/protocol/index.js';
 import { UnknownOperation, type Remote } from '../../packages/protocol/remote.js';
 import type {
   Binding,
@@ -96,6 +97,29 @@ export function defaultControlDraft(): ControlDraft {
     mode: 'ask',
     scope: 'workspace',
     goal: '',
+  };
+}
+
+export function nextControlDraftMode(draft: ControlDraft, nextMode: WebControlMode): ControlDraft {
+  return {
+    ...draft,
+    mode: nextMode,
+    scope:
+      nextMode === 'read-only'
+        ? 'workspace'
+        : nextMode === 'yolo'
+          ? 'full'
+          : draft.mode === 'yolo'
+            ? 'workspace'
+            : draft.scope,
+  };
+}
+
+export function persistedFreshControlDraft(draft: ControlDraft): ControlDraft {
+  return {
+    ...draft,
+    mode: draft.mode === 'yolo' ? 'ask' : draft.mode,
+    scope: 'workspace',
   };
 }
 
@@ -221,15 +245,12 @@ export function availableModesForTarget(caps?: ControlCapabilities): WebControlM
   return modes;
 }
 
-export function sanitizeControlDraft(
-  draft: ControlDraft,
-  targetCaps?: ControlCapabilities,
-): ControlDraft {
-  if (!targetCaps) return draft;
-  let { mode } = draft;
-  if (mode === 'server' && !targetCaps.review_v1) mode = 'ask';
-  if (mode === 'yolo' && !targetCaps.allow_yolo) mode = 'ask';
-  return mode === draft.mode ? draft : { ...draft, mode };
+export function unsupportedModeReason(mode: WebControlMode, targetCaps?: ControlCapabilities): string {
+  if (!targetCaps) return '';
+  if (mode === 'yolo' && !targetCaps.allow_yolo) return '目标设备未启用 YOLO 模式，请手动切换执行模式';
+  if (mode === 'server' && !targetCaps.review_v1)
+    return '目标设备未启用中转代审服务，请手动切换执行模式';
+  return '';
 }
 
 export function defaultGoalFromPrompt(prompt: string, explicitGoal: string) {
@@ -489,16 +510,53 @@ export async function revokeBindingSafe(
   }
 }
 
-const MAX_APPROVAL_PAGES = 64;
+// Support up to 64 MiB writes including JSON/base64 escaping at 64,000-char pages.
+const MAX_APPROVAL_CHARS = 140 * 1024 * 1024;
+const MAX_APPROVAL_PAGES = 4096;
+const SHA256_HEX = /^[a-f0-9]{64}$/;
+const approvalEncoder = new TextEncoder();
+
+function isValidApprovalPayload(
+  decoded: unknown,
+  item: Pick<ApprovalSummary, 'id'> & { action?: string },
+  expectedBindingId?: string,
+): decoded is Record<string, unknown> {
+  if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) return false;
+  const record = decoded as Record<string, unknown>;
+  if (record.id !== item.id) return false;
+  if (typeof record.binding_id !== 'string' || !record.binding_id) return false;
+  if (expectedBindingId && record.binding_id !== expectedBindingId) return false;
+  if (typeof record.action !== 'string' || !record.action) return false;
+  if (item.action && record.action !== item.action) return false;
+  const params = record.parameters;
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return false;
+  if (Object.keys(params).length === 0) return false;
+  return true;
+}
 
 export async function loadApprovalMaterial(
   remote: Pick<Remote, 'peer'>,
   target: string,
-  item: Pick<ApprovalSummary, 'id' | 'action_digest'>,
+  item: Pick<ApprovalSummary, 'id' | 'action_digest'> & { action?: string },
   firstPage?: ApprovalPage,
+  expectedBindingId?: string,
 ): Promise<LoadedApproval> {
+  if (!SHA256_HEX.test(item.action_digest)) {
+    return {
+      id: item.id,
+      action_digest: item.action_digest,
+      rawText: '',
+      pages: 0,
+      complete: false,
+      mismatch: true,
+      error: '审批摘要格式无效，已禁用批准',
+    };
+  }
+
   let cursor: number | undefined;
-  let rawText = '';
+  let expectedCursor = 0;
+  let totalChars = 0;
+  const chunks: string[] = [];
   let pages = 0;
 
   try {
@@ -515,7 +573,7 @@ export async function loadApprovalMaterial(
         return {
           id: item.id,
           action_digest: item.action_digest,
-          rawText,
+          rawText: chunks.join(''),
           pages,
           complete: false,
           mismatch: true,
@@ -526,20 +584,52 @@ export async function loadApprovalMaterial(
         return {
           id: item.id,
           action_digest: item.action_digest,
-          rawText,
+          rawText: chunks.join(''),
           pages,
           complete: false,
           error: '审批材料格式无效，已禁用批准',
         };
       }
-      rawText += page.text;
+      if (page.next_cursor !== undefined && page.text.length === 0) {
+        return {
+          id: item.id,
+          action_digest: item.action_digest,
+          rawText: chunks.join(''),
+          pages,
+          complete: false,
+          error: '审批材料出现空分页，内容不完整，已禁用批准',
+        };
+      }
+      if (totalChars + page.text.length > MAX_APPROVAL_CHARS) {
+        return {
+          id: item.id,
+          action_digest: item.action_digest,
+          rawText: '',
+          pages,
+          complete: false,
+          error: '审批材料超出可核验大小上限，已禁用批准',
+        };
+      }
+      chunks.push(page.text);
+      totalChars += page.text.length;
+
       if (page.next_cursor === undefined) {
-        let parsed: Record<string, unknown> | undefined;
+        const rawText = chunks.join('');
+        const actualDigest = await digest(approvalEncoder.encode(rawText));
+        if (actualDigest !== item.action_digest) {
+          return {
+            id: item.id,
+            action_digest: item.action_digest,
+            rawText,
+            pages,
+            complete: false,
+            mismatch: true,
+            error: '审批材料 SHA-256 校验失败，内容可能已被篡改，已禁用批准',
+          };
+        }
+        let decoded: unknown;
         try {
-          const decoded: unknown = JSON.parse(rawText);
-          if (decoded && typeof decoded === 'object' && !Array.isArray(decoded)) {
-            parsed = decoded as Record<string, unknown>;
-          }
+          decoded = JSON.parse(rawText);
         } catch {
           return {
             id: item.id,
@@ -550,31 +640,50 @@ export async function loadApprovalMaterial(
             error: '审批材料 JSON 不完整或损坏，已禁用批准',
           };
         }
+        if (!isValidApprovalPayload(decoded, item, expectedBindingId)) {
+          return {
+            id: item.id,
+            action_digest: item.action_digest,
+            rawText,
+            pages,
+            complete: false,
+            mismatch: true,
+            error: '审批材料缺少必要字段或与待审项不匹配，已禁用批准',
+          };
+        }
         return {
           id: item.id,
           action_digest: item.action_digest,
           rawText,
-          parsed,
+          parsed: decoded,
           pages,
           complete: true,
         };
       }
-      if (typeof page.next_cursor !== 'number' || page.next_cursor <= (cursor ?? -1)) {
+
+      if (
+        typeof page.next_cursor !== 'number' ||
+        !Number.isFinite(page.next_cursor) ||
+        !Number.isSafeInteger(page.next_cursor) ||
+        page.next_cursor <= expectedCursor ||
+        page.next_cursor !== totalChars
+      ) {
         return {
           id: item.id,
           action_digest: item.action_digest,
-          rawText,
+          rawText: chunks.join(''),
           pages,
           complete: false,
-          error: '审批材料分页游标异常，已禁用批准',
+          error: '审批材料分页游标异常或存在缺页，已禁用批准',
         };
       }
+      expectedCursor = page.next_cursor;
       cursor = page.next_cursor;
     }
     return {
       id: item.id,
       action_digest: item.action_digest,
-      rawText,
+      rawText: '',
       pages,
       complete: false,
       error: '审批材料超过最大页数限制，未完整加载，已禁用批准',
@@ -583,7 +692,7 @@ export async function loadApprovalMaterial(
     return {
       id: item.id,
       action_digest: item.action_digest,
-      rawText,
+      rawText: chunks.join(''),
       pages,
       complete: false,
       error: error instanceof Error ? error.message : String(error),
