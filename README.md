@@ -552,19 +552,19 @@ list_devices(include_capabilities=True)
 quick_dispatch(device="书房电脑", prompt="检查窄屏导航", local_paths=["./narrow.png"], wait_seconds=30)
 ```
 
-- `list_devices()` 只查设备清单。加上 `include_capabilities` 后，一次获取在线设备的项目路径、模型目录、已登记命令、活跃任务以及运行和待审批数量。单台设备查询失败时，该行返回 `error`。审批操作仍限发起任务的 Web 账号。
+- `list_devices()` 只查设备清单。加上 `include_capabilities` 后，一次获取在线设备的项目路径、模型目录、已登记命令、活跃任务以及运行和待审批数量。单台设备查询失败时，该行返回 `error`。绑定任务的审批由自用 Web 账号共享，普通任务仍由发起账号审批。
 - `quick_dispatch` 从目标目录选出有可用模型的首个客户端及首个模型。可调思考强度优先 `high`。可指定 `agent`、`model`、`effort` 和 `speed`，使用自定义模型 ID 时请同时指定客户端。权限沿用 `agent_spawn` 的本机策略，包括 Codex 的 Full Access 和 agy 的本机授权设置。Web 预设和权限不会传给 MCP。
 - 回执提供 `device`、`agent`、`model`、`effort`、`speed`、`job_id`、`state` 和 `status`。传入 `wait_seconds` 可附带等待最多 120 秒。超时会保留任务，用回执的设备 ID 和任务 ID 继续调用 `agent_wait`。若收到 `wait_error`，先用 `agent_get` 查询已有任务。
-- 支持 MCP Prompts 的客户端可使用 `delegate(device, task)`、`handoff_review(device, note, files?)` 和 `run_command(device, command)`。审阅模板中的 `files` 每行填写一个 MCP 主机上的文件路径。模板只生成指示，实际操作由助手调用工具完成。
+- 支持 MCP Prompts 的客户端可使用 `delegate(device, task)`、`handoff_review(device, note, files?)` 和 `run_command(device, command)`。`handoff_review` 使用 Codex 只读 Review，`files` 每行填写一个 MCP 主机上的文件路径。模板只生成指示，实际操作由助手调用工具完成。
 
 | 目的         | 工具与关键参数                                                                                                                                                    |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 找到设备     | `list_devices(include_capabilities)`、`capabilities(device, refresh)`                                                                                             |
-| 快捷派单     | `quick_dispatch(device, prompt, agent?, model?, effort?, speed?, swarm?, files?, local_paths?, wait_seconds?)`                                                    |
-| 启动子代理   | `agent_spawn(device, agent, prompt, model, effort, speed?, swarm?, files, local_paths)`                                                                           |
+| 快捷派单     | `quick_dispatch(device, prompt, agent?, model?, effort?, speed?, swarm?, review?, files?, local_paths?, wait_seconds?)`                                           |
+| 启动子代理   | `agent_spawn(device, agent, prompt, model, effort, speed?, swarm?, review?, files, local_paths)`                                                                  |
 | 查子代理     | `agent_list(device)`、`agent_get(device, id, offset)`                                                                                                             |
 | 运行中追加   | `agent_steer(device, id, message, files, local_paths, expected_turn_id, priority)`                                                                                |
-| 等待与停止   | `agent_wait(device, id, timeout, offset)`、`agent_stop(device, id)`                                                                                               |
+| 等待与停止   | `agent_wait(device, id, timeout, offset)`、`agent_wait_many(jobs, mode?, timeout_sec?)`、`agent_stop(device, id)`                                                 |
 | 完成后续聊   | `agent_resume(device, id, prompt, model, effort, speed?, swarm?, files, local_paths)`                                                                             |
 | 后台命令     | `start_terminal(device, command)`，返回任务 ID                                                                                                                    |
 | 读状态和结果 | `list_jobs(device)`、`read_job(device, id, offset)`、`wait_job(device, id, seconds)`。offset 为字节位置，单次等待最长 120 秒，超时后进程继续运行。                |

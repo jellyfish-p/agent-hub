@@ -6,8 +6,13 @@ const instruction = (text: string) => ({
   messages: [{ role: 'user' as const, content: { type: 'text' as const, text } }],
 });
 
-function delegate(device: string, prompt: string, local_paths?: string[]) {
-  const args = { device, prompt, local_paths, wait_seconds: 30 };
+function delegate(device: string, prompt: string, review?: { local_paths?: string[] }) {
+  const args = {
+    device,
+    prompt,
+    wait_seconds: 30,
+    ...(review && { agent: 'codex', review: true, local_paths: review.local_paths }),
+  };
   return instruction(
     '请调用一次 quick_dispatch，参数为 ' +
       JSON.stringify(args) +
@@ -25,7 +30,7 @@ export function registerPrompts(server: McpServer) {
   server.registerPrompt(
     'handoff_review',
     {
-      description: '将本机文件交给另一台设备审阅',
+      description: '将本机文件交给另一台设备的 Codex 只读审阅',
       argsSchema: {
         device,
         note: z.string().min(1),
@@ -33,7 +38,9 @@ export function registerPrompts(server: McpServer) {
       },
     },
     ({ device, note, files }) =>
-      delegate(device, '请审阅所提供的材料并汇总意见。\n' + note, files?.split(/\r?\n/).filter(Boolean)),
+      delegate(device, '请审阅所提供的材料并汇总意见。\n' + note, {
+        local_paths: files?.split(/\r?\n/).filter(Boolean),
+      }),
   );
   server.registerPrompt(
     'run_command',

@@ -437,11 +437,21 @@ test('MCP shortcuts across paired devices', { timeout: 90000 }, async (t) => {
     for (const [name, args, tool] of [
       ['delegate', { task: '检查布局' }, 'quick_dispatch'],
       ['handoff_review', { note: '审阅设计', files: image }, 'quick_dispatch'],
+      ['handoff_review', { note: '检查测试' }, 'quick_dispatch'],
       ['run_command', { command: 'verify' }, 'start_terminal'],
     ]) {
       const { messages } = await mcp.getPrompt({ name, arguments: { device, ...args } });
       const text = messages.map((m) => m.content.text).join('\n');
       for (const field of [tool, device, ...Object.values(args)]) assert(text.includes(field), field);
+      const params = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+      if (name === 'handoff_review') {
+        assert.equal(params.agent, 'codex');
+        assert.equal(params.review, true);
+        assert.deepEqual(params.local_paths, args.files ? [image] : undefined);
+      } else {
+        assert.equal(params.agent, undefined);
+        assert.equal(params.review, undefined);
+      }
     }
     assert.deepEqual(await call('list_jobs', { device }), []);
   });
