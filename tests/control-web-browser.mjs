@@ -12,11 +12,12 @@ async function openWorkspace(page, device = 'mac-a') {
 
 /**
  * Playwright real UI coverage for cross-device control:
- * target selection, strict-remote guards, remote file write + approval,
+ * target selection, strict-remote guards, remote file write + approval
+ * (linked control panel and Overview independent file approval),
  * multi-turn continuation, one-click read-only review, narrow-screen drawer,
- * and binding revoke.
+ * and offline binding revoke reconciliation persistence.
  */
-export async function controlWebChecks({ url, root, loginKey }) {
+export async function controlWebChecks({ url, root, loginKey, offline, restart }) {
   const browser = await chromium.launch();
   const errors = [];
   try {
@@ -154,6 +155,77 @@ export async function controlWebChecks({ url, root, loginKey }) {
     await controlPanel.locator('[data-panel-tab="activity"]').click();
     await controlPanel.filter({ hasText: /remote_read/ }).waitFor();
 
+    // 5b. Independent Overview file approval after parent exits (separate page on same context)
+    const overviewWriteCalls = JSON.stringify([
+      ['remote_write', { path: 'overview-only', content: 'overview-demo' }],
+    ]);
+    await get('#prompt').fill(overviewWriteCalls);
+    await get('#delegate').click();
+    await page.waitForFunction((prevId) => {
+      const btn = globalThis.document.querySelector('#jobMeta button');
+      const id = btn?.getAttribute('title');
+      return Boolean(id && /^[a-f0-9]{32}$/.test(id) && id !== prevId);
+    }, secondTurnId);
+    await get('#delegate[aria-label="继续对话"]').waitFor();
+    assert.equal(await bindingBar.getAttribute('data-binding-id'), bindingId);
+
+    const overviewTargetFile = join(root, 'mac-b', 'overview-only');
+    const overviewOrchestratorFile = join(root, 'mac-a', 'overview-only');
+    assert.equal(
+      existsSync(overviewTargetFile),
+      false,
+      'Overview file must not be written before approval',
+    );
+    assert.equal(existsSync(overviewOrchestratorFile), false);
+
+    const overviewPage = await context.newPage();
+    overviewPage.setDefaultTimeout(15_000);
+    overviewPage.on('console', (entry) => {
+      if (entry.type() === 'error') errors.push(entry.text());
+    });
+    overviewPage.on('pageerror', (error) => errors.push(error.message));
+    try {
+      await overviewPage.goto(url);
+      await overviewPage.locator('#overview').waitFor();
+      const fileEntry = overviewPage
+        .locator('[data-file-approval-entry][data-file-approval-target="mac-b"]')
+        .first();
+      await fileEntry.waitFor();
+      const fileApprovalId = await fileEntry.getAttribute('data-file-approval-entry');
+      assert.match(fileApprovalId, /^[a-f0-9]{32}$/);
+      await fileEntry.click();
+
+      const fileCard = overviewPage.locator('#fileApprovalCard');
+      await fileCard.waitFor();
+      assert.equal(await fileCard.getAttribute('data-file-approval-id'), fileApprovalId);
+      assert.equal(await fileCard.getAttribute('data-file-approval-target'), 'mac-b');
+      assert.match(await fileCard.getAttribute('data-file-approval-digest'), /^[a-f0-9]{64}$/);
+      await fileCard.locator('[data-file-binding-status="valid"]').waitFor();
+      await fileCard.filter({ hasText: 'overview-only' }).waitFor();
+      await fileCard.filter({ hasText: 'overview-demo' }).waitFor();
+      await fileCard.filter({ hasText: '绑定与摘要已校验，可决定' }).waitFor();
+
+      const overviewAllow = fileCard.locator(`[data-file-approval-allow="${fileApprovalId}"]`);
+      const overviewDeny = fileCard.locator(`[data-file-approval-deny="${fileApprovalId}"]`);
+      await fileCard.locator(`[data-file-approval-allow="${fileApprovalId}"]:not([disabled])`).waitFor();
+      assert(
+        await overviewAllow.isEnabled(),
+        'Overview Allow button must enable after SHA-256 verification',
+      );
+      assert(await overviewDeny.isEnabled());
+      assert.equal(existsSync(overviewTargetFile), false);
+
+      await overviewAllow.click();
+      await fileCard.waitFor({ state: 'hidden' });
+      await overviewPage
+        .locator(`[data-file-approval-entry="${fileApprovalId}"]`)
+        .waitFor({ state: 'detached' });
+      assert.equal(readFileSync(overviewTargetFile, 'utf8'), 'overview-demo');
+      assert.equal(existsSync(overviewOrchestratorFile), false);
+    } finally {
+      await overviewPage.close();
+    }
+
     // 6. Trigger one-click read-only Codex review from linked control panel
     await controlPanel.locator('[data-panel-tab="jobs"]').click();
     await controlPanel.locator('#triggerReviewButton').click();
@@ -203,13 +275,75 @@ export async function controlWebChecks({ url, root, loginKey }) {
       await drawerPanel.waitFor({ state: 'hidden' });
     }
 
-    // Revoke binding and verify continuation is blocked
+    // 8. Offline binding revoke, persistence across reload/navigation, and reconnect reconciliation
+    const boundUrl = page.url();
+    await page.setViewportSize({ width: 1340, height: 830 });
+    await get('#rail').waitFor();
+
+    await offline('mac-b');
+    await get('#refresh').waitFor();
+    await get('#refresh').click();
+    await get(
+      `#remoteBindingBar[data-binding-id="${bindingId}"][data-binding-status="offline"]`,
+    ).waitFor();
+    await get('#fleetRail [data-device="mac-b"]').filter({ hasText: '离线' }).waitFor();
+    assert(await get('#delegate').isDisabled());
+
+    // Revoke while target is offline -> revoke_unconfirmed
     await get('#revokeBinding').click();
     await get('#revokeBindingDialog').waitFor();
     await get('#confirmRevokeButton').click();
-    await get('#remoteBindingBar[data-binding-status="revoked"]').waitFor();
+    await get(
+      `#remoteBindingBar[data-binding-id="${bindingId}"][data-binding-status="revoke_unconfirmed"]`,
+    ).waitFor();
     assert(await get('#delegate').isDisabled());
+
+    // Reload while target is still offline -> pending revocation persists as revoke_unconfirmed
+    await page.reload();
+    await get(
+      `#remoteBindingBar[data-binding-id="${bindingId}"][data-binding-status="revoke_unconfirmed"]`,
+    ).waitFor();
+    assert(await get('#delegate').isDisabled());
+
+    // Navigate to Overview while target is still offline, then bring target back online
+    await get('#showOverview').click();
+    await get('#overview').waitFor();
+    await get('#overview header [role="status"]').filter({ hasText: '1/2 在线' }).waitFor();
+
+    await restart('mac-b');
+    await get('#overview button[aria-label="刷新全部设备与用量"]').click();
+    await get('#overview header [role="status"]').filter({ hasText: '2/2 在线' }).waitFor();
+
+    // Return to bound conversation and verify reconciliation settled while mac-b is online
+    await openWorkspace(page, 'mac-a');
+    await get('#fleetRail [data-device="mac-b"]').filter({ hasText: '在线' }).waitFor();
+    assert.equal(await get('#fleetRail [data-device="mac-b"]').filter({ hasText: '离线' }).count(), 0);
+    const settledRevokedSelector = `#remoteBindingBar[data-binding-id="${bindingId}"][data-binding-status="revoked"], #remoteBindingBar[data-binding-id="${bindingId}"][data-binding-status="invalid"]`;
+    await get(settledRevokedSelector).waitFor();
     await get('#reauthorizeBinding').waitFor();
+    await get('#prompt').fill(readCalls);
+    assert(await get('#delegate').isDisabled(), 'Continuation must be blocked after reconciled revoke');
+
+    // Reopen bound conversation via full reload while mac-b is online (no false positive from offline)
+    await page.goto(boundUrl);
+    await get('#target[data-value="mac-a"]').waitFor();
+    await get('#fleetRail [data-device="mac-b"]').filter({ hasText: '在线' }).waitFor();
+    assert.equal(await get('#fleetRail [data-device="mac-b"]').filter({ hasText: '离线' }).count(), 0);
+    await get(settledRevokedSelector).waitFor();
+    const statusAfterReopen = await bindingBar.getAttribute('data-binding-status');
+    assert(
+      statusAfterReopen === 'revoked' || statusAfterReopen === 'invalid',
+      'Expected revoked or invalid after reopen, got ' + statusAfterReopen,
+    );
+    if (statusAfterReopen === 'invalid') {
+      await bindingBar
+        .locator('[data-binding-reason="true"]')
+        .filter({ hasText: /Binding unavailable|绑定|失效/i })
+        .waitFor();
+    }
+    await get('#reauthorizeBinding').waitFor();
+    await get('#prompt').fill(readCalls);
+    assert(await get('#delegate').isDisabled(), 'Reopened revoked conversation must prevent resume');
 
     assert.deepEqual(errors, []);
   } finally {
