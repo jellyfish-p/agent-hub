@@ -443,7 +443,9 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
         {/* Priority Banner: Pending Approvals for Current User */}
         {totalPendingApprovals > 0 && (
           <section
-            aria-label="待你审批的任务与文件操作"
+            aria-label={
+              pendingFileApprovals.length === 0 ? '待你审批的任务' : '待你审批的任务与文件操作'
+            }
             className="rounded-2xl border border-amber-600/30 bg-amber-50/85 p-3.5 shadow-xs sm:p-4"
           >
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
