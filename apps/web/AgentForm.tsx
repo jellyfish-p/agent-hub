@@ -14,6 +14,7 @@ import {
   needsModeConfirmation,
   openAndStartControlled,
   showRemoteControlBar,
+  UnconfirmedRevocationError,
   validateControlStart,
   type BindingVerification,
   type ControlDraft,
@@ -576,7 +577,11 @@ export function AgentForm({
         setUnknownOp({ id: error.operation_id, text: hintText });
         toast.error(hintText);
       } else {
-        toast.error(message(error));
+        const text = message(error);
+        if (error instanceof UnconfirmedRevocationError) {
+          setUnknownOp({ id: error.operationId || error.bindingId, text });
+        }
+        toast.error(text);
       }
     } finally {
       setWaiting(false);

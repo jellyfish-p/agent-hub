@@ -4,6 +4,7 @@ import { createServer } from 'vite';
 
 let server;
 let control;
+let revocationsMod;
 let draftsMod;
 let protoMod;
 let remoteMod;
@@ -16,6 +17,7 @@ test.before(async () => {
     appType: 'custom',
   });
   control = await server.ssrLoadModule('/control.ts');
+  revocationsMod = await server.ssrLoadModule('/revocations.ts');
   draftsMod = await server.ssrLoadModule('/drafts.ts');
   protoMod = await server.ssrLoadModule('/../../packages/protocol/index.ts');
   remoteMod = await server.ssrLoadModule('/../../packages/protocol/remote.ts');
@@ -630,6 +632,216 @@ test('openAndStartControlled enforces explicit allow_native_dev opt-in and verif
       ['mac-a:control.open', 'tz:control.start'],
     );
   }
+});
+
+test('openAndStartControlled queues unconfirmed rollbacks, uses chosen draft target, and never claims revoked on rollback failure', async () => {
+  const baseBinding = {
+    orchestrator: 'tz',
+    target: 'mac-a',
+    workspace: '/Users/dev/app',
+    system_user: 'dev',
+    control_mode: 'workspace',
+    reviewer: 'user',
+    allow_native_dev: false,
+    goal: '修复构建',
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+  };
+  const draft = {
+    target: 'mac-a',
+    workspace: '/Users/dev/app',
+    mode: 'ask',
+    scope: 'workspace',
+    goal: '修复构建',
+    allowNativeDev: false,
+  };
+
+  // 1. Confirmed control.start failure where control.revoke fails queues revocation and reports unconfirmed.
+  const bStartErr = '8'.repeat(32);
+  await assert.rejects(
+    control.openAndStartControlled({
+      remote: {
+        mutate: async (_to, action) => {
+          if (action === 'control.open') return { ...baseBinding, binding_id: bStartErr };
+          if (action === 'control.start') throw Error('orchestrator rejected start');
+          if (action === 'control.revoke') throw Error('target unreachable');
+          throw Error('unexpected ' + action);
+        },
+      },
+      orchestrator: 'tz',
+      orchestratorWorkspace: '/srv/tz',
+      prompt: '运行测试',
+      model: 'sonnet',
+      effort: 'high',
+      draft,
+    }),
+    (err) => {
+      assert.equal(err instanceof control.UnconfirmedRevocationError, true);
+      assert.equal(err instanceof remoteMod.UnknownOperation, false);
+      assert.match(err.message, /orchestrator rejected start/);
+      assert.match(err.message, /撤销尚未确认/);
+      assert.match(err.message, /target unreachable/);
+      assert.doesNotMatch(err.message, /已撤销/);
+      return true;
+    },
+  );
+  assert.equal(revocationsMod.isRevocationPending('mac-a', bStartErr), true);
+
+  // 2. Confirmed control.start failure where control.revoke throws UnknownOperation queues with operation_id.
+  const bStartUnknown = '9'.repeat(32);
+  await assert.rejects(
+    control.openAndStartControlled({
+      remote: {
+        mutate: async (_to, action) => {
+          if (action === 'control.open') return { ...baseBinding, binding_id: bStartUnknown };
+          if (action === 'control.start') throw Error('start denied');
+          if (action === 'control.revoke') {
+            throw new remoteMod.UnknownOperation('op-rev-start-1', 'control.revoke');
+          }
+          throw Error('unexpected ' + action);
+        },
+      },
+      orchestrator: 'tz',
+      orchestratorWorkspace: '/srv/tz',
+      prompt: '运行测试',
+      model: 'sonnet',
+      effort: 'high',
+      draft,
+    }),
+    (err) => {
+      assert.equal(err instanceof control.UnconfirmedRevocationError, true);
+      assert.equal(err.operationId, 'op-rev-start-1');
+      assert.match(err.message, /start denied/);
+      assert.match(err.message, /撤销尚未确认/);
+      assert.match(err.message, /op-rev-start-1/);
+      assert.doesNotMatch(err.message, /已撤销/);
+      return true;
+    },
+  );
+  const startUnknownStatus = revocationsMod.defaultRevocations.status('mac-a', bStartUnknown);
+  assert.equal(startUnknownStatus.pending, true);
+  assert.equal(startUnknownStatus.operationId, 'op-rev-start-1');
+
+  // 3. Incompatible new binding with unexpected reply target revokes against chosen draft target (never reply target).
+  const bWrongTarget = 'a'.repeat(32);
+  const wrongTargetCalls = [];
+  await assert.rejects(
+    control.openAndStartControlled({
+      remote: {
+        mutate: async (to, action, args) => {
+          wrongTargetCalls.push({ to, action, args });
+          if (action === 'control.open') {
+            return { ...baseBinding, binding_id: bWrongTarget, target: 'evil-target' };
+          }
+          if (action === 'control.revoke') return { revoked: true };
+          throw Error('must not call ' + action);
+        },
+      },
+      orchestrator: 'tz',
+      orchestratorWorkspace: '/srv/tz',
+      prompt: '运行测试',
+      model: 'sonnet',
+      effort: 'high',
+      draft,
+    }),
+    /非预期的绑定目标/,
+  );
+  assert.deepEqual(
+    wrongTargetCalls.map((c) => `${c.to}:${c.action}`),
+    ['mac-a:control.open', 'mac-a:control.revoke'],
+  );
+  assert.equal(revocationsMod.isRevocationPending('mac-a', bWrongTarget), false);
+  assert.equal(revocationsMod.isRevocationPending('evil-target', bWrongTarget), false);
+
+  // 4. Native opt-in mismatch + UnknownOperation on revoke queues on draft.target and never claims revoked.
+  const bNativeUnknown = 'c'.repeat(32);
+  const nativeUnknownCalls = [];
+  await assert.rejects(
+    control.openAndStartControlled({
+      remote: {
+        mutate: async (to, action, args) => {
+          nativeUnknownCalls.push({ to, action, args });
+          if (action === 'control.open') {
+            return { ...baseBinding, binding_id: bNativeUnknown, allow_native_dev: false };
+          }
+          if (action === 'control.revoke') {
+            throw new remoteMod.UnknownOperation('op-rev-native-1', 'control.revoke');
+          }
+          throw Error('must not call ' + action);
+        },
+      },
+      orchestrator: 'tz',
+      orchestratorWorkspace: '/srv/tz',
+      prompt: '开发修复',
+      model: 'sonnet',
+      effort: 'high',
+      draft: { ...draft, allowNativeDev: true },
+    }),
+    (err) => {
+      assert.equal(err instanceof control.UnconfirmedRevocationError, true);
+      assert.equal(err.operationId, 'op-rev-native-1');
+      assert.match(err.message, /原生 Codex/);
+      assert.match(err.message, /撤销尚未确认/);
+      assert.match(err.message, /op-rev-native-1/);
+      assert.doesNotMatch(err.message, /已撤销/);
+      return true;
+    },
+  );
+  assert.deepEqual(
+    nativeUnknownCalls.map((c) => `${c.to}:${c.action}`),
+    ['mac-a:control.open', 'mac-a:control.revoke'],
+  );
+  const nativeStatus = revocationsMod.defaultRevocations.status('mac-a', bNativeUnknown);
+  assert.equal(nativeStatus.pending, true);
+  assert.equal(nativeStatus.operationId, 'op-rev-native-1');
+
+  // 5. UnknownOperation on control.start preserves UnknownOperation without revoking or queueing.
+  const bStartUnknownOp = 'd'.repeat(32);
+  await assert.rejects(
+    control.openAndStartControlled({
+      remote: {
+        mutate: async (_to, action) => {
+          if (action === 'control.open') return { ...baseBinding, binding_id: bStartUnknownOp };
+          if (action === 'control.start') throw new remoteMod.UnknownOperation('op-start-unknown');
+          throw Error('must not call ' + action);
+        },
+      },
+      orchestrator: 'tz',
+      orchestratorWorkspace: '/srv/tz',
+      prompt: '运行测试',
+      model: 'sonnet',
+      effort: 'high',
+      draft,
+    }),
+    (err) => err instanceof remoteMod.UnknownOperation && err.operation_id === 'op-start-unknown',
+  );
+  assert.equal(revocationsMod.isRevocationPending('mac-a', bStartUnknownOp), false);
+
+  // 6. Preexisting binding is never revoked or queued on confirmed control.start failure.
+  const bExisting = 'e'.repeat(32);
+  await assert.rejects(
+    control.openAndStartControlled({
+      remote: {
+        mutate: async (_to, action) => {
+          if (action === 'control.start') throw Error('busy');
+          throw Error('must not call ' + action);
+        },
+      },
+      orchestrator: 'tz',
+      orchestratorWorkspace: '/srv/tz',
+      prompt: '第二轮',
+      model: 'sonnet',
+      effort: 'high',
+      parentJobId: '2'.repeat(32),
+      existingBinding: { ...baseBinding, binding_id: bExisting },
+    }),
+    /busy/,
+  );
+  assert.equal(revocationsMod.isRevocationPending('mac-a', bExisting), false);
+
+  // Clean up queued revocations created by this test.
+  await revocationsMod.defaultRevocations.reconcile({ mutate: async () => ({ revoked: true }) }, [
+    'mac-a',
+  ]);
 });
 
 test('verifyBindingWithCatalog validates live binding, expiry, and server review fingerprint changes', async () => {

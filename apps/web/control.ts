@@ -10,6 +10,7 @@ import type {
   Speed,
   ToolActivity,
 } from '../../packages/protocol/jobs.js';
+import { enqueueRevocation } from './revocations';
 
 export type WebControlMode = 'read-only' | 'ask' | 'server' | 'yolo';
 export type ControlScope = 'workspace' | 'full';
@@ -22,8 +23,6 @@ export type ControlDraft = {
   goal: string;
   allowNativeDev?: boolean;
 };
-
-type BindingWithNativeDev = Binding & { allow_native_dev?: boolean };
 
 export type BindingStatus =
   'verifying' | 'valid' | 'invalid' | 'offline' | 'revoked' | 'revoke_unconfirmed';
@@ -114,7 +113,7 @@ export function bindingSupportsNativeDev(binding: Pick<Binding, 'control_mode'>)
 }
 
 export function bindingAllowsNativeDev(
-  binding?: Pick<Binding, 'control_mode'> & { allow_native_dev?: boolean },
+  binding?: Pick<Binding, 'control_mode' | 'allow_native_dev'>,
 ): boolean {
   return Boolean(binding && bindingSupportsNativeDev(binding) && binding.allow_native_dev === true);
 }
@@ -459,6 +458,90 @@ export async function verifyBindingWithCatalog(
   }
 }
 
+export class UnconfirmedRevocationError extends Error {
+  constructor(
+    message: string,
+    readonly target: string,
+    readonly bindingId: string,
+    readonly operationId?: string,
+  ) {
+    super(message);
+    this.name = 'UnconfirmedRevocationError';
+  }
+}
+
+async function rollbackFreshBinding(
+  remote: Pick<Remote, 'mutate'>,
+  target: string,
+  bindingId: string,
+): Promise<{ revoked: true } | { revoked: false; operationId?: string; detail: string }> {
+  try {
+    await remote.mutate(target, 'control.revoke', { binding_id: bindingId });
+    return { revoked: true };
+  } catch (error) {
+    const operationId = error instanceof UnknownOperation ? error.operation_id : undefined;
+    try {
+      enqueueRevocation(target, bindingId, operationId);
+    } catch {
+      // Never suppress reporting an unconfirmed revocation if queuing fails.
+    }
+    const detail =
+      error instanceof UnknownOperation
+        ? `撤销结果未知（操作 ID：${error.operation_id}）`
+        : error instanceof Error
+          ? error.message
+          : String(error);
+    return { revoked: false, operationId, detail };
+  }
+}
+
+function formatUnconfirmedRollback(reason: string, detail: string): string {
+  return `${reason}；新建绑定撤销尚未确认（${detail}），切勿认为撤销成功，已加入重试队列，待连接恢复后自动重试`;
+}
+
+function incompatibleNewBindingReason(
+  opened: Binding | undefined,
+  expected: {
+    target: string;
+    orchestrator: string;
+    control_mode: Binding['control_mode'];
+    reviewer: Binding['reviewer'];
+    requiresNativeDevReply: boolean;
+    wantNativeDev: boolean;
+    fingerprint?: string;
+  },
+): string | null {
+  if (!opened || typeof opened.binding_id !== 'string' || !opened.binding_id.trim()) {
+    return '目标设备未返回有效的绑定记录';
+  }
+  if (opened.target !== expected.target) {
+    return `目标设备返回了非预期的绑定目标（${opened.target || '空'}）`;
+  }
+  if (opened.orchestrator !== expected.orchestrator) {
+    return `目标设备返回了非预期的调度机标识（${opened.orchestrator || '空'}）`;
+  }
+  if (opened.control_mode !== expected.control_mode || opened.reviewer !== expected.reviewer) {
+    return '目标设备返回的执行模式或审批方式与所选设置不一致';
+  }
+  if (
+    expected.reviewer === 'server' &&
+    expected.fingerprint &&
+    opened.fingerprint &&
+    opened.fingerprint !== expected.fingerprint
+  ) {
+    return '目标设备返回的代审配置指纹与所选不一致';
+  }
+  if (expected.requiresNativeDevReply && opened.allow_native_dev !== expected.wantNativeDev) {
+    if (typeof opened.allow_native_dev !== 'boolean') {
+      return '目标设备未返回有效的原生 Codex 开发权限字段（可能版本过旧或不兼容）';
+    }
+    return expected.wantNativeDev
+      ? '目标设备未确认开启原生 Codex 开发权限'
+      : '目标设备返回的原生 Codex 开发权限与预期不一致';
+  }
+  return null;
+}
+
 export async function openAndStartControlled(params: {
   remote: Pick<Remote, 'mutate'>;
   orchestrator: string;
@@ -488,14 +571,16 @@ export async function openAndStartControlled(params: {
 
   let binding = existingBinding;
   let openedFresh = false;
+  let bindingTarget = existingBinding?.target ?? '';
 
   if (!binding) {
     if (!draft) throw Error('缺少跨设备控制配置');
+    bindingTarget = draft.target;
     const { control_mode, reviewer } = toBindingSpec(draft.mode, draft.scope);
     const goal = defaultGoalFromPrompt(prompt, draft.goal);
-    const requiresNativeDevReply = control_mode === 'workspace' || control_mode === 'full';
+    const requiresNativeDevReply = bindingSupportsNativeDev({ control_mode });
     const wantNativeDev = intendedAllowNativeDev(draft);
-    const opened = await remote.mutate<BindingWithNativeDev>(draft.target, 'control.open', {
+    const opened = await remote.mutate<Binding>(bindingTarget, 'control.open', {
       orchestrator,
       workspace: draft.workspace.trim(),
       control_mode,
@@ -507,20 +592,30 @@ export async function openAndStartControlled(params: {
         ? { fingerprint: reviewService.fingerprint }
         : {}),
     });
-    if (requiresNativeDevReply && opened?.allow_native_dev !== wantNativeDev) {
-      const revokeTarget = opened?.target || draft.target;
-      if (opened?.binding_id && revokeTarget) {
-        await remote
-          .mutate(revokeTarget, 'control.revoke', { binding_id: opened.binding_id })
-          .catch(() => {});
+    const incompatibility = incompatibleNewBindingReason(opened, {
+      target: bindingTarget,
+      orchestrator,
+      control_mode,
+      reviewer,
+      requiresNativeDevReply,
+      wantNativeDev,
+      fingerprint: reviewService?.fingerprint,
+    });
+    if (incompatibility) {
+      const bindingId = typeof opened?.binding_id === 'string' ? opened.binding_id.trim() : '';
+      if (bindingId && bindingTarget) {
+        const rollback = await rollbackFreshBinding(remote, bindingTarget, bindingId);
+        if (!rollback.revoked) {
+          throw new UnconfirmedRevocationError(
+            formatUnconfirmedRollback(`${incompatibility}，已中止启动`, rollback.detail),
+            bindingTarget,
+            bindingId,
+            rollback.operationId,
+          );
+        }
+        throw Error(`${incompatibility}，已撤销本次绑定并中止启动`);
       }
-      throw Error(
-        typeof opened?.allow_native_dev !== 'boolean'
-          ? '目标设备未返回有效的原生 Codex 开发权限字段（可能版本过旧或不兼容），已撤销本次绑定并中止启动'
-          : wantNativeDev
-            ? '目标设备未确认开启原生 Codex 开发权限，已撤销本次绑定并中止启动'
-            : '目标设备返回的原生 Codex 开发权限与预期不一致，已撤销本次绑定并中止启动',
-      );
+      throw Error(`${incompatibility}，已中止启动`);
     }
     binding = opened;
     openedFresh = true;
@@ -528,7 +623,7 @@ export async function openAndStartControlled(params: {
 
   try {
     const job = await remote.mutate<Job>(orchestrator, 'control.start', {
-      target: binding.target,
+      target: bindingTarget,
       binding_id: binding.binding_id,
       prompt,
       model,
@@ -543,9 +638,16 @@ export async function openAndStartControlled(params: {
     // Confirmed control.start failure must revoke a freshly opened binding.
     // UnknownOperation must NOT revoke because start may have succeeded on the orchestrator.
     if (openedFresh && !(error instanceof UnknownOperation)) {
-      await remote
-        .mutate(binding.target, 'control.revoke', { binding_id: binding.binding_id })
-        .catch(() => {});
+      const rollback = await rollbackFreshBinding(remote, bindingTarget, binding.binding_id);
+      if (!rollback.revoked) {
+        const startMessage = error instanceof Error ? error.message : String(error);
+        throw new UnconfirmedRevocationError(
+          formatUnconfirmedRollback(startMessage, rollback.detail),
+          bindingTarget,
+          binding.binding_id,
+          rollback.operationId,
+        );
+      }
     }
     throw error;
   }
