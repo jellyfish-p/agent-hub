@@ -127,3 +127,29 @@ test('Git returns workspace-relative names even for a nested project and address
   assert.match(diff.text, /\+example/);
   assert.doesNotMatch(diff.text, /target/);
 });
+
+test('Git rejects unrelated repository redirects and accepts genuine linked worktrees', async (t) => {
+  const { root, workspace, git, write, query } = repo(t);
+  write('private', 'repository content');
+  git('add', 'private');
+  git('commit', '-qm', 'first');
+  const other = join(root, 'other');
+  mkdirSync(other);
+  const files = new RemoteFiles(root);
+  const binding = { binding_id: 'one', workspace: other, control_mode: 'read-only' };
+  const marker = join(other, '.git');
+  symlinkSync(join(workspace, '.git'), marker);
+  const redirect = () => files.query(binding, 'remote.git', { mode: 'diff' });
+  await assert.rejects(redirect(), /Git metadata/);
+  assert.ok((await head(other)).error);
+  rmSync(marker);
+  writeFileSync(marker, 'gitdir: ../project/.git\n');
+  await assert.rejects(redirect(), /Git metadata/);
+  rmSync(marker);
+  git('worktree', 'add', '-qb', 'linked', other);
+  writeFileSync(join(other, 'private'), 'changed');
+  assert.match((await redirect()).text, /\+changed/);
+  assert.equal((await head(other)).branch, 'linked');
+  git('config', 'core.worktree', other);
+  await assert.rejects(query({}), /Git metadata/);
+});

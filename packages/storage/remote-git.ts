@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
 import { devNull } from 'node:os';
 import { promisify } from 'node:util';
 import { check, atomic, load, directory, validId } from './common.js';
@@ -45,7 +46,44 @@ async function git(workspace: string, ...argv: string[]) {
   return stdout;
 }
 
+// A .git symlink, a copied gitdir file or core.worktree can point Git at
+// a sibling project even when every user-supplied path stays inside cwd.
+// Accept ordinary parent repositories and verified linked worktrees only.
+async function checkTree(workspace: string) {
+  const invalid = 'Git metadata is not linked to this workspace';
+  const [root, dir, ...extra] = (
+    await git(workspace, 'rev-parse', '--show-toplevel', '--absolute-git-dir')
+  )
+    .toString()
+    .trimEnd()
+    .split('\n');
+  check(
+    root &&
+      dir &&
+      !extra.length &&
+      realpathSync(workspace) === workspace &&
+      (workspace === root || workspace.startsWith(root + sep)),
+    invalid,
+  );
+  const marker = join(root, '.git');
+  const stat = lstatSync(marker, { throwIfNoEntry: false });
+  if (stat?.isDirectory()) {
+    check(dir === marker, invalid);
+    return;
+  }
+  const backlink = join(dir, 'gitdir');
+  const info = lstatSync(backlink, { throwIfNoEntry: false });
+  check(
+    stat?.isFile() &&
+      info?.isFile() &&
+      info.size < 8192 &&
+      resolve(dir, readFileSync(backlink, 'utf8').trimEnd()) === marker,
+    invalid,
+  );
+}
+
 async function checkFilters(workspace: string) {
+  await checkTree(workspace);
   // Even status may invoke a "clean" filter while comparing the working tree.
   const keys = await git(workspace, 'config', '--includes', '--name-only', '-z', '--list');
   check(
@@ -132,6 +170,7 @@ async function ref(workspace: string, ...args: string[]) {
 // never prevent the job from starting or change its completion status.
 export async function head(workspace: string): Promise<Head> {
   try {
+    await checkTree(workspace);
     const [commit, branch] = await Promise.all([
       ref(workspace, 'rev-parse', '--verify', '--quiet', 'HEAD'),
       ref(workspace, 'symbolic-ref', '--quiet', 'HEAD'),
