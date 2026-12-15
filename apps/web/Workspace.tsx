@@ -4,6 +4,7 @@ import { usePageNavigation, workspacePath } from './routes';
 import { type Receipt, type Remote } from '../../packages/protocol/remote.js';
 import { JobDisplay } from './JobDisplay';
 import { AgentForm } from './AgentForm';
+import { selectionFor } from './agentSelection';
 import { ControlPanel, type ControlPanelCounts, type ControlPanelTab } from './ControlPanel';
 import {
   canWebApproveJob,
@@ -37,7 +38,7 @@ import {
   type Tab,
   type WorkspaceInfo,
 } from './types';
-import type { FleetStatus } from '../../packages/protocol/jobs.js';
+import { isModelId, type FleetStatus } from '../../packages/protocol/jobs.js';
 import { watch } from './watch';
 import { ShellView, shellState, shellTime } from './ShellView';
 import { DeviceName } from './DeviceName';
@@ -481,18 +482,31 @@ export function Workspace({
     }
   }, [remoteSnapshot, revokingBinding, remote, remoteTargetOnline, toast]);
 
-  const handleReauthorizeBinding = useCallback(
-    (seed: Pick<ControlDraft, 'target' | 'workspace'>) => {
-      select();
-      setControlDraft({
-        ...defaultControlDraft(),
-        target: seed.target,
-        workspace: seed.workspace,
-      });
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [setControlDraft],
-  );
+  function handleReauthorizeBinding(seed: Pick<ControlDraft, 'target' | 'workspace'>) {
+    const claudeSource =
+      selection?.agent === 'claude' ? selection : job?.agent === 'claude' ? job : undefined;
+    const nextSelection =
+      catalog && Object.hasOwn(catalog.agents, 'claude')
+        ? selectionFor(
+            catalog,
+            'claude',
+            claudeSource
+              ? {
+                  model: isModelId(claudeSource.model) ? claudeSource.model : undefined,
+                  effort: claudeSource.effort,
+                  speed: claudeSource.speed,
+                }
+              : undefined,
+          )
+        : undefined;
+    select();
+    if (nextSelection) setSelection(nextSelection);
+    setControlDraft({
+      ...defaultControlDraft(),
+      target: seed.target,
+      workspace: seed.workspace,
+    });
+  }
 
   // Reset lookup and mobile drawer on path changes (including Back/Forward).
   useLayoutEffect(() => {
@@ -608,18 +622,17 @@ export function Workspace({
     visit(next, next === 'terminal' ? shell?.id : job?.id);
   }
   function attach(receipt: Receipt) {
+    const freshKey = freshDraftKey(activeWorkspace, defaultProject);
+    const freshDraft = memory.get(target)?.drafts.get(freshKey);
     if (
       job?.remote_target ||
       job?.binding_id ||
-      (!job && !nativeConv && selection?.agent === 'claude' && controlDraft.target)
+      (!job && !nativeConv && controlDraft.target) ||
+      (job?.kind === 'terminal' && freshDraft?.controlDraft?.target)
     ) {
       return toast('跨设备严格远程模式下不支持添加本机附件');
     }
-    const freshKey = freshDraftKey(activeWorkspace, defaultProject);
-    const files =
-      job?.kind === 'terminal'
-        ? (memory.get(target)?.drafts.get(freshKey)?.attachments ?? [])
-        : attachments;
+    const files = job?.kind === 'terminal' ? (freshDraft?.attachments ?? []) : attachments;
     if (files.length >= 8) return toast('每次最多 8 个附件');
     if (job?.kind === 'terminal') select();
     else switchTab('agent');

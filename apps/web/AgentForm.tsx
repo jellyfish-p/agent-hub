@@ -169,8 +169,11 @@ export function AgentForm({
   const boundSnapshot = job?.remote_target;
   const bound = Boolean(boundSnapshot);
   const boundChild = Boolean(job?.binding_id && !boundSnapshot);
-  const isFreshClaude = !job && !nativeConv && selection.agent === 'claude';
-  const remoteControlActive = bound || (isFreshClaude && Boolean(controlDraft.target));
+  const freshRemoteIntent = !job && !nativeConv && Boolean(controlDraft.target);
+  const claudeAvailable = Boolean(catalog && Object.hasOwn(catalog.agents, 'claude'));
+  const remoteClaudeBlocked =
+    freshRemoteIntent && (selection.agent !== 'claude' || (Boolean(catalog) && !claudeAvailable));
+  const remoteControlActive = bound || freshRemoteIntent;
   const strictNoFiles = remoteControlActive || boundChild;
   const controlBarVisible =
     !nativeConv &&
@@ -411,6 +414,14 @@ export function AgentForm({
     prompt,
   ]);
   const controlBlockedReason = !controlValidation.ok ? controlValidation.reason : '';
+  const remoteTargetLabel = remoteTargetDevice?.alias || remoteTargetName;
+  const remoteClaudeBlockedReason = !remoteClaudeBlocked
+    ? ''
+    : claudeAvailable
+      ? `跨设备控制目标「${remoteTargetLabel}」仅支持由 Claude 发起，当前所选为 ${
+          selection.agent ? harnessName(selection.agent) : '非 Claude 客户端'
+        }，不会自动回退为单机任务。请重新选择 Claude，或显式切回单机派单。`
+      : `跨设备控制目标「${remoteTargetLabel}」仅支持由 Claude 发起，当前调度机未检测到可用 Claude，不会自动回退为单机任务。请恢复 Claude 可用状态，或显式切回单机派单。`;
   const boundChildBlockedReason = boundChild
     ? attachments.length > 0
       ? '跨设备绑定子任务不支持上传本机附件，请先移除附件后再发送'
@@ -457,7 +468,7 @@ export function AgentForm({
   const valid =
     isCommand ||
     (remoteControlActive
-      ? controlModelReady && (!job || (done && job.agent === 'claude'))
+      ? !remoteClaudeBlocked && controlModelReady && (!job || (done && job.agent === 'claude'))
       : boundChild
         ? boundChildCanResume
         : ready &&
@@ -467,6 +478,7 @@ export function AgentForm({
               : !job || (done && job.agent === agent))));
   const enabled =
     !blockReason &&
+    !remoteClaudeBlocked &&
     !controlBlockedReason &&
     !boundChildBlockedReason &&
     !waiting &&
@@ -511,6 +523,10 @@ export function AgentForm({
   }
 
   async function runControlledSubmit() {
+    if (remoteClaudeBlocked) {
+      toast.error(remoteClaudeBlockedReason);
+      return;
+    }
     if (!prompt.trim()) return toast('请输入任务内容');
     const check = validateControlStart({
       orchestratorCatalog: catalog,
@@ -591,6 +607,10 @@ export function AgentForm({
 
   async function submit() {
     if (!enabled) return;
+    if (remoteClaudeBlocked) {
+      toast.error(remoteClaudeBlockedReason);
+      return;
+    }
     if (remoteControlActive) {
       if (!prompt.trim()) return toast('请输入任务内容');
       if (
@@ -917,6 +937,43 @@ export function AgentForm({
           </Button>
         </div>
       )}
+      {remoteClaudeBlocked && (
+        <div
+          id="remoteClaudeGuardBanner"
+          data-remote-claude-blocked="true"
+          role="alert"
+          className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-2xl border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive"
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 wrap-anywhere">{remoteClaudeBlockedReason}</span>
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {claudeAvailable && (
+              <Button
+                type="button"
+                id="restoreClaudeForRemote"
+                variant="outline"
+                size="xs"
+                className="h-7 rounded-lg text-xs"
+                onClick={() => setSelection(selectionFor(catalog, 'claude'))}
+              >
+                重新选择 Claude
+              </Button>
+            )}
+            <Button
+              type="button"
+              id="switchToLocalForRemote"
+              variant="outline"
+              size="xs"
+              className="h-7 rounded-lg text-xs"
+              onClick={() => setControlDraft(defaultControlDraft())}
+            >
+              切回单机派单
+            </Button>
+          </div>
+        </div>
+      )}
       {strictNoFiles && (attachments.length > 0 || hasLeadingMention) && (
         <div
           id="remoteStrictGuardBanner"
@@ -1217,9 +1274,6 @@ export function AgentForm({
                     catalog={activeCatalog?.agents}
                     disabled={harnessLocked}
                     onChange={(value) => {
-                      if (!bound && value !== 'claude' && controlDraft.target) {
-                        setControlDraft(defaultControlDraft());
-                      }
                       updateSelection(selectionFor(activeCatalog, value));
                     }}
                   />
@@ -1275,7 +1329,7 @@ export function AgentForm({
           </InputGroupAddon>
         </InputGroup>
       </div>
-      {!bound && remoteControlActive && (
+      {!bound && remoteControlActive && !remoteClaudeBlocked && (
         <ModeConfirmDialog
           open={confirmOpen}
           onOpenChange={setConfirmOpen}

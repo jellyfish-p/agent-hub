@@ -807,6 +807,106 @@ test('AgentForm forbids local file uploads and @ reroutes in remote control mode
   assert.doesNotMatch(legacyHtml, /data-strict-remote-pill="true"/);
 });
 
+test('AgentForm preserves remote intent and blocks local dispatch, attachments, and direct @ for non-Claude or missing-Claude fresh drafts', () => {
+  const session = {
+    remote: { cfg: { name: 'web-desktop' }, peer: async () => ({}), mutate: async () => ({}) },
+    target: 'tz',
+    available: true,
+    toast: () => {},
+  };
+  const dualCatalog = {
+    ...makeFleetValue().catalog('tz'),
+    agents: {
+      claude: { models: ['sonnet'], efforts: ['high'], strict_remote: true },
+      codex: { models: ['gpt-5'], efforts: ['high'], permission_modes: ['ask'] },
+    },
+  };
+
+  // 1. Fresh draft restored with Codex while controlDraft.target is set (even with leading @mac-a)
+  const staleCodexHtml = renderWithFleet(
+    React.createElement(AgentForm, {
+      session,
+      hidden: false,
+      catalog: dualCatalog,
+      selection: { agent: 'codex', model: 'gpt-5', effort: 'high', permission: 'ask' },
+      setSelection: () => {},
+      attachments: [],
+      setAttachments: () => {},
+      prompt: '@mac-a 检查代码',
+      setPrompt: () => {},
+      mentionMode: 'auto',
+      setMentionMode: () => {},
+      setDirectPick: () => {},
+      controlDraft: {
+        target: 'mac-a',
+        workspace: '/Users/dev/project',
+        mode: 'ask',
+        scope: 'workspace',
+        goal: '',
+      },
+      setControlDraft: () => {},
+      guard: () => () => true,
+      select: () => {},
+      clearDraft: () => {},
+    }),
+    { catalogs: { tz: dualCatalog } },
+  );
+  assert.match(staleCodexHtml, /id="remoteClaudeGuardBanner"/);
+  assert.match(staleCodexHtml, /data-remote-claude-blocked="true"/);
+  assert.match(staleCodexHtml, /不会自动回退为单机任务/);
+  assert.match(staleCodexHtml, /id="restoreClaudeForRemote"/);
+  assert.match(staleCodexHtml, /重新选择 Claude/);
+  assert.match(staleCodexHtml, /id="switchToLocalForRemote"/);
+  assert.match(staleCodexHtml, /切回单机派单/);
+  assert.match(staleCodexHtml, /id="remoteStrictGuardBanner"/);
+  assert.match(staleCodexHtml, /data-strict-remote-pill="true"/);
+  assert.match(staleCodexHtml, /id="attachments"[^>]*disabled=""/);
+  assert.match(staleCodexHtml, /id="delegate"[^>]*disabled=""/);
+  assert.doesNotMatch(staleCodexHtml, /aria-label="直达 工作站"/);
+
+  // 2. Catalog refresh removes Claude from orchestrator while remote target draft remains
+  const noClaudeCatalog = {
+    ...makeFleetValue().catalog('tz'),
+    agents: {
+      codex: { models: ['gpt-5'], efforts: ['high'], permission_modes: ['ask'] },
+    },
+  };
+  const missingClaudeHtml = renderWithFleet(
+    React.createElement(AgentForm, {
+      session,
+      hidden: false,
+      catalog: noClaudeCatalog,
+      selection: { agent: 'codex', model: 'gpt-5', effort: 'high', permission: 'ask' },
+      setSelection: () => {},
+      attachments: [],
+      setAttachments: () => {},
+      prompt: '检查代码',
+      setPrompt: () => {},
+      mentionMode: 'auto',
+      setMentionMode: () => {},
+      setDirectPick: () => {},
+      controlDraft: {
+        target: 'mac-a',
+        workspace: '/Users/dev/project',
+        mode: 'ask',
+        scope: 'workspace',
+        goal: '',
+      },
+      setControlDraft: () => {},
+      guard: () => () => true,
+      select: () => {},
+      clearDraft: () => {},
+    }),
+    { catalogs: { tz: noClaudeCatalog } },
+  );
+  assert.match(missingClaudeHtml, /id="remoteClaudeGuardBanner"/);
+  assert.match(missingClaudeHtml, /未检测到可用 Claude/);
+  assert.doesNotMatch(missingClaudeHtml, /id="restoreClaudeForRemote"/);
+  assert.match(missingClaudeHtml, /id="switchToLocalForRemote"/);
+  assert.match(missingClaudeHtml, /id="attachments"[^>]*disabled=""/);
+  assert.match(missingClaudeHtml, /id="delegate"[^>]*disabled=""/);
+});
+
 test('JobDisplay surfaces inline pending remote approvals, activity pill, and child review/reviewing badges', () => {
   const session = {
     remote: { cfg: { name: 'web-phone' }, peer: async () => ({}), mutate: async () => ({}) },
