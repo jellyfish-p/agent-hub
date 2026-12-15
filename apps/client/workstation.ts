@@ -243,13 +243,34 @@ export class Workstation {
           ),
           'This session is already running. Use agent_steer.',
         );
+      const prior = prev ?? (linked ? this.jobs.status(linked.id) : null);
+      check(!prior?.binding_id && !prior?.remote_target, 'Bound conversation requires control context');
       const [model, effort, speed] = resolve(agent, entry, args, prev);
       const modes: string[] = entry.permission_modes ?? [];
       check(web || args.permission === undefined, 'Only the Web console can select permissions');
       if (web && agent === 'codex') check(modes.length, '无法确认 Codex 权限，请刷新设备后重试');
-      const permission = web
-        ? (args.permission ?? prev?.permission ?? initialPermission(modes))
-        : undefined;
+      let permission = web
+        ? (args.permission ?? prior?.permission ?? initialPermission(modes))
+        : prior?.permission;
+      if (
+        agent === 'codex' &&
+        (args.review === true ||
+          prior?.permission === 'read-only' ||
+          (args.native_session !== undefined && !prior?.permission))
+      ) {
+        check(
+          entry.supports_steer && modes.includes('read-only'),
+          'Cannot verify read-only Codex sandbox',
+        );
+        check(
+          args.permission === undefined || args.permission === 'read-only',
+          'Start a new task to change review permissions',
+        );
+        permission = 'read-only';
+        status.review = true;
+      }
+      if (args.review === true)
+        check(agent === 'codex' && !parent && !session, 'Review requires a fresh Codex task');
       if (web && modes.length) check(permission, '请先选择权限模式');
       if (permission !== undefined)
         check(typeof permission === 'string' && modes.includes(permission), '该设备不支持所选权限模式');
@@ -444,6 +465,10 @@ export class Workstation {
         check(web, 'Web login required');
         return this.files.exportTemp(args.id, args.offset);
       case 'agent.start':
+        check(
+          args.remote_target === undefined && args.binding_id === undefined,
+          'Use control.start for bound tasks',
+        );
         if (args.native_session !== undefined) {
           check(web, 'Web login required');
           check(args.parent == null, 'Cannot combine parent and native session');

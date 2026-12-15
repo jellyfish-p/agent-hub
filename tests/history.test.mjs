@@ -50,7 +50,7 @@ else if(args[1]==='export'){
       supports_steer: steer,
       permission_modes:
         agent === 'codex'
-          ? ['ask']
+          ? ['ask', 'read-only']
           : agent === 'agy'
             ? ['deny']
             : agent === 'claude'
@@ -161,7 +161,7 @@ test('native Codex and agy list, replay only public text, validate the workspace
     assert.equal(follow.status.session_root, turn.status.session_root);
     const hub = await web('conversation.list', { source: 'hub' });
     assert.equal(hub.items.find((item) => item.id === follow.status.id).turns, 2);
-    if (source === 'codex') assert.equal(turn.result, session + ' ' + root + ' ask');
+    if (source === 'codex') assert.equal(turn.result, session + ' ' + root + ' read-only');
     else assert.match(readFileSync(join(root, 'requests'), 'utf8'), /"method":"session\/load"/);
   }
   await assert.rejects(web('conversation.list', { source: 'ollama' }), /不支持/);
@@ -305,4 +305,23 @@ test('accepted steering is recorded once with the full message, rejected input s
   } finally {
     if (host.jobs.active().length) await web('job.stop', { id }).catch(() => {});
   }
+});
+
+test('read-only review cannot silently resume as a full-access MCP job or via raw native history', async (t) => {
+  const { host, run, web } = fixture(t);
+  const first = await run({ agent: 'codex', review: true });
+  assert.equal(first.status.permission, 'read-only');
+  await assert.rejects(
+    web('agent.start', { parent: first.status.id, prompt: 'change', permission: 'ask' }),
+    /new task/,
+  );
+  const next = await host.route('tz', 'agent.start', { parent: first.status.id, prompt: '当前权限' });
+  assert.equal(next.permission, 'read-only');
+  for (let i = 0; i < 250; i++) {
+    const job = host.jobs.status(next.id);
+    if (job.state === 'done') return assert.match(host.jobs.result(next.id), /read-only$/);
+    if (job.state === 'failed') assert.fail(job.error);
+    await sleep(30);
+  }
+  assert.fail('resume did not finish');
 });
