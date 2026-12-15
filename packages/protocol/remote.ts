@@ -22,7 +22,7 @@ async function metadata(name: string, bytes: Uint8Array): Promise<Metadata> {
   return { name, size: bytes.length, sha256: await digest(bytes) };
 }
 
-async function download(meta: Metadata, getChunk: (index: number) => Promise<Uint8Array>) {
+export async function download(meta: Metadata, getChunk: (index: number) => Promise<Uint8Array>) {
   checkSize(meta.size);
   const data = new Uint8Array(meta.size);
   for (let index = 0; index * CHUNK < meta.size; index++) {
@@ -33,6 +33,13 @@ async function download(meta: Metadata, getChunk: (index: number) => Promise<Uin
   }
   if ((await digest(data)) !== meta.sha256) throw Error('File SHA-256 mismatch');
   return data;
+}
+
+class PeerError extends Error {}
+export class UnknownOperation extends Error {
+  constructor(readonly operation_id: string) {
+    super('结果未知，请先查验操作 ' + operation_id);
+  }
 }
 
 /** Shared controller for browser and MCP. The transport owns timeouts and reconnects. */
@@ -48,10 +55,33 @@ export class Remote {
     if (!Object.hasOwn(this.cfg.peers, to) || !key) throw Error('Unpaired device');
     const label = [API, this.cfg.name, to, rid].join('|');
     const data = await pack(key, label, { action, args, time: Math.floor(Date.now() / 1000) });
+    if (data.length > 1000000) throw new PeerError('Request too large. Use chunked transfer');
     const raw = await this.request('peer', { to, data }, rid);
     const result = await unpack<{ value: T; error?: string }>(key, label + '|reply', raw);
-    if (result.error) throw Error(result.error);
+    if (result.error) throw new PeerError(result.error);
     return result.value;
+  }
+
+  // Transport failures are ambiguous. Look up the original request, never reissue it.
+  async mutate<T = any>(to: string, action: string, args: object = {}): Promise<T> {
+    const params = { operation_id: id(), ...args };
+    try {
+      return await this.peer<T>(to, action, params);
+    } catch (err) {
+      if (err instanceof PeerError) throw err;
+      const receipt = await this.peer(to, 'control.operation.get', {
+        action,
+        operation_id: params.operation_id,
+      }).catch(() => null);
+      if (
+        !receipt ||
+        receipt.operation_id !== params.operation_id ||
+        ['interrupted', 'unknown', 'processing'].includes(receipt.status)
+      )
+        throw new UnknownOperation(params.operation_id);
+      if (receipt.error) throw new PeerError(receipt.error);
+      return receipt;
+    }
   }
 
   async send(to: string, name: string, bytes: Uint8Array, progress?: Progress): Promise<Receipt> {

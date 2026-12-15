@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import test from 'node:test';
+import { Operations } from '../dist/packages/storage/operations.js';
+import { id } from '../dist/packages/protocol/index.js';
+import { Remote, UnknownOperation } from '../dist/packages/protocol/remote.js';
+
+test('lost acknowledgements query the original receiver without replaying mutations', async (t) => {
+  const state = mkdtempSync(join(tmpdir(), 'hub-receipts-'));
+  const db = new Operations(state, 'relay');
+  t.after(() => {
+    db.close();
+    rmSync(state, { recursive: true, force: true });
+  });
+  const remote = new Remote({}, () => {});
+  let actions = 0;
+  remote.peer = async (to, action, args) => {
+    assert.equal(to, 'mac');
+    if (action === 'control.operation.get') return db.get({ actor: 'web', ...args });
+    await db.run('web', action, args, async () => ({ count: ++actions }));
+    throw Error('dropped');
+  };
+  for (const action of ['control.open', 'control.start', 'remote.exec', 'remote.write']) {
+    const operation_id = id();
+    const result = await remote.mutate('mac', action, { path: 'a', operation_id });
+    assert.equal(result.operation_id, operation_id);
+    assert.deepEqual(await remote.mutate('mac', action, { operation_id, path: 'a' }), result);
+    await assert.rejects(
+      db.run('web', action, { operation_id, path: 'b' }, async () => ({})),
+      /conflict/,
+    );
+  }
+  assert.equal(actions, 4);
+  remote.peer = async () => {
+    throw Error('offline');
+  };
+  await assert.rejects(remote.mutate('mac', 'control.start'), UnknownOperation);
+  const op = { actor: 'tz', action: 'remote.edit', operation_id: id() };
+  await db.run('tz', op.action, op, async () => ({ status: 'pending' }));
+  db.recover();
+  assert.equal(db.get(op).status, 'interrupted');
+  assert.throws(() => db.get({ ...op, actor: 'other' }));
+});

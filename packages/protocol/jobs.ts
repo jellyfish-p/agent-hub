@@ -9,6 +9,7 @@ export type Device = { name: string; online: boolean; os: string; alias: string 
 export const speeds = ['standard', 'fast', 'ultrafast'] as const;
 export type Speed = (typeof speeds)[number];
 export type Agent = {
+  strict_remote?: boolean;
   models: string[];
   permission_modes?: string[];
   permission_prompt?: boolean;
@@ -104,7 +105,37 @@ export type ConversationPage = {
   effort?: string;
 };
 
+export type ReviewService = { model: string; provider: string; fingerprint: string };
+export type ControlCapabilities = {
+  enabled: boolean;
+  strict_remote: boolean;
+  allow_yolo: boolean;
+  system_user: string;
+  workspace_roots: string[];
+  workspace_exec: false;
+  review_v1?: ReviewService;
+};
+export type Binding = {
+  binding_id: string;
+  orchestrator: string;
+  target: string;
+  workspace: string;
+  system_user: string;
+  control_mode: 'read-only' | 'workspace' | 'full' | 'yolo';
+  reviewer: 'none' | 'user' | 'server';
+  fingerprint?: string;
+  goal: string;
+  expires_at: number;
+};
+export type ToolActivity = {
+  tool_use_id: string;
+  tool: string;
+  state: 'running' | 'done' | 'failed' | 'unknown';
+  at: number;
+};
 export type Catalog = {
+  control_v1?: ControlCapabilities;
+  binding?: Binding;
   workspace_history?: boolean;
   project: string;
   commands: string[];
@@ -148,6 +179,13 @@ export function usagePeriods(today = new Date()): UsagePeriod[] {
 }
 
 export type Job = {
+  binding_id?: string;
+  remote_target?: Binding;
+  parent_orchestrator?: { device: string; job_id: string };
+  reviewing?: boolean;
+  review?: boolean;
+  activity?: ToolActivity[];
+  run_limit_exceeded?: boolean;
   workspace?: string;
   native_session?: string;
   usage?: TokenUsage;
