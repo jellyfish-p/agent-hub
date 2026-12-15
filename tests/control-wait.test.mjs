@@ -57,3 +57,23 @@ test('wait deadline also covers a stalled first read and any skips failed device
   assert.equal(result[0].error, 'offline');
   assert.equal(result[1].page.status.state, 'done');
 });
+test('zero timeout gets a snapshot of each job and preserves the first output while long polling', async () => {
+  const read = async (job) => {
+    await new Promise((r) => setTimeout(r, 5));
+    return { offset: job.offset + 1, output: 'a', status: { state: 'running', version: 'a' } };
+  };
+  const rows = await waitMany(jobs, 'all', 0, read, signal);
+  assert(rows.every((row) => row.page?.output === 'a'));
+  const [result] = await waitMany(
+    [jobs[0]],
+    'any',
+    1,
+    async (job, args) =>
+      args.version ? { offset: 2, output: 'b', status: { state: 'done' } } : read(job),
+    signal,
+  );
+  assert.equal(result.page.output, 'a');
+  assert.equal(result.page.more, true);
+  assert.equal(result.page.offset, 1);
+  assert.equal(result.page.status.state, 'done');
+});

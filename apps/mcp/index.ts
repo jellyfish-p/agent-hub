@@ -280,15 +280,18 @@ export async function mcp(config: Profile) {
     },
     async ({ jobs, mode, timeout_sec }, ctx) => {
       const snapshot = await devices();
-      const refs = jobs.map((ref: { device: string; id: string; offset?: number }) => ({
-        ...ref,
-        device: resolveDevice(snapshot, ref.device).name,
-      }));
+      const refs = jobs.map((ref: { device: string; id: string; offset?: number }) => {
+        try {
+          return { ...ref, device: resolveDevice(snapshot, ref.device).name };
+        } catch {
+          return ref;
+        }
+      });
       return waitMany(
         refs,
         mode,
         timeout_sec,
-        (job, args) => c.peer<JobPage>(job.device, 'agent.get', args),
+        (job, args) => c.peer<JobPage>(onlineDevice(snapshot, job.device), 'agent.get', args),
         ctx.signal,
       );
     },

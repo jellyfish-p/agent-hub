@@ -215,16 +215,13 @@ function reader(action: string) {
 async function wait(action: string, id: string, offset: number, seconds: number, signal: AbortSignal) {
   const [row] = await waitMany([{ device: target, id, offset }], 'all', seconds, reader(action), signal);
   if (row.error) throw Error(row.error);
-  const page = row.page!;
-  return page.offset - Buffer.byteLength(page.output) === offset || page.truncated
-    ? page
-    : call(action, { id, offset });
+  return row.page!;
 }
 tool(
   'agent_wait_many',
   'Wait for any or all Codex tasks. A manual approval ends the wait.',
   {
-    jobs: z.array(z.object(read)).min(1).max(12),
+    jobs: z.array(z.strictObject(read)).min(1).max(12),
     mode: z.enum(['any', 'all']).optional(),
     timeout_sec,
   },

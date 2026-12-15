@@ -31,7 +31,7 @@ export async function waitMany(
           if (!row.page && !row.error) row.error = 'Wait timed out, status unknown';
         finish();
       },
-      Math.max(0, deadline - Date.now()),
+      seconds === 0 ? 12000 : Math.max(0, deadline - Date.now()),
     );
     function finish() {
       clearTimeout(timer);
@@ -56,16 +56,33 @@ export async function waitMany(
             ...(version && { version, wait_ms: Math.max(0, Math.min(12000, deadline - Date.now())) }),
           });
           if (stopped) return;
-          row.page = page;
+          // Keep the first readable page for the requested offset while
+          // continuing to advance the watch cursor and refresh status.
+          const first = row.page;
+          row.page = first?.output
+            ? {
+                ...page,
+                output: first.output,
+                offset: first.offset,
+                truncated: first.truncated,
+                more: first.more || page.offset > first.offset,
+              }
+            : page;
           row.offset = page.offset;
-          if (page.status.approval_id || Date.now() >= deadline) return finish();
+          if (page.status.approval_id) return finish();
+          if (seconds === 0) break;
+          if (Date.now() >= deadline) return finish();
           if (!active(page.status.state)) break;
           version = page.status.version;
         }
       } catch (error) {
         if (!stopped) row.error = errorText(error);
       }
-      if (!stopped && (--remaining === 0 || (mode === 'any' && !row.error))) finish();
+      if (
+        !stopped &&
+        (--remaining === 0 || (mode === 'any' && row.page && !active(row.page.status.state)))
+      )
+        finish();
     }
     for (const i of jobs.keys()) void watch(i);
     if (!jobs.length) finish();
