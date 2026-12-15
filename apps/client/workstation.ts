@@ -620,6 +620,9 @@ export class Workstation {
       }
     }
     switch (action) {
+      case 'job.activity':
+        check(web && this.jobs.status(args.id).remote_target, 'Bound Web conversation required');
+        return this.jobs.activity(args.id, args.cursor);
       case 'workspace.list':
         check(web, 'Web login required');
         return this.history.workspaces(actor, args.discover === true);
