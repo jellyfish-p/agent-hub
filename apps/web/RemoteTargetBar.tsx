@@ -1139,25 +1139,28 @@ export function ModeConfirmDetails({
   const scopeLabel = controlScopeLabel(actualControlMode);
 
   return (
-    <div className="space-y-2.5 text-left text-xs leading-5 text-muted-foreground">
-      <div className="rounded-xl border border-border/80 bg-muted/40 p-2.5 text-foreground">
-        <div className="grid grid-cols-[5.5rem_1fr] gap-y-1">
+    <div className="min-h-0 min-w-0 w-full flex-auto space-y-2.5 overflow-y-auto overscroll-contain text-left text-xs leading-5 wrap-anywhere text-muted-foreground">
+      <div className="min-w-0 rounded-xl border border-border/80 bg-muted/40 p-2.5 text-foreground">
+        <div className="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-2 gap-y-1">
           <span className="text-muted-foreground">目标设备</span>
-          <span className="font-medium wrap-anywhere">{targetLabel}</span>
+          <span className="min-w-0 font-medium wrap-anywhere">{targetLabel}</span>
           {isYolo && (
             <>
               <span className="text-muted-foreground">系统用户</span>
-              <code className="font-mono font-semibold text-destructive">
+              <code className="min-w-0 font-mono font-semibold wrap-anywhere text-destructive">
                 {caps?.system_user || '当前系统用户'}
               </code>
             </>
           )}
           <span className="text-muted-foreground">{isYolo ? '初始目录' : '目标工作区'}</span>
-          <code className="font-mono wrap-anywhere">{draft.workspace}</code>
+          <code className="min-w-0 font-mono wrap-anywhere">{draft.workspace}</code>
           <span className="text-muted-foreground">访问范围</span>
           <span
             data-confirm-scope={actualControlMode}
-            className={cn('font-medium wrap-anywhere', (isYolo || isFullScope) && 'text-destructive')}
+            className={cn(
+              'min-w-0 font-medium wrap-anywhere',
+              (isYolo || isFullScope) && 'text-destructive',
+            )}
           >
             {scopeLabel}
           </span>
@@ -1167,7 +1170,7 @@ export function ModeConfirmDetails({
               <span
                 data-confirm-native-dev={isNativeDev ? 'true' : 'false'}
                 className={cn(
-                  'font-medium wrap-anywhere',
+                  'min-w-0 font-medium wrap-anywhere',
                   isNativeDev ? 'text-amber-800' : 'text-foreground',
                 )}
               >
@@ -1178,15 +1181,17 @@ export function ModeConfirmDetails({
             </>
           )}
           <span className="text-muted-foreground">任务目标</span>
-          <span className="wrap-anywhere">{effectiveGoal}</span>
+          <span className="min-w-0 wrap-anywhere">{effectiveGoal}</span>
           {isServer && review && (
             <>
               <span className="text-muted-foreground">代审模型</span>
-              <span className="font-mono wrap-anywhere">
+              <span className="min-w-0 font-mono wrap-anywhere">
                 {review.model}（{review.provider}）
               </span>
               <span className="text-muted-foreground">配置指纹</span>
-              <code className="font-mono text-[11px]">{review.fingerprint.slice(0, 16)}</code>
+              <code className="min-w-0 font-mono text-[11px] wrap-anywhere">
+                {review.fingerprint.slice(0, 16)}
+              </code>
             </>
           )}
         </div>
@@ -1207,9 +1212,9 @@ export function ModeConfirmDetails({
               id="confirmYoloAck"
               checked={ackYolo}
               onCheckedChange={(v) => onAckYoloChange?.(v === true)}
-              className="mt-0.5"
+              className="mt-0.5 shrink-0"
             />
-            <span>
+            <span className="min-w-0 wrap-anywhere">
               我确认在 {targetLabel} 以系统用户{' '}
               <code className="font-mono font-semibold">{caps?.system_user || '当前用户'}</code> 开启
               YOLO
@@ -1300,15 +1305,18 @@ export function ModeConfirmDialog({
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent id="modeConfirmDialog" className="max-w-[calc(100vw-24px)] sm:max-w-md">
-        <AlertDialogHeader>
-          <AlertDialogTitle className="flex items-center gap-2">
+      <AlertDialogContent
+        id="modeConfirmDialog"
+        className="flex max-h-[calc(100dvh-24px)] max-w-[calc(100vw-24px)] flex-col overflow-hidden data-[size=default]:max-w-[calc(100vw-24px)] sm:max-w-md data-[size=default]:sm:max-w-md"
+      >
+        <AlertDialogHeader className="flex min-h-0 min-w-0 flex-auto flex-col text-left">
+          <AlertDialogTitle className="flex w-full shrink-0 items-center gap-2 wrap-anywhere">
             {isYolo ? (
-              <ShieldAlert className="size-5 text-destructive" aria-hidden="true" />
+              <ShieldAlert className="size-5 shrink-0 text-destructive" aria-hidden="true" />
             ) : isServer ? (
-              <ShieldCheck className="size-5 text-primary" aria-hidden="true" />
+              <ShieldCheck className="size-5 shrink-0 text-primary" aria-hidden="true" />
             ) : (
-              <Shield className="size-5 text-accent-foreground" aria-hidden="true" />
+              <Shield className="size-5 shrink-0 text-accent-foreground" aria-hidden="true" />
             )}
             <span>{modeConfirmTitle(draft)}</span>
           </AlertDialogTitle>
@@ -1323,7 +1331,7 @@ export function ModeConfirmDialog({
             />
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogFooter>
+        <AlertDialogFooter className="shrink-0">
           <AlertDialogCancel>取消</AlertDialogCancel>
           <AlertDialogAction
             id="confirmControlModeButton"
@@ -1363,14 +1371,17 @@ export function RevokeBindingDialog({
 }: RevokeProps) {
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent id="revokeBindingDialog" className="max-w-[calc(100vw-24px)] sm:max-w-sm">
-        <AlertDialogHeader>
-          <AlertDialogTitle>解除跨设备绑定？</AlertDialogTitle>
+      <AlertDialogContent
+        id="revokeBindingDialog"
+        className="flex max-h-[calc(100dvh-24px)] max-w-[calc(100vw-24px)] flex-col overflow-hidden data-[size=default]:max-w-[calc(100vw-24px)] sm:max-w-sm data-[size=default]:sm:max-w-sm"
+      >
+        <AlertDialogHeader className="flex min-h-0 min-w-0 flex-auto flex-col text-left">
+          <AlertDialogTitle className="w-full shrink-0 wrap-anywhere">解除跨设备绑定？</AlertDialogTitle>
           <AlertDialogDescription asChild>
-            <div className="space-y-2 text-left text-xs leading-5 text-muted-foreground">
+            <div className="min-h-0 min-w-0 w-full flex-auto space-y-2 overflow-y-auto overscroll-contain text-left text-xs leading-5 wrap-anywhere text-muted-foreground">
               <p>
                 解除 <span className="font-medium text-foreground">{targetLabel}</span>（
-                <code className="font-mono">{binding.workspace}</code>
+                <code className="font-mono wrap-anywhere">{binding.workspace}</code>
                 ）的绑定后，将停止接受新操作并取消尚未处理的待审项。
               </p>
               <p>已经启动的命令或子任务不会被自动终止，仍可在联动面板中查看日志并单独停止。</p>
@@ -1382,7 +1393,7 @@ export function RevokeBindingDialog({
             </div>
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogFooter>
+        <AlertDialogFooter className="shrink-0">
           <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
           <AlertDialogAction
             id="confirmRevokeButton"
