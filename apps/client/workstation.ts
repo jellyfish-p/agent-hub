@@ -343,7 +343,7 @@ export class Workstation {
       if (
         agent === 'codex' &&
         (args.review === true ||
-          priorMode === 'read-only' ||
+          prior?.review ||
           ((prior || args.native_session !== undefined) && !priorMode))
       ) {
         check(
