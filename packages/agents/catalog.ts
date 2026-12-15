@@ -11,6 +11,7 @@ import {
   type Speed,
 } from '../protocol/jobs.js';
 import { listCodexModels } from './codex.js';
+import { strictFlags } from './strictRemote.js';
 import { claudeModes } from './nativePermissions.js';
 import { cliModes } from './cliPermissions.js';
 import { check, type Fields } from './runtime.js';
@@ -146,9 +147,11 @@ export function claudeOptions(help: string, models: string[], version: string) {
         modelSpeeds.set(model, ['standard', 'fast']);
     }
   }
+  const permission_modes = claudeModes(help, steer);
   return {
     streaming,
-    permission_modes: claudeModes(help, steer),
+    strict_remote: steer && permission_modes.includes('default') && strictFlags(help),
+    permission_modes,
     permission_prompt: steer && help.includes('--permission-prompt-tool'),
     efforts,
     model_speeds: Object.fromEntries(modelSpeeds),

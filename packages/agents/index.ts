@@ -16,6 +16,7 @@ import {
 } from './runtime.js';
 import { readStream } from './stream.js';
 import { AgentUsage } from './usage.js';
+import { strictClaudeArgs } from './strictRemote.js';
 import { claudePermissionArgs } from './nativePermissions.js';
 import { cliPermissionArgs } from './cliPermissions.js';
 
@@ -51,7 +52,8 @@ function invocation(s: AgentSpec) {
       break;
     case 'claude':
       args.push('-p', '--output-format', format, ...claudePermissionArgs(s));
-      if (s.speed) args.push('--settings', JSON.stringify({ fastMode: s.speed === 'fast' }));
+      if (s.remote_mcp || s.strict_remote || s.binding_id) args.push(...strictClaudeArgs(s));
+      else if (s.speed) args.push('--settings', JSON.stringify({ fastMode: s.speed === 'fast' }));
       if (s.effort) args.push('--effort', s.effort);
       if (s.session) args.push('--resume', s.session);
       if (format === 'stream-json') args.push('--verbose', '--include-partial-messages');

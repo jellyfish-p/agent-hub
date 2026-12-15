@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { check } from '../storage/common.js';
 import { bounded } from '../storage/files.js';
+import type { RemoteMcp } from './strictRemote.js';
 import type { Speed } from '../protocol/jobs.js';
 import type { Readable, Writable } from 'node:stream';
 
@@ -19,6 +20,9 @@ export interface AgentSpec {
   legacy_fast?: boolean;
   permission?: string;
   permission_prompt?: boolean;
+  strict_remote?: boolean;
+  remote_mcp?: RemoteMcp;
+  binding_id?: string;
   session: string | null;
   history?: { role: 'user' | 'assistant'; content: string }[];
   streaming: boolean;
@@ -124,7 +128,7 @@ export interface AgentProcess {
 // Agents run in their own process groups. On cancellation, prefer a native
 // interrupt where supported, then close stdin, then reap the group.
 export async function runChild<T>(
-  spec: Pick<AgentSpec, 'agent' | 'executable' | 'cwd'> & { effort?: string },
+  spec: Pick<AgentSpec, 'agent' | 'executable' | 'cwd'> & { effort?: string; strict_remote?: boolean },
   args: string[],
   hooks: Pick<AgentHooks, 'signal'> & Partial<Pick<AgentHooks, 'started' | 'publish'>>,
   execute: (proc: AgentProcess) => Promise<T>,
@@ -137,7 +141,14 @@ export async function runChild<T>(
     detached: true,
     env:
       spec.agent === 'claude'
-        ? { ...process.env, CLAUDE_CODE_EFFORT_LEVEL: spec.effort || undefined }
+        ? {
+            ...process.env,
+            CLAUDE_CODE_EFFORT_LEVEL: spec.effort || undefined,
+            ...(spec.strict_remote && {
+              ENABLE_TOOL_SEARCH: 'false',
+              CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+            }),
+          }
         : process.env,
   });
   const closed = new Promise<number | null>((done) => child.once('close', (code) => done(code)));
@@ -175,6 +186,10 @@ export async function runChild<T>(
     const result = await Promise.race([failure, execute(proc)]);
     hooks.signal.throwIfAborted();
     return result;
+  } catch (error) {
+    // A failed tool-set check must not leave the CLI acting during shutdown.
+    if (spec.strict_remote) terminate('SIGKILL');
+    throw error;
   } finally {
     hooks.signal.removeEventListener('abort', abort);
     child.stdin.end();

@@ -13,6 +13,7 @@ import {
 } from './runtime.js';
 import { Output } from './stream.js';
 import { AgentUsage } from './usage.js';
+import { checkRemoteInit, hubTools } from './strictRemote.js';
 import { review } from './nativePermissions.js';
 
 interface Pending {
@@ -34,11 +35,13 @@ export function claude(spec: AgentSpec, args: string[], hooks: AgentHooks) {
       const receipts = new Receipts(hooks);
       const out = new Output(hooks, '\n\n');
       const usage = new AgentUsage(hooks);
+      let verified = !spec.remote_mcp;
       let results = 0,
         answer = '',
         idleDeadline = 0;
 
       function send(text: string, paths: string[], request?: Steer) {
+        check(!spec.remote_mcp || !paths.length, 'No local attachments in a remote conversation');
         const uuid = randomUUID();
         const images = paths.map((path) => {
           const { data, mimeType } = image(path);
@@ -116,6 +119,8 @@ export function claude(spec: AgentSpec, args: string[], hooks: AgentHooks) {
           });
         };
         if (
+          !verified ||
+          (spec.remote_mcp && !hubTools(spec.remote_mcp).includes(tool_name)) ||
           !args.includes('--permission-prompt-tool') ||
           controls.size >= 16 ||
           (record.session_id && session && record.session_id !== session) ||
@@ -143,6 +148,13 @@ export function claude(spec: AgentSpec, args: string[], hooks: AgentHooks) {
           hooks.publish({ session });
         }
         if (sid && sid !== session) return;
+        if (spec.remote_mcp && record.type === 'system' && record.subtype === 'init') {
+          checkRemoteInit(spec.remote_mcp, record);
+          verified = true;
+          hooks.publish({ can_steer: true });
+        }
+        if (['assistant', 'stream_event', 'result'].includes(record.type))
+          check(verified, 'Missing Claude tool verification');
         usage.observe('claude', record);
         const lifecycle = record.type === 'command_lifecycle';
         if (lifecycle || (record.type === 'user' && record.isReplay)) {
@@ -165,7 +177,7 @@ export function claude(spec: AgentSpec, args: string[], hooks: AgentHooks) {
         send(spec.prompt, spec.images);
         hooks.onSteer(async (req) => {
           check(
-            outstanding.size && req.turn === turn && !hooks.signal.aborted,
+            verified && outstanding.size && req.turn === turn && !hooks.signal.aborted,
             'No matching active Claude job',
           );
           check(outstanding.size < 32, 'Too many pending Claude messages');
@@ -176,7 +188,7 @@ export function claude(spec: AgentSpec, args: string[], hooks: AgentHooks) {
           send(req.prompt, req.images, req);
           return receipts.register(req);
         });
-        hooks.publish({ turn_id: turn, can_steer: true });
+        hooks.publish({ turn_id: turn, can_steer: verified });
         // A replay can include four original base64-encoded images.
         const events = records(proc.child.stdout, 128 * 1024 ** 2);
         while (outstanding.size) {
@@ -199,7 +211,14 @@ export function claude(spec: AgentSpec, args: string[], hooks: AgentHooks) {
               record.type === 'rate_limit_event' &&
               (!record.session_id || record.session_id === session)
             )
-              usage.observe('claude', record);
+              if (spec.remote_mcp && record.type === 'system' && record.subtype === 'init') {
+                checkRemoteInit(spec.remote_mcp, record);
+                verified = true;
+                hooks.publish({ can_steer: true });
+              }
+            if (['assistant', 'stream_event', 'result'].includes(record.type))
+              check(verified, 'Missing Claude tool verification');
+            usage.observe('claude', record);
           }
           return proc.closed;
         };
