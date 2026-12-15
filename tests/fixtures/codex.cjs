@@ -7,7 +7,7 @@ const { createInterface } = require('node:readline');
 
 const args = process.argv.slice(2);
 const send = (message) => console.log(JSON.stringify(message));
-let threadId, turnId, answer, partial, permission, pending, resumed;
+let threadId, turnId, answer, partial, permission, pending, resumed, tier;
 
 const primary = { usedPercent: 25, windowDurationMins: 300, resetsAt: 1900000000 };
 const rateLimits = {
@@ -192,14 +192,25 @@ async function main() {
         reply({
           data: [
             { ...model('fixture-hidden', ['max']), hidden: true },
-            { ...model('fixture-model', ['low', 'high', 'persistent']), displayName: 'Fixture Main' },
+            {
+              ...model('fixture-model', ['low', 'high', 'ultra', 'persistent']),
+              displayName: 'Fixture Main',
+              serviceTiers: [
+                { id: 'priority', name: 'Fast' },
+                { id: 'ultrafast', name: 'Ultrafast' },
+              ],
+            },
           ],
           nextCursor: 'next-page',
         });
       } else {
         assert.equal(params.cursor, 'next-page');
         if (existsSync(join(__dirname, 'fail-codex-catalog'))) fail('Catalog unavailable');
-        else reply({ data: [model('fixture-mini', ['low'])], nextCursor: null });
+        else {
+          const mini = model('fixture-mini', ['low']);
+          if (existsSync(join(__dirname, 'legacy-codex-speed'))) mini.additionalSpeedTiers = ['fast'];
+          reply({ data: [mini], nextCursor: null });
+        }
       }
     } else if (method === 'thread/start' || method === 'thread/resume') {
       const { approvalPolicy, approvalsReviewer, sandbox } = params;
@@ -220,9 +231,12 @@ async function main() {
             ? 'read-only'
             : 'full';
       resumed = method === 'thread/resume';
+      tier = params.serviceTier;
+      assert([undefined, null, 'priority', 'ultrafast', 'fast'].includes(tier));
       threadId = resumed ? params.threadId : randomUUID();
       reply({
         thread: { id: threadId, status: { type: 'idle' } },
+        serviceTier: tier,
         approvalPolicy,
         approvalsReviewer: existsSync(join(__dirname, 'ignore-reviewer'))
           ? 'user'
@@ -236,10 +250,13 @@ async function main() {
         });
     } else if (method === 'turn/start') {
       assert.equal(params.threadId, threadId);
+      assert.equal(params.serviceTier, tier);
+      assert(!('multiAgentMode' in params));
       turnId = randomUUID();
       const turn = { id: turnId, status: 'inProgress', items: [], error: null };
       const prompt = input(params.input);
       answer = `${prompt}\n[CLI model=${params.model || 'default'} effort=${params.effort || 'default'}]`;
+      if (tier !== undefined) answer += '\n[serviceTier=' + (tier ?? 'standard') + ']';
       if (prompt === '当前权限') answer = permission;
       if (prompt === '跨页') answer = '图' + '🌱'.repeat(24500) + answer;
       reply({ turn });

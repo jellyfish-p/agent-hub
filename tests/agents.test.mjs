@@ -115,6 +115,63 @@ test('Codex uses visible App Server models and requires explicit settings for ne
   assert.throws(() => resolve('codex', entry, { effort: '' }, prior));
 });
 
+test('Codex keeps Ultra independent of speed and rejects agy Swarm', () => {
+  const entry = codexOptions({
+    data: [
+      {
+        model: 'main',
+        supportedReasoningEfforts: ['high', 'ultra', 'persistent'],
+        serviceTiers: [{ id: 'priority' }, { id: 'priority' }, null, { id: 'unknown' }],
+        additionalSpeedTiers: ['ultrafast'],
+      },
+      { model: 'legacy', additionalSpeedTiers: ['fast', 'fast'] },
+      { model: 'slow', supportedReasoningEfforts: ['low'] },
+      { model: 'hidden', hidden: true, additionalSpeedTiers: ['fast'] },
+    ],
+  });
+  assert.deepEqual(entry.model_speeds, { main: ['standard', 'fast'], legacy: ['standard', 'fast'] });
+  const select = (args, prior) => resolve('codex', entry, args, prior);
+  const prior = { model: 'main', effort: 'ultra', speed: 'fast' };
+  assert.deepEqual(select(prior), ['main', 'ultra', 'fast']);
+  assert.throws(() => select({ ...prior, swarm: true }), /Swarm requires/);
+  assert.deepEqual(select({}, prior), ['main', 'ultra', 'fast']);
+  assert.deepEqual(select({ effort: 'persistent', speed: 'standard' }, prior), [
+    'main',
+    'persistent',
+    'standard',
+  ]);
+  assert.deepEqual(select({ model: 'legacy', speed: 'fast' }), ['legacy', '', 'fast']);
+  for (const model of ['main', 'slow', 'unknown', 'constructor']) {
+    assert.throws(() => select({ model, effort: 'swarm' }), /Unsupported effort/);
+  }
+  for (const speed of ['ultrafast', 'bogus', ['fast'], false, '']) {
+    assert.throws(() => select({ speed }, prior), /Unsupported speed/);
+  }
+  assert.throws(() => select({ model: 'slow', effort: 'low', speed: 'fast' }), /Unsupported speed/);
+  assert.throws(() => resolve('gemini', {}, { model: 'other', speed: 'fast' }), /Unsupported speed/);
+});
+
+test('Claude Fast uses per-process settings only on eligible CLI builds and models', async (t) => {
+  const models = ['opus', 'sonnet', 'haiku', 'claude-opus-4-8', 'claude-opus-5-5'];
+  const help = '--settings <file-or-json> --effort (low, high)';
+  assert.deepEqual(claudeOptions(help, models, '2.1.204').model_speeds, {});
+  assert.deepEqual(claudeOptions('--settings-file', models, '2.1.300').model_speeds, {});
+  const entry = claudeOptions(help, models, '2.1.300');
+  assert.deepEqual(entry.model_speeds, {
+    opus: ['standard', 'fast'],
+    'claude-opus-5-5': ['standard', 'fast'],
+  });
+  const { spec, hooks } = fixture(t, 'claude');
+  for (const speed of ['fast', 'standard', undefined]) {
+    await runAgent({ ...spec, model: 'opus', effort: 'high', speed }, hooks);
+    const args = JSON.parse(readFileSync(join(spec.cwd, 'claude-flags'), 'utf8'));
+    assert.equal(args.includes('--settings'), !!speed);
+    if (speed)
+      assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]), { fastMode: speed === 'fast' });
+    assert.equal(args[args.indexOf('--effort') + 1], 'high');
+  }
+});
+
 test('Claude requires an explicit supported effort, including on model changes', () => {
   const claude = claudeOptions(
     '--effort (low, high, xhigh, max)',
@@ -136,7 +193,15 @@ test('Claude requires an explicit supported effort, including on model changes',
 });
 
 test('agy accepts an explicit variant suffix and only inherits same-model effort', () => {
-  const agy = agyOptions('default\tDefault\nm-high\tHigh\nm-low\tLow\nn\tNormal');
+  const agy = agyOptions('default\tDefault\nm-high\tHigh\nm-low\tLow\nn\tNormal', '1.5.5');
+  assert.equal(agy.supports_swarm, true);
+  for (const version of ['1.5.4', '1.4.30', 'unknown']) {
+    const older = agyOptions('n\tNormal', version);
+    assert.equal(older.supports_swarm, false);
+    assert.throws(() => resolve('agy', older, { model: 'n', swarm: true }), /Swarm requires/);
+  }
+  assert.throws(() => resolve('agy', agy, { model: 'n', swarm: 'true' }), /Invalid Swarm/);
+  assert.deepEqual(resolve('agy', agy, { model: 'n', swarm: true }), ['n', '']);
   assert.deepEqual(agy.models, ['m', 'n']);
   assert.deepEqual(agy.model_efforts, { m: ['low', 'high'], n: [] });
   assert.throws(() => resolve('agy', agy, { model: 'm' }));
@@ -351,7 +416,7 @@ test('Ollama preserves false, decodes split UTF-8 and skips thinking', async (t)
 
 const picture = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');
 
-async function liveFixture(t, agent, flags = []) {
+async function liveFixture(t, agent, flags = [], options = {}) {
   const { spec, hooks, parts, abort, status } = fixture(t, agent);
   for (const flag of flags) writeFileSync(join(spec.cwd, flag), '');
   Object.assign(spec, {
@@ -360,6 +425,7 @@ async function liveFixture(t, agent, flags = []) {
     prompt: '等待追加，先检查文件',
     effort: 'high',
     model: agent === 'claude' ? 'sonnet' : 'fixture-model',
+    ...options,
     steer_priorities: ['next', 'now', 'later'],
   });
   const first = Promise.withResolvers();
@@ -438,15 +504,40 @@ for (const priority of ['next', 'now', 'later']) {
   );
 }
 
+test('agy checks the current ACP command list and prefixes the task only once', async (t) => {
+  const { spec, hooks } = fixture(t, 'agy');
+  Object.assign(spec, { session: null, model: 'other', effort: 'low', swarm: true });
+  const image = join(spec.cwd, 'test.webp');
+  writeFileSync(image, picture);
+  const first = await runAgent({ ...spec, images: [image] }, hooks);
+  const session = first.session;
+  await runAgent({ ...spec, session, prompt: '  /swarm more' }, hooks);
+  writeFileSync(join(spec.cwd, 'no-swarm'), '');
+  await assert.rejects(runAgent(spec, hooks), /does not offer \/swarm/);
+  await runAgent({ ...spec, session, swarm: false, prompt: 'continue' }, hooks);
+  const prompts = readFileSync(join(spec.cwd, 'requests'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+    .filter((r) => r.method === 'session/prompt')
+    .map((r) => r.params.prompt);
+  assert.deepEqual(
+    prompts.map(([part]) => part.text),
+    ['/swarm hello', '/swarm more', 'continue'],
+  );
+  assert.equal(prompts[0][1].data, picture.toString('base64'));
+});
+
 test(
-  'agy preserves active ACP prompts while a deferred receipt becomes confirmed',
+  'agy keeps steering unprefixed during Swarm while a deferred receipt becomes confirmed',
   { timeout: 8000 },
   async (t) => {
-    const { run, status, parts, steer, path, spec } = await liveFixture(t, 'agy', [
-      'steer',
-      'deferred',
-      'hold',
-    ]);
+    const { run, status, parts, steer, path, spec } = await liveFixture(
+      t,
+      'agy',
+      ['steer', 'deferred', 'hold'],
+      { swarm: true },
+    );
     assert.equal(status.active_model, 'fixture-model');
     assert.equal(status.active_effort, 'high');
     const ack = await steer('redirect', '检查图片', undefined, [path]);
@@ -465,6 +556,8 @@ test(
       .map((line) => JSON.parse(line));
     const prompts = requests.filter((r) => r.method === 'session/prompt');
     assert.equal(prompts.length, 2);
+    assert.equal(prompts[0].params.prompt[0].text, '/swarm ' + spec.prompt);
+    assert.equal(prompts[1].params.prompt[0].text, '检查图片');
     assert.equal(prompts[1].params.prompt[1].data, picture.toString('base64'));
   },
 );

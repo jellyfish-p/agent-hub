@@ -51,6 +51,7 @@ function invocation(s: AgentSpec) {
       break;
     case 'claude':
       args.push('-p', '--output-format', format, ...claudePermissionArgs(s));
+      if (s.speed) args.push('--settings', JSON.stringify({ fastMode: s.speed === 'fast' }));
       if (s.effort) args.push('--effort', s.effort);
       if (s.session) args.push('--resume', s.session);
       if (format === 'stream-json') args.push('--verbose', '--include-partial-messages');

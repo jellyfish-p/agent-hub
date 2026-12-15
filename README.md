@@ -294,7 +294,7 @@ codex mcp add agenthub -- node "$HUB/dist/apps/client/cli.js" mcp "$HUB/vault-v2
 
 设备菜单显示名称和客户端报告的系统，例如 `书房电脑 · macOS 26`、`Ubuntu 24.04` 或 `Windows 11`。点旁边的铅笔可以改名或恢复默认。显示名和最近一次上报的系统保存在中转的 `--library` 目录下的 `devices.json`，离线时也可见。名称对所有账号生效。Web 和 MCP 可以使用设备 ID 或唯一别名，命令行仍使用原始设备 ID。系统标签仅用于识别设备，执行端当前支持 macOS 和 Linux。
 
-1. 在顶部选电脑，进入「子代理」。切换输入框底部的 Harness（如 Codex、Claude Code）时，网页会选中目录里的第一个可用模型。点旁边的模型按钮可搜索模型、输入自定义 ID 或调整思考强度。支持 `persistent` 的模型会显示 ∞ 按钮。点左侧加号添加附件，也可直接粘贴图片。点右侧圆形上箭头发送任务。打开历史任务会恢复当时的选择，续聊时可调整强度。
+1. 在顶部选电脑，进入「子代理」。切换输入框底部的 Harness（如 Codex、Claude Code）时，网页会选中目录里的第一个可用模型。点旁边的模型按钮可搜索模型、输入自定义 ID 或调整思考强度。模型支持时还可以选择 Fast 或 Ultrafast。Codex 保留 Ultra 和持续思考档位，agy 可单独开启 Swarm。点左侧加号添加附件，也可直接粘贴图片。点右侧圆形上箭头发送任务。打开历史任务会恢复当时的选择，续聊时可调整强度。
 2. 「终端」中点击「新建窗口」打开独立 Shell。历史记录里可以接回运行中的窗口，或回看已关闭窗口的输出。
 3. 「文件」提供临时目录、电脑发件箱和共享库。支持从共享库发往目标电脑，也支持把电脑上的结果加入共享库。
 
@@ -310,7 +310,7 @@ codex mcp add agenthub -- node "$HUB/dist/apps/client/cli.js" mcp "$HUB/vault-v2
 | `请让 @书房电脑 检查布局`    | 发给当前 Agent，附带设备 ID、别名、系统、在线状态和可用的项目与能力信息。当前 Agent 需已接入 MCP 才能继续调度。 |
 
 - 按 **⌘K / Ctrl+K** 或从侧栏进入快捷面板。可跨设备搜索任务、处理待审批请求、选择设备派单和运行登记命令。交互式 Shell 仍在「终端」里管理。
-- Web 快捷任务独立选择目标电脑的初始权限。若只有高权限选项，需手动选择。常用预设按 Web 账号和设备保存在当前浏览器，只记录名称、客户端、模型和思考强度。
+- Web 快捷任务独立选择目标电脑的初始权限。若只有高权限选项，需手动选择。常用预设按 Web 账号和设备保存在当前浏览器，只记录名称、客户端、模型、思考强度、速度和 agy 的 Swarm 开关。
 - 侧栏显示每台电脑的在线状态、项目名和活跃任务，当前账号的审批请求会有提醒。切换设备时保留最近打开的任务和未发送草稿，含附件。草稿仅在本页内存中，刷新或退出会清空。
 - 任务结束后可以把最后的答复或输出片段交给另一台电脑，编辑草稿并按需选取发件箱文件后再派发。文件页也支持从临时目录或发件箱直接转发，或附带新任务。浏览器从来源设备分块取回并校验文件，再用目标设备的密钥上传，无需发布到共享库。
 
@@ -408,6 +408,36 @@ if page["status"]["can_steer"]:
 
 Codex 在执行端启动时读取目录。切换账号或调整本机配置后，点击网页历史栏的「刷新」，或调用 `capabilities(device="mac-a", refresh=True)` 重新读取。若读取失败，目录留空，仍可手动输入模型 ID。
 
+### 选择速度、Codex Ultra 和 agy Swarm
+
+在模型面板中，速度和思考强度可以分别选择。只有目标设备上报支持的模型才会显示相应按钮。网页和快捷派单从标准速度开始。打开任务历史可恢复仍可用的速度和思考强度。
+
+- **Fast 和 Ultrafast** 加快生成速度，可能消耗更多额度。MCP 的 `agent_spawn`、`quick_dispatch`、`agent_resume` 可在目标客户端的 `model_speeds[模型 ID]` 中选择 `speed`。同模型续聊省略 `speed` 会沿用仍可用的选择，指定 `"standard"` 可关闭加速。支持的 [Codex 速度](https://learn.chatgpt.com/docs/agent-configuration/speed)取自 App Server 的模型目录。[Claude Code](https://code.claude.com/docs/en/fast-mode) 在支持的版本和模型上通过本次进程的 `--settings` 选择 Fast。实际可用性取决于账号、模型和组织策略。
+- **Codex Ultra** 直接使用模型目录里的 `ultra` 思考档位。MCP 传入 `effort="ultra"`，可与模型支持的速度组合使用。
+- **[agy Swarm](https://antigravity.google/docs/swarm/)** 让多个代理协作处理一项任务。该预览功能可能消耗更多额度，默认关闭。切换到 agy 后，在模型面板单独开启 Swarm，思考强度保持不变。Hub 发送前会检查当前 ACP 会话是否提供 `/swarm`，不支持时会报错。已有的 `/swarm` 前缀会保留一次。运行中追加和后续对话不会自动再加前缀，如需再次启动，请在续聊时重新开启。
+
+在 MCP 中，先检查目标电脑的 `agents.agy.supports_swarm`。使用 `quick_dispatch`、`agent_spawn` 或 `agent_resume` 时传入 `swarm=True` 即可让 agy 用 `/swarm` 处理本次任务。
+
+```python
+agy = capabilities(device="mac-a", refresh=True)["agents"]["agy"]
+if agy.get("supports_swarm"):
+    quick_dispatch(device="mac-a", agent="agy", swarm=True,
+                   prompt="分别检查前端布局和后端接口，再汇总发现的问题")
+```
+
+下面的例子从目标机选择同时支持 Fast 和 Ultra 的模型。
+
+```python
+codex = capabilities(device="mac-a", refresh=True)["agents"]["codex"]
+model = next(m for m in codex["models"]
+             if "ultra" in codex["model_efforts"][m]
+             and "fast" in codex.get("model_speeds", {}).get(m, []))
+agent_spawn(device="mac-a", agent="codex", model=model, speed="fast", effort="ultra",
+            prompt="分别检查前端布局和后端接口，再汇总发现的问题")
+```
+
+### 调整思考强度
+
 下面的 MCP 调用示例假定目标机有同时支持 `high` 和 `medium` 的模型。第一个任务完成后，第二个任务用它返回的 ID 续聊，只改强度。
 
 ```python
@@ -420,7 +450,7 @@ agent_resume(device="mac-a", id=first["id"], effort="medium",
              prompt="针对刚才的问题补一个回归测试")
 ```
 
-通过 `list_jobs` 和 `read_job` 的 `status` 可查看派单采用的 `model`、`effort`。执行端会拒绝已知不支持的强度。这些记录反映 Hub 提交的参数，不能证明服务商实际用了哪一档。
+通过 `list_jobs` 和 `read_job` 的 `status` 可查看派单采用的 `model`、`effort` 和 `speed`。执行端会拒绝不支持的强度和速度组合。这些记录反映 Hub 提交的参数，不能证明服务商实际用了哪一档。
 
 | 客户端                                                                                     | 如何传入强度                                                                                                                                                                        |
 | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -477,19 +507,19 @@ quick_dispatch(device="书房电脑", prompt="检查窄屏导航", local_paths=[
 ```
 
 - `list_devices()` 只查设备清单。加上 `include_capabilities` 后，一次获取在线设备的项目路径、模型目录、已登记命令、活跃任务以及运行和待审批数量。单台设备查询失败时，该行返回 `error`。审批操作仍限发起任务的 Web 账号。
-- `quick_dispatch` 从目标目录选出有可用模型的首个客户端及首个模型。可调思考强度优先 `high`。可指定 `agent`、`model` 和 `effort`，使用自定义模型 ID 时请同时指定客户端。权限沿用 `agent_spawn` 的本机策略，包括 Codex 的 Full Access 和 agy 的本机授权设置。Web 预设和权限不会传给 MCP。
-- 回执提供 `device`、`agent`、`model`、`effort`、`job_id`、`state` 和 `status`。传入 `wait_seconds` 可附带等待最多 120 秒。超时会保留任务，用回执的设备 ID 和任务 ID 继续调用 `agent_wait`。若收到 `wait_error`，先用 `agent_get` 查询已有任务。
+- `quick_dispatch` 从目标目录选出有可用模型的首个客户端及首个模型。可调思考强度优先 `high`。可指定 `agent`、`model`、`effort` 和 `speed`，使用自定义模型 ID 时请同时指定客户端。权限沿用 `agent_spawn` 的本机策略，包括 Codex 的 Full Access 和 agy 的本机授权设置。Web 预设和权限不会传给 MCP。
+- 回执提供 `device`、`agent`、`model`、`effort`、`speed`、`job_id`、`state` 和 `status`。传入 `wait_seconds` 可附带等待最多 120 秒。超时会保留任务，用回执的设备 ID 和任务 ID 继续调用 `agent_wait`。若收到 `wait_error`，先用 `agent_get` 查询已有任务。
 - 支持 MCP Prompts 的客户端可使用 `delegate(device, task)`、`handoff_review(device, note, files?)` 和 `run_command(device, command)`。审阅模板中的 `files` 每行填写一个 MCP 主机上的文件路径。模板只生成指示，实际操作由助手调用工具完成。
 
 | 目的         | 工具与关键参数                                                                                                                                                    |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 找到设备     | `list_devices(include_capabilities)`、`capabilities(device, refresh)`                                                                                             |
-| 快捷派单     | `quick_dispatch(device, prompt, agent?, model?, effort?, files?, local_paths?, wait_seconds?)`                                                                    |
-| 启动子代理   | `agent_spawn(device, agent, prompt, model, effort, files, local_paths)`                                                                                           |
+| 快捷派单     | `quick_dispatch(device, prompt, agent?, model?, effort?, speed?, swarm?, files?, local_paths?, wait_seconds?)`                                                    |
+| 启动子代理   | `agent_spawn(device, agent, prompt, model, effort, speed?, swarm?, files, local_paths)`                                                                           |
 | 查子代理     | `agent_list(device)`、`agent_get(device, id, offset)`                                                                                                             |
 | 运行中追加   | `agent_steer(device, id, message, files, local_paths, expected_turn_id, priority)`                                                                                |
 | 等待与停止   | `agent_wait(device, id, timeout, offset)`、`agent_stop(device, id)`                                                                                               |
-| 完成后续聊   | `agent_resume(device, id, prompt, model, effort, files, local_paths)`                                                                                             |
+| 完成后续聊   | `agent_resume(device, id, prompt, model, effort, speed?, swarm?, files, local_paths)`                                                                             |
 | 后台命令     | `start_terminal(device, command)`，返回任务 ID                                                                                                                    |
 | 读状态和结果 | `list_jobs(device)`、`read_job(device, id, offset)`、`wait_job(device, id, seconds)`。offset 为字节位置，单次等待最长 120 秒，超时后进程继续运行。                |
 | 停止         | `stop_job(device, id)`，随后查看状态确认停止                                                                                                                      |

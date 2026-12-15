@@ -87,6 +87,10 @@ export async function browserChecks(url, key, root, system, rotate) {
     };
     const picker = get('#modelPicker');
     const effortValue = () => get('#model').getAttribute('data-effort');
+    const speedValue = () => get('#model').getAttribute('data-speed');
+    const speedOption = (value) => picker.locator(`[data-speed-option="${value}"]`);
+    const swarmMode = picker.getByRole('button', { name: 'Swarm', exact: true });
+    const ultra = picker.locator('[data-effort-option=ultra]');
     const closePicker = async () => {
       await page.keyboard.press('Escape');
       await picker.waitFor({ state: 'hidden' });
@@ -317,7 +321,11 @@ export async function browserChecks(url, key, root, system, rotate) {
     assert.equal(await get('#prompt').inputValue(), '保留草稿');
     assert.equal(await valueOf('#target'), 'mac-a');
     assert((await get('#target').innerText()).includes(system));
-    assert.deepEqual(await chooseAgent('codex', 'fixture-model', 'high', 'desktop'), ['low', 'high']);
+    assert.deepEqual(await chooseAgent('codex', 'fixture-model', 'high', 'desktop'), [
+      'low',
+      'high',
+      'ultra',
+    ]);
     assert.equal(await valueOf('#permission'), 'ask');
     assert.deepEqual(await options('#permission'), ['ask', 'auto', 'read-only', 'full']);
     await select('#permission', 'auto', 'desktop-permissions');
@@ -326,10 +334,24 @@ export async function browserChecks(url, key, root, system, rotate) {
     await chooseModel('fixture-model');
     assert.equal(await effortValue(), 'high');
     const persistentMode = picker.getByRole('button', { name: '持续思考' });
+    assert.equal(await speedValue(), 'standard');
+    await speedOption('standard').press('End');
+    assert.equal(await speedValue(), 'ultrafast');
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await speedValue(), 'fast');
+    assert.equal(await effortValue(), 'high');
+    assert.equal(await swarmMode.count(), 0);
+    assert.equal(await ultra.innerText(), 'Ultra');
+    await ultra.click();
+    assert.equal(await effortValue(), 'ultra');
+    assert.equal(await speedValue(), 'fast');
+    await capturePicker('desktop-ultra');
     await persistentMode.click();
     assert.equal(await effortValue(), 'persistent');
+    assert.equal(await ultra.getAttribute('aria-checked'), 'false');
+    assert.equal(await speedValue(), 'fast');
     await persistentMode.click();
-    assert.equal(await effortValue(), 'high');
+    assert.equal(await effortValue(), 'ultra');
     await persistentMode.click();
     await closePicker();
     await openPicker();
@@ -342,7 +364,7 @@ export async function browserChecks(url, key, root, system, rotate) {
     // Reopening and clicking the same model preserves a manual override.
     await chooseModel('fixture-model', { effort: 'low' });
     await picker.locator('[role="radio"][tabindex="0"]').press('End');
-    assert.equal(await effortValue(), 'high');
+    assert.equal(await effortValue(), 'ultra');
     await chooseEffort('low');
     await closePicker();
     await checkComposer();
@@ -360,6 +382,8 @@ export async function browserChecks(url, key, root, system, rotate) {
     const first = await finished();
     assert(first.includes('页面截图.webp'));
     assert(first.includes('[CLI model=fixture-model effort=low]'));
+    assert.match(first, /serviceTier=priority/);
+    assert.match(await get('#jobMeta').innerText(), /Fast/);
     const usage = get('#jobUsage');
     await usage.filter({ hasText: '25%' }).waitFor();
     await usage.getByRole('button', { name: /Token 明细/ }).click();
@@ -384,6 +408,17 @@ export async function browserChecks(url, key, root, system, rotate) {
     await resize(320, 568);
     // Wait for the desktop rail to unmount after its media query changes.
     await get('#rail').waitFor({ state: 'hidden' });
+    await openPicker();
+    await speedOption('ultrafast').click();
+    await ultra.click();
+    assert.equal(await speedValue(), 'ultrafast');
+    assert.equal(await effortValue(), 'ultra');
+    await capturePicker('mobile-ultra');
+    assert((await get('#model > span:first-child').boundingBox()).width > 24);
+    await picker.locator('[data-effort-option=low]').click();
+    assert.equal(await effortValue(), 'low');
+    await speedOption('fast').click();
+    await closePicker();
     const assertQuotaFits = async (strip) => {
       const clipped = await strip.evaluate((root) =>
         [...root.querySelectorAll('span, div, button')]
@@ -499,6 +534,9 @@ export async function browserChecks(url, key, root, system, rotate) {
     assert(await delegate.isEnabled());
     await chooseModel('fixture-mini', { effort: 'low' });
     assert.equal(await persistentMode.count(), 0);
+    assert.equal(await swarmMode.count(), 0);
+    assert.equal(await speedOption('fast').count(), 0);
+    assert.equal(await speedValue(), null);
     assert.deepEqual(await chooseEffort('low'), ['low']);
     await closePicker();
     await chooseModel('fixture-model');
@@ -509,6 +547,7 @@ export async function browserChecks(url, key, root, system, rotate) {
     assert.equal(await valueOf('#permission'), 'auto');
     assert.equal(await valueOf('#model'), 'fixture-model');
     assert.equal(await effortValue(), 'low');
+    assert.equal(await speedValue(), 'fast');
     await waitOutput('页面截图.webp');
     assert.equal(await finished(), first);
 
@@ -700,8 +739,21 @@ export async function browserChecks(url, key, root, system, rotate) {
     await select('#permission', 'sandbox');
     // The harness switch alone must produce a complete, sendable selection.
     assert.equal(await effortValue(), 'high');
+    await openPicker();
+    assert.equal(await ultra.count(), 0);
+    assert.equal(await picker.locator('[data-speed-option]').count(), 0);
+    assert.equal(await swarmMode.getAttribute('aria-pressed'), 'false');
+    await swarmMode.click();
+    assert.equal(await get('#model').getAttribute('data-swarm'), 'true');
+    await checkSelection('fixture-model', 'high');
+    await chooseEffort('low');
+    assert.equal(await swarmMode.getAttribute('aria-pressed'), 'true');
+    await chooseEffort('high');
+    await capturePicker('mobile-agy-swarm');
+    await closePicker();
     await submit('检查响应式布局');
     await waitOutput('进行中');
+    assert.match(await get('#jobMeta').innerText(), /high.*Swarm/);
     const agyQuota = get('[data-quota-agent="agy"]').filter({ hasText: 'Gemini' });
     await agyQuota.waitFor();
     await assertQuotaFits(agyQuota);
@@ -712,6 +764,7 @@ export async function browserChecks(url, key, root, system, rotate) {
     await delegate.click();
     assert.equal(await finished(), '进行中🌱，已收到补充，完成');
     assert.equal(await taskId(), agy);
+    assert.equal(await get('#model').getAttribute('data-swarm'), 'false');
 
     await get('#fresh').click();
     await chooseHarness('ollama');
@@ -888,7 +941,7 @@ export async function crossDeviceChecks({ url, loginKey, call, control, offline 
     page.on('pageerror', (error) => errors.push(error.message));
     const get = (selector) => page.locator(selector);
     const button = (name, from = page) => from.getByRole('button', { name, exact: true });
-    const panel = page.getByRole('dialog');
+    const panel = get('[role="dialog"][aria-describedby="quickPanelDesc"]');
     const prompt = get('#prompt');
     const submit = get('#delegate');
     const tab = (name) => get('[data-tab="' + name + '"]').click();
@@ -1028,9 +1081,17 @@ export async function crossDeviceChecks({ url, loginKey, call, control, offline 
     await button('向 书房电脑 快捷派单', panel).click();
     await panel.locator('#quick-permission').click();
     await get('[role=option][data-value=full]').click();
+    await get('#quick-model').click();
+    await get('[data-speed-option=fast]').click();
+    await get('[data-effort-option=ultra]').click();
+    await page.keyboard.press('Escape');
     await button('保存当前组合', panel).click();
     await panel.getByLabel('快捷组合名称').fill('审阅');
     await button('保存', panel).click();
+    await get('#quick-model').click();
+    await get('[data-speed-option=standard]').click();
+    await get('[data-effort-option=low]').click();
+    await page.keyboard.press('Escape');
     await panel.getByText('审阅', { exact: true }).click();
     assert.equal(await panel.locator('#quick-permission').getAttribute('data-value'), 'ask');
     await task.fill('快捷派发');
@@ -1038,8 +1099,27 @@ export async function crossDeviceChecks({ url, loginKey, call, control, offline 
     await panel.waitFor({ state: 'hidden' });
     const quick = await lastB('快捷派发');
     assert.equal(quick.status.permission, 'ask');
-    assert.equal(quick.status.effort, 'high');
+    assert.equal(quick.status.effort, 'ultra');
+    assert.equal(quick.status.speed, 'fast');
+    assert.match(quick.output, /effort=ultra\]\n\[serviceTier=priority/);
     await get('[data-tab=files][aria-selected=true]').waitFor();
+    await page.keyboard.press('Control+k');
+    await button('向 书房电脑 快捷派单', panel).click();
+    await get('#quick-agent').click();
+    await get('[role=option][data-value=agy]').click();
+    await get('#quick-model').click();
+    await button('Swarm').click();
+    await page.keyboard.press('Escape');
+    await button('保存当前组合', panel).click();
+    await panel.getByLabel('快捷组合名称').fill('协作');
+    await button('保存', panel).click();
+    await task.fill('快捷协作');
+    await task.press('Enter');
+    await panel.waitFor({ state: 'hidden' });
+    const swarm = await lastB('快捷协作');
+    assert.equal(swarm.status.agent, 'agy');
+    assert.equal(swarm.status.swarm, true);
+    assert.equal(swarm.status.effort, 'high');
     await page.keyboard.press('Meta+k');
     const search = panel.getByPlaceholder(/搜索设备/);
     await search.fill('mac-b verify');
@@ -1051,7 +1131,21 @@ export async function crossDeviceChecks({ url, loginKey, call, control, offline 
     await page.setViewportSize({ width: 320, height: 600 });
     await prompt.fill('@书房电脑 检查窄屏');
     await get('#mentionBar[data-mode=direct]').waitFor();
+    await button('协作', get('#mentionBar')).click();
+    assert.equal(await get('#model').getAttribute('data-swarm'), 'true');
+    await button('审阅', get('#mentionBar')).click();
+    assert.equal(await get('#model').getAttribute('data-swarm'), 'false');
+    assert.equal(await get('#model').getAttribute('data-speed'), 'fast');
+    assert.equal(await get('#model').getAttribute('data-effort'), 'ultra');
     assert.equal(await page.evaluate(() => document.body.scrollWidth), 320);
+    await submit.click();
+    await afterDispatch();
+    const direct = await lastB('检查窄屏');
+    assert.equal(direct.status.permission, 'ask');
+    assert.equal(direct.status.speed, 'fast');
+    assert.equal(direct.status.effort, 'ultra');
+    await prompt.fill('@书房电脑 等待设备');
+    await get('#mentionBar[data-mode=direct]').waitFor();
     await page.keyboard.press('Control+k');
     await panel.waitFor();
     const bounds = await panel.boundingBox();

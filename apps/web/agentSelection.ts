@@ -2,6 +2,7 @@ import {
   effortLevels,
   isModelId,
   selectionFor,
+  speedLevels,
   type Catalog,
   type Selection,
 } from '../../packages/protocol/jobs.js';
@@ -39,6 +40,7 @@ export function selectionDetails(activeCatalog: Catalog | undefined, activeSelec
   const missingInstall = agent === 'ollama' && !entry?.models.includes(model);
   const validModel = isModelId(model) && !missingInstall;
   const values = entry && validModel ? effortLevels(agent, entry, model) : [];
+  const speeds = entry && validModel ? speedLevels(entry, model) : [];
   const effort = values.includes(activeSelection.effort) ? activeSelection.effort : '';
   const sourceLabel = sources[entry?.source || ''];
   const warning =
@@ -63,6 +65,8 @@ export function selectionDetails(activeCatalog: Catalog | undefined, activeSelec
     validModel,
     values,
     effort,
+    speeds,
+    speed: activeSelection.speed,
     sourceLabel,
     warning,
     notes,

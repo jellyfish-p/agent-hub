@@ -12,6 +12,7 @@ import {
   active,
   quickSelection,
   resolveDevice,
+  speeds,
   type Catalog,
   type Device,
   type FleetStatus,
@@ -32,7 +33,20 @@ const device = { device: address };
 const job = { ...device, id: s };
 const offset = z.int().nonnegative().optional();
 const files = { files: z.array(s).nullish(), local_paths: z.array(s).nullish() };
-const prompt = { ...files, prompt: s, effort: s.nullish() };
+const speed = z
+  .enum(speeds)
+  .optional()
+  .describe(
+    'Only for models listed in model_speeds. Fast and ultrafast can use more credits. Use standard to turn acceleration off.',
+  );
+const effortHint = 'Choose from model_efforts.';
+const swarm = z
+  .boolean()
+  .optional()
+  .describe(
+    'agy only, requires supports_swarm. Send this task with /swarm (preview, higher quota usage). Defaults to false, including on resume.',
+  );
+const prompt = { ...files, prompt: s, effort: s.nullish().describe(effortHint), speed, swarm };
 const spawn = { ...device, ...prompt, agent: s, model: s.min(1) };
 
 const expand = (path: string) => (path.startsWith('~/') ? join(homedir(), path.slice(2)) : path);
@@ -180,16 +194,18 @@ export async function mcp(config: Profile) {
       prompt: s.min(1),
       agent: s.min(1).optional(),
       model: s.min(1).optional(),
-      effort: s.min(1).optional(),
+      effort: s.min(1).optional().describe(effortHint),
+      speed,
+      swarm,
       wait_seconds: z.int().min(0).max(120).optional(),
     },
     async ({ device, prompt, files, local_paths, wait_seconds, ...options }, ctx) => {
       check(prompt.trim() && Array.from(prompt).length <= 48000, 'Empty or oversized message');
       const catalog = await c.peer<Catalog>(device, 'catalog');
       // Native tools retain the target's policy. Never pass a Web permission override.
-      const { agent, model, effort } = quickSelection(catalog, options);
+      const { agent, model, effort, speed, swarm } = quickSelection(catalog, options);
       const status: Job = await submit('agent.start')(
-        { device, prompt, files, local_paths, agent, model, effort },
+        { device, prompt, files, local_paths, agent, model, effort, speed, swarm },
         ctx,
       );
       const receipt = {
@@ -197,6 +213,8 @@ export async function mcp(config: Profile) {
         agent: status.agent,
         model: status.model,
         effort: status.effort,
+        speed: status.speed,
+        swarm: status.swarm,
         job_id: status.id,
         state: status.state,
         status,
@@ -213,7 +231,7 @@ export async function mcp(config: Profile) {
   );
   tool(
     'capabilities',
-    'Inspect agents, models, efforts, streaming, steering priorities, project and registered commands.',
+    'Inspect agents, models, efforts, speeds, agy Swarm support, streaming, steering priorities, project and registered commands.',
     { ...device, refresh: z.boolean().optional() },
     peer('catalog'),
   );
@@ -256,7 +274,7 @@ export async function mcp(config: Profile) {
   );
   tool(
     'agent_resume',
-    'Continue a completed agent session under a new job ID. Omit model and effort to reuse the previous selection. When changing models, supply an effort supported by the new model if adjustable.',
+    'Continue a completed agent session under a new job ID. Omit model, effort and speed to reuse the previous selection. When changing models, supply an effort supported by the new model if adjustable.',
     { ...job, ...prompt, model: s.nullish() },
     ({ id, ...args }, ctx) => submit('agent.start')({ ...args, parent: id }, ctx),
   );

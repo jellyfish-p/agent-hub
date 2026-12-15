@@ -24,13 +24,9 @@ import { harnessName } from './harnesses';
 import { ModelPicker } from './ModelPicker';
 import { PermissionPicker } from './PermissionPicker';
 import { QuotaStrip } from './QuotaStrip';
-import { message, type Attachment, type Device } from './types';
+import { message, samePreset, settingsText, type Attachment, type Device } from './types';
 
 const MAX_FILES = 8;
-
-function samePreset(selection: Selection, model: string, effort: string, preset: Preset) {
-  return selection.agent === preset.agent && model === preset.model && effort === preset.effort;
-}
 
 type Props = {
   dest: Device;
@@ -107,11 +103,14 @@ export function QuickDraft({
     validModel,
     values,
     effort,
+    speeds,
+    speed,
     sourceLabel,
     warning,
     notes,
     ready: valid,
   } = selectionDetails(targetCatalog, activeSelection);
+  const supportsSwarm = agent === 'agy' && !!entry?.supports_swarm;
   const agents = Object.keys(targetCatalog?.agents ?? {});
   const online = connected && dest.online;
   const canSavePreset = !!entry && validModel && (!values.length || !!effort) && !busy;
@@ -133,8 +132,13 @@ export function QuickDraft({
     const label = presetLabel.trim();
     if (!label) return toast.error('请输入快捷组合名称');
     if (!canSavePreset) return;
-    // Presets only persist agent/model/effort, never permission.
-    savePreset(dest.name, label, { agent, model, effort });
+    savePreset(dest.name, label, {
+      agent,
+      model,
+      effort,
+      speed,
+      ...(supportsSwarm ? { swarm: Boolean(activeSelection.swarm) } : {}),
+    });
     setPresetLabel('');
     setSavingPreset(false);
   }
@@ -191,13 +195,7 @@ export function QuickDraft({
       await dispatch({
         target: dest.name,
         prompt,
-        selection: {
-          agent,
-          model,
-          effort,
-          permission,
-          fromCatalog: activeSelection.fromCatalog,
-        },
+        selection: { ...activeSelection, model, effort },
         ...(attachments.length ? { attachments } : {}),
         ...(outbox.length ? { outbox } : {}),
         current,
@@ -284,8 +282,8 @@ export function QuickDraft({
           {devicePresets.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
               {devicePresets.map((preset) => {
-                const active = samePreset(activeSelection, model, effort, preset);
-                const tip = [harnessName(preset.agent), preset.model, preset.effort]
+                const active = samePreset(activeSelection, preset);
+                const tip = [harnessName(preset.agent), settingsText(preset, true)]
                   .filter(Boolean)
                   .join(' · ');
                 return (
@@ -581,15 +579,28 @@ export function QuickDraft({
                     modelNames={entry?.model_names}
                     effort={effort}
                     levels={values}
+                    speed={speed}
+                    speeds={speeds}
+                    swarm={activeSelection.swarm}
+                    supportsSwarm={supportsSwarm}
                     modelEfforts={entry?.model_efforts}
+                    modelSpeeds={entry?.model_speeds}
                     sourceLabel={sourceLabel}
                     warning={warning}
                     notes={notes}
                     disabled={busy || !online || !entry}
                     onModelChange={(nextModel) =>
-                      setSelection(selectionFor(targetCatalog, agent, { model: nextModel, permission }))
+                      setSelection(
+                        selectionFor(targetCatalog, agent, {
+                          model: nextModel,
+                          permission,
+                          ...(supportsSwarm ? { swarm: Boolean(activeSelection.swarm) } : {}),
+                        }),
+                      )
                     }
                     onEffortChange={(value) => setSelection({ ...activeSelection, effort: value })}
+                    onSpeedChange={(speed) => setSelection({ ...activeSelection, speed })}
+                    onSwarmChange={(swarm) => setSelection({ ...activeSelection, swarm })}
                   />
                 </div>
               </div>

@@ -8,6 +8,7 @@ import {
   Receipts,
   Rpc,
   runChild,
+  timeout,
   type AgentHooks,
   type AgentSpec,
   type Fields,
@@ -39,14 +40,25 @@ export function agy(spec: AgentSpec, hooks: AgentHooks) {
     const receipts = new Receipts(hooks);
     const usage = agyUsage(hooks);
     let sessionId: string | undefined;
+    const swarmAvailable = new Map<string, boolean>();
     const calls = new Map<string, Fields>();
     const rpc = new Rpc(
       proc,
       'agy',
       (method, params) => {
-        // session/load may replay history while the active map is empty.
-        if (!active.size || method !== 'session/update' || params.sessionId !== sessionId) return;
+        if (method !== 'session/update') return;
         const update = params.update;
+        // Command lists can arrive before session/new or session/load returns its ID.
+        if (spec.swarm && update?.sessionUpdate === 'available_commands_update') {
+          swarmAvailable.set(
+            params.sessionId,
+            Array.isArray(update.availableCommands) &&
+              update.availableCommands.some((command: Fields) => command?.name === 'swarm'),
+          );
+          return;
+        }
+        // session/load may replay history while the active map is empty.
+        if (!active.size || params.sessionId !== sessionId) return;
         if (update?.sessionUpdate === 'usage_update') usage.context(update);
         // An ACP permission request can contain only the ID of an earlier tool call.
         if (update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update') {
@@ -151,6 +163,17 @@ export function agy(spec: AgentSpec, hooks: AgentHooks) {
       options = update.configOptions ?? [];
       check(option(options, category)?.currentValue === value, `agy rejected ${category}=${value}`);
     }
+    let prompt = spec.prompt;
+    if (spec.swarm) {
+      const id = sessionId;
+      const readCommands = async () => {
+        while (!swarmAvailable.has(id)) await rpc.next();
+      };
+      await timeout(readCommands(), 10000, 'agy did not report whether /swarm is available');
+      check(swarmAvailable.get(id), 'This agy session does not offer /swarm');
+      const task = prompt.trimStart();
+      prompt = /^\/swarm(?:\s|$)/.test(task) ? task : '/swarm ' + task;
+    }
     function submit(text: string, paths: string[], key?: string) {
       hooks.signal.throwIfAborted();
       const files = caps.promptCapabilities?.image
@@ -163,7 +186,7 @@ export function agy(spec: AgentSpec, hooks: AgentHooks) {
       active.set(id, key);
     }
     try {
-      submit(spec.prompt, spec.images);
+      submit(prompt, spec.images);
       hooks.onSteer(async (req) => {
         check(spec.supports_steer && active.size && req.turn === turn, 'No matching active agy turn');
         check(active.size < 16, 'Too many outstanding agy prompts');

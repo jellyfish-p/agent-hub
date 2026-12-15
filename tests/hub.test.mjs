@@ -210,14 +210,19 @@ test('Go WSS, two Node clients, independent runners and stdio MCP', { timeout: 9
   const tool = (name, args = {}, opts) => call(name, { device, ...args }, opts);
   const initial = (await tool('capabilities')).agents;
   assert.equal(initial.agy.full_access, false);
+  assert.equal(initial.agy.supports_swarm, true);
   assert.deepEqual(initial.agy.permission_modes, ['ask', 'sandbox', 'deny']);
   assert.deepEqual(initial.codex.permission_modes, ['ask', 'auto', 'read-only', 'full']);
   assert.equal(initial.codex.source, 'app-server');
   assert.deepEqual(initial.codex.models, ['fixture-model', 'fixture-mini']);
   assert.deepEqual(initial.codex.model_efforts, {
-    'fixture-model': ['low', 'high', 'persistent'],
+    'fixture-model': ['low', 'high', 'ultra', 'persistent'],
     'fixture-mini': ['low'],
   });
+  assert.deepEqual(initial.codex.model_speeds, {
+    'fixture-model': ['standard', 'fast', 'ultrafast'],
+  });
+  assert.deepEqual(initial.claude.model_speeds.opus, ['standard', 'fast']);
   // A failed second page must not expose a partial, stale or bundled list.
   const marker = join(root, 'fail-codex-catalog');
   writeFileSync(marker, '');
@@ -225,6 +230,7 @@ test('Go WSS, two Node clients, independent runners and stdio MCP', { timeout: 9
   assert.equal(unavailable.source, 'unavailable');
   assert.deepEqual(unavailable.models, []);
   assert.deepEqual(unavailable.model_efforts, {});
+  assert.deepEqual(unavailable.model_speeds, {});
   rmSync(marker);
   const legacy = {
     codex: { model: 'fixture-model', effort: 'low' },
@@ -272,6 +278,16 @@ test('Go WSS, two Node clients, independent runners and stdio MCP', { timeout: 9
     /Web console/,
   );
   await assert.rejects(tool('agent_spawn', { agent: 'codex', prompt: 'missing model' }));
+  await assert.rejects(
+    tool('agent_spawn', {
+      agent: 'codex',
+      prompt: 'invalid',
+      model: 'fixture-mini',
+      effort: 'low',
+      speed: 'fast',
+    }),
+    /Unsupported speed/,
+  );
   await assert.rejects(
     tool('agent_spawn', { agent: 'codex', prompt: 'invalid', model: 'fixture-mini', effort: 'high' }),
   );
@@ -326,6 +342,7 @@ test('Go WSS, two Node clients, independent runners and stdio MCP', { timeout: 9
     prompt: '等待追加',
     model: 'fixture-model',
     effort: 'high',
+    speed: 'fast',
   });
   const ref = { id: job.id };
   const live = await until(async () => {
@@ -357,6 +374,8 @@ test('Go WSS, two Node clients, independent runners and stdio MCP', { timeout: 9
   assert.equal(second.delivery, 'confirmed');
   const done = await waiting;
   assert.equal(done.status.steer_count, 2);
+  assert.equal(done.status.speed, 'fast');
+  assert.match(done.result, /serviceTier=priority/);
   assert(done.result.includes(uploaded.path) && done.result.includes(await digest(photo)));
   assert.equal(live.output + done.output, (await tool('agent_get', ref)).output);
   assert.equal(done.status.state, 'done');
@@ -370,6 +389,8 @@ test('Go WSS, two Node clients, independent runners and stdio MCP', { timeout: 9
   assert.equal(first.status.session, done.status.session);
   assert.equal(first.status.model, 'fixture-model');
   assert.equal(first.status.effort, 'high');
+  assert.equal(first.status.speed, 'fast');
+  assert.match(first.result, /serviceTier=priority/);
   assert.equal(first.offset, 95999);
   assert.equal(first.output + rest.output, first.result);
   assert(rest.output.startsWith('🌱') && !rest.more);
@@ -456,6 +477,9 @@ test('MCP shortcuts across paired devices', { timeout: 90000 }, async (t) => {
       const dispatch = (args) =>
         call('quick_dispatch', { device, prompt: '检查图片', wait_seconds: 15, ...args });
       await assert.rejects(dispatch({ model: 'fixture-mini', effort: 'high' }));
+      await assert.rejects(dispatch({ model: 'fixture-mini', speed: 'fast' }), /Unsupported speed/);
+      await assert.rejects(dispatch({ model: 'fixture-mini', effort: 'swarm' }), /Unsupported effort/);
+      await assert.rejects(dispatch({ agent: 'codex', swarm: true }), /Swarm requires/);
       await assert.rejects(dispatch({ agent: 'unknown' }));
       assert.deepEqual(await call('list_jobs', { device }), []);
       const job = await dispatch({ local_paths: [image] });
@@ -467,18 +491,85 @@ test('MCP shortcuts across paired devices', { timeout: 90000 }, async (t) => {
       assert.equal(job.state, 'done');
       assert(job.result.includes(sha));
       assert.match(job.result, /CLI model=fixture-model effort=high/);
+      const ultra = await dispatch({ effort: 'ultra', speed: 'ultrafast' });
+      assert.equal(ultra.speed, 'ultrafast');
+      assert.equal(ultra.status.effort, 'ultra');
+      assert.match(ultra.result, /effort=ultra\]\n\[serviceTier=ultrafast/);
+      const resumed = await call('agent_resume', {
+        device,
+        id: ultra.job_id,
+        prompt: '关闭加速',
+        speed: 'standard',
+      });
+      const reset = await call('agent_wait', { device: ultra.device, id: resumed.id });
+      assert.equal(reset.status.session, ultra.status.session);
+      assert.equal(reset.status.speed, 'standard');
+      assert.match(reset.result, /effort=ultra\]\n\[serviceTier=standard/);
       const queued = await call('quick_dispatch', { device, prompt: '简短检查', model: 'fixture-mini' });
       assert.equal(queued.effort, 'low');
       assert.equal(queued.status.permission, undefined);
       const mini = await call('agent_wait', { device: queued.device, id: queued.job_id });
       assert.match(mini.result, /CLI model=fixture-mini effort=low/);
-      const agy = await dispatch({ agent: 'agy' });
+      // Both Codex and agy advertise this model ID. Only agy supports Swarm.
+      const agy = await dispatch({ model: 'fixture-model', swarm: true });
+      assert.equal(agy.swarm, true);
+      assert.equal(agy.status.swarm, true);
+      assert.equal(agy.speed, undefined);
       assert.equal(agy.state, 'done');
       assert.equal(agy.agent, 'agy');
       assert.equal(agy.effort, 'high');
       assert.equal(agy.model, 'fixture-model');
+      const follow = await call('agent_resume', { device, id: agy.job_id, prompt: '接着看' });
+      const after = await call('agent_wait', { device, id: follow.id });
+      assert.equal(after.status.session, agy.status.session);
+      assert.equal(after.status.swarm, undefined);
+      const again = await call('agent_resume', {
+        device,
+        id: follow.id,
+        prompt: '重新分工',
+        swarm: true,
+        effort: 'low',
+      });
+      const restarted = await call('agent_wait', { device, id: again.id });
+      assert.equal(restarted.status.session, agy.status.session);
+      assert.equal(restarted.status.swarm, true);
+      assert.equal(restarted.status.effort, 'low');
+      const prompts = readFileSync(join(root, 'mac-b', 'requests'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+        .filter((r) => r.method === 'session/prompt')
+        .map((r) => r.params.prompt[0].text);
+      assert.deepEqual(prompts.slice(-3), ['/swarm 检查图片', '接着看', '/swarm 重新分工']);
     },
   );
+
+  await t.test('legacy Codex Fast uses the old tier ID and clears it on model change', async () => {
+    const legacy = join(root, 'legacy-codex-speed');
+    writeFileSync(legacy, '');
+    const caps = (await call('capabilities', { device, refresh: true })).agents.codex;
+    assert.deepEqual(caps.model_speeds['fixture-mini'], ['standard', 'fast']);
+    assert(!Object.hasOwn(caps, 'legacy_fast_models'));
+    const fast = await call('quick_dispatch', {
+      device,
+      model: 'fixture-mini',
+      speed: 'fast',
+      prompt: '旧版加速',
+      wait_seconds: 10,
+    });
+    assert.match(fast.result, /serviceTier=fast/);
+    const next = await call('agent_resume', {
+      device,
+      id: fast.job_id,
+      model: 'fixture-model',
+      effort: 'high',
+      prompt: '更换模型',
+    });
+    assert.equal(next.speed, 'standard');
+    assert.match((await call('agent_wait', { device, id: next.id })).result, /serviceTier=standard/);
+    rmSync(legacy);
+    await call('capabilities', { device, refresh: true });
+  });
 
   await t.test('short wait leaves work active, fleet includes pending Web approvals', async () => {
     const active = await call('quick_dispatch', { device, prompt: '等待追加', wait_seconds: 1 });

@@ -97,6 +97,56 @@ test('quick dispatch rejects incompatible explicit effort even when Web can choo
   assert.throws(() => quickSelection(catalog, { model: 'fixed', effort: 'high' }), /Unsupported effort/);
 });
 
+test('Web restores speed and Ultra independently and quick dispatch rejects unavailable modes', () => {
+  const withModes = {
+    ...catalog,
+    agents: {
+      codex: {
+        ...catalog.agents.codex,
+        model_efforts: { main: ['high', 'ultra', 'persistent'], fixed: [] },
+        model_speeds: { main: ['standard', 'fast'] },
+      },
+    },
+  };
+  assert.equal(selectionFor(withModes).speed, 'standard');
+  const ultra = quickSelection(withModes, { effort: 'ultra', speed: 'fast' });
+  assert.equal(ultra.effort, 'ultra');
+  assert.equal(ultra.speed, 'fast');
+  assert.deepEqual(selectionFor(withModes, 'codex', ultra), ultra);
+  const refreshed = selectionFor(catalog, 'codex', ultra);
+  assert.equal(refreshed.speed, undefined);
+  assert.equal(refreshed.effort, 'high');
+  assert.throws(() => quickSelection(withModes, { model: 'fixed', speed: 'fast' }), /Unsupported speed/);
+  assert.throws(() => quickSelection(withModes, { speed: 'ultrafast' }), /Unsupported speed/);
+  assert.throws(() => quickSelection(withModes, { effort: 'swarm' }), /Unsupported effort/);
+  assert.throws(() => quickSelection(withModes, { agent: 'codex', swarm: true }), /Swarm requires/);
+});
+
+test('Swarm is an independent agy option, including on fixed and variant models', () => {
+  const agy = {
+    ...catalog.agents.agy,
+    supports_swarm: true,
+    models: ['gemini-pro', 'fixed-agy'],
+    model_efforts: { ...catalog.agents.agy.model_efforts, 'fixed-agy': [] },
+  };
+  const supported = { ...catalog, agents: { ...catalog.agents, agy } };
+  assert.equal(selectionFor(supported, 'agy').swarm, false);
+  assert.equal(quickSelection(supported, { swarm: true }).agent, 'agy');
+  for (const [model, effort] of [
+    ['gemini-pro-low', 'low'],
+    ['gemini-pro', 'high'],
+    ['fixed-agy', ''],
+  ]) {
+    const choice = quickSelection(supported, { model, swarm: true });
+    assert.equal(choice.swarm, true);
+    assert.equal(choice.effort, effort);
+    assert.deepEqual(selectionFor(supported, 'agy', choice), choice);
+    assert.equal(selectionFor(catalog, 'agy', choice).swarm, undefined);
+    assert.equal(selectionFor(supported, 'codex', choice).swarm, undefined);
+  }
+  assert.throws(() => quickSelection(catalog, { agent: 'agy', swarm: true }), /Swarm requires/);
+});
+
 test('custom models require an explicit harness and respect model syntax and native limits', () => {
   const custom = { agent: 'codex', model: 'provider/custom:v1' };
   assert.equal(quickSelection(catalog, custom).fromCatalog, false);

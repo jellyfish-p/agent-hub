@@ -258,11 +258,14 @@ export function AgentForm({
     permissionReady,
     values,
     effort,
+    speeds,
+    speed,
     sourceLabel,
     warning,
     notes,
     ready,
   } = selectionDetails(activeCatalog, activeSelection);
+  const supportsSwarm = agent === 'agy' && !!entry?.supports_swarm;
   const done = job?.state === 'done';
   const steer = job?.kind === 'agent' && job.state === 'running' && !!job.can_steer && !!job.turn_id;
   const directOnline = fleet.connected && !!first?.device.online;
@@ -421,6 +424,8 @@ export function AgentForm({
           agent,
           model,
           effort,
+          speed,
+          ...(supportsSwarm ? { swarm: Boolean(activeSelection.swarm) } : {}),
           permission,
           prompt: finalPrompt,
           files: ids,
@@ -694,17 +699,28 @@ export function AgentForm({
                     modelNames={entry?.model_names}
                     effort={effort}
                     levels={values}
+                    speed={speed}
+                    speeds={speeds}
+                    swarm={activeSelection.swarm}
+                    supportsSwarm={supportsSwarm}
                     modelEfforts={entry?.model_efforts}
+                    modelSpeeds={entry?.model_speeds}
                     sourceLabel={sourceLabel}
                     warning={warning}
                     notes={notes}
                     disabled={locked || !entry}
                     onModelChange={(nextModel) =>
                       updateSelection(
-                        selectionFor(activeCatalog, agent, { model: nextModel, permission }),
+                        selectionFor(activeCatalog, agent, {
+                          model: nextModel,
+                          permission,
+                          ...(supportsSwarm ? { swarm: Boolean(activeSelection.swarm) } : {}),
+                        }),
                       )
                     }
                     onEffortChange={(value) => updateSelection({ ...activeSelection, effort: value })}
+                    onSpeedChange={(speed) => updateSelection({ ...activeSelection, speed })}
+                    onSwarmChange={(swarm) => updateSelection({ ...activeSelection, swarm })}
                   />
                 </div>
               )}

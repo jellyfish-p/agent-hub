@@ -15,6 +15,11 @@ function context(used, sessionId = sid) {
   const update = { sessionUpdate: 'usage_update', used, size: 128000, _meta: { private: true } };
   send({ method: 'session/update', params: { sessionId, update } });
 }
+function commands(sessionId = sid) {
+  const availableCommands = sessionId === sid && existsSync('no-swarm') ? [] : [{ name: 'swarm' }];
+  const update = { sessionUpdate: 'available_commands_update', availableCommands };
+  send({ method: 'session/update', params: { sessionId, update } });
+}
 function options() {
   const choices = {
     model: ['other', 'fixture-model'],
@@ -73,12 +78,17 @@ async function main() {
       });
     } else if (method === 'session/new' || method === 'session/load') {
       assert.equal(realpathSync(p.cwd), realpathSync(process.cwd()));
+      commands('other-session');
       if (method === 'session/load') {
+        commands();
         assert.equal(p.sessionId, sid);
         chunk('old history');
         context(99123);
         reply({ configOptions: options() });
-      } else reply({ sessionId: sid, configOptions: options() });
+      } else {
+        reply({ sessionId: sid, configOptions: options() });
+        commands();
+      }
     } else if (method === 'session/set_config_option') {
       assert(p.sessionId === sid && Object.hasOwn(state, p.configId));
       if (existsSync('reject')) send({ id, error: { code: -32602, message: 'configuration rejected' } });

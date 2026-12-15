@@ -4,6 +4,7 @@ import { useLocation } from 'react-router';
 import type { WorkspaceMemory } from './drafts';
 import { paths, usePageNavigation, workspacePath } from './routes';
 import {
+  speeds,
   usagePeriods,
   type FleetStatus,
   type Selection,
@@ -11,13 +12,16 @@ import {
   type UsageSummary,
 } from '../../packages/protocol/jobs.js';
 import type { Remote } from '../../packages/protocol/remote.js';
-import type { Catalog, Device, Job } from './types';
+import { settingsText, type Catalog, type Device, type Job } from './types';
 import { dispatchJob, forwardFile, type DispatchRequest, type TransferFile } from './dispatch';
 import type { QuickIntent } from './QuickPanel';
 import { watch } from './watch';
 
 export type { DispatchRequest, TransferFile };
-export type Preset = { label: string; agent: string; model: string; effort: string };
+export type Preset = { label: string } & Pick<
+  Selection,
+  'agent' | 'model' | 'effort' | 'speed' | 'swarm'
+>;
 type Choose = (name: string, job?: Job) => void;
 type Snapshot = { status?: FleetStatus; catalog?: Catalog };
 type Metrics = { summary?: UsageSummary; quotas?: Record<string, HarnessQuota> };
@@ -33,8 +37,15 @@ function usePresets(account: string) {
         map.set(
           name,
           presets
-            .map(({ label, agent, model, effort }) => ({ label, agent, model, effort }))
-            .filter((p) => Object.values(p).every((x) => typeof x === 'string')),
+            .filter((p) => [p.label, p.agent, p.model, p.effort].every((x) => typeof x === 'string'))
+            .map(({ label, agent, model, effort, speed, swarm }) => ({
+              label,
+              agent,
+              model,
+              effort,
+              ...(speed && speeds.includes(speed) && { speed }),
+              ...(agent === 'agy' && swarm === true && { swarm }),
+            })),
         );
       }
     } catch {
@@ -48,8 +59,8 @@ function usePresets(account: string) {
     const next = new Map(saved);
     const list = (saved.get(name) ?? []).filter((p) => p.label !== label);
     if (selection) {
-      const { agent, model, effort } = selection;
-      list.push({ label, agent, model, effort });
+      const { agent, model, effort, speed, swarm } = selection;
+      list.push({ label, agent, model, effort, speed, swarm });
     }
     next.set(name, list);
     setSaved(next);
@@ -273,7 +284,7 @@ export function useFleetController(
     const caps = catalog(req.target);
     if (!caps) throw Error('正在获取目标设备能力，请稍后重试');
     const job = await dispatchJob(remote, target, device, caps, req);
-    const details = [job.agent, job.model, job.effort].filter(Boolean).join(' · ');
+    const details = job.agent && [job.agent, settingsText(job, true)].join(' · ');
     toast('已派发到 ' + (device.alias || device.name), {
       description: details || job.title,
       duration: 6500,

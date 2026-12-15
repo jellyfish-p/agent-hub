@@ -43,7 +43,7 @@ export async function dispatchJob(
   if (!prompt?.trim() || Array.from(prompt).length > 48_000)
     throw Error('请填写任务内容，最多 48000 字');
   if (attachments.length + outbox.length > 8) throw Error('每次最多 8 个附件');
-  const { agent, model, effort, permission: initial } = quickSelection(catalog, selection);
+  const { agent, model, effort, speed, swarm, permission: initial } = quickSelection(catalog, selection);
   const modes = catalog.agents[agent].permission_modes ?? [];
   const permission = selection?.permission ?? initial;
   if ((modes.length || agent === 'codex' || permission) && (!permission || !modes.includes(permission)))
@@ -68,6 +68,8 @@ export async function dispatchJob(
     agent,
     model,
     effort,
+    speed,
+    swarm,
     permission,
     prompt,
     files: ids,

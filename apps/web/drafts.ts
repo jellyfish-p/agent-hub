@@ -14,6 +14,11 @@ type Draft = {
 type Notebook = { tab: Tab; job?: Job; shell?: Job; drafts: Map<string, Draft> };
 export type WorkspaceMemory = Map<string, Notebook>;
 
+// /swarm launches a team for one request. Reopening a job must not launch another.
+function followUp(catalog: Catalog, job?: Job) {
+  return selectionFor(catalog, job?.agent, job && { ...job, swarm: false });
+}
+
 // Owned by a single login. Unmounting an inactive device stops log reads and
 // invalidates uploads without persisting a message or a File to browser storage.
 export function useDrafts(memory: WorkspaceMemory, target: string, tab: Tab, catalog?: Catalog) {
@@ -27,14 +32,12 @@ export function useDrafts(memory: WorkspaceMemory, target: string, tab: Tab, cat
   const [mentionMode, setMentionMode] = useState<MentionMode>(saved?.mentionMode ?? 'auto');
   const [directPick, setDirectPick] = useState(saved?.directPick);
   const [selection, setSelection] = useState<Selection | undefined>(
-    () => saved?.selection ?? (catalog ? selectionFor(catalog, job?.agent, job) : undefined),
+    () => saved?.selection ?? (catalog ? followUp(catalog, job) : undefined),
   );
 
   useLayoutEffect(() => {
     if (catalog)
-      setSelection((prev) =>
-        prev ? refreshSelection(catalog, prev) : selectionFor(catalog, job?.agent, job),
-      );
+      setSelection((prev) => (prev ? refreshSelection(catalog, prev) : followUp(catalog, job)));
   }, [catalog, job]);
 
   useLayoutEffect(() => {
@@ -88,8 +91,11 @@ export function useDrafts(memory: WorkspaceMemory, target: string, tab: Tab, cat
     // modes before restoring the selection from the task.
     if (!catalog) setSelection(draft?.selection);
     else if (draft?.selection) setSelection(refreshSelection(catalog, draft.selection));
-    else if (next) setSelection(selectionFor(catalog, next.agent, next));
-    else setSelection(selectionFor(catalog, selection?.agent, { ...selection, permission: undefined }));
+    else if (next) setSelection(followUp(catalog, next));
+    else
+      setSelection(
+        selectionFor(catalog, selection?.agent, { ...selection, permission: undefined, swarm: false }),
+      );
   }
   return {
     shell,

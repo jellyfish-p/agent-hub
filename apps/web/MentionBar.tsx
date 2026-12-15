@@ -4,7 +4,7 @@ import type { Selection } from './agentSelection';
 import type { Preset } from './fleet';
 import { harnessName } from './harnesses';
 import type { Mention } from './mentions';
-import type { Device } from './types';
+import { samePreset, settingsText, type Device } from './types';
 
 function deviceText(device: Device) {
   return device.alias && device.alias !== device.name ? `${device.alias} (${device.name})` : device.name;
@@ -165,11 +165,8 @@ export function MentionBar({
             预设
           </span>
           {presets.map((preset) => {
-            const active =
-              selection?.agent === preset.agent &&
-              selection?.model === preset.model &&
-              selection?.effort === preset.effort;
-            const detail = [harnessName(preset.agent), preset.model, preset.effort]
+            const active = samePreset(selection, preset);
+            const detail = [harnessName(preset.agent), settingsText(preset, true)]
               .filter(Boolean)
               .join(' · ');
             return (

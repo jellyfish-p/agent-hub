@@ -6,6 +6,8 @@ export function active(state: JobState) {
 }
 export type TaskKind = 'agent' | 'terminal';
 export type Device = { name: string; online: boolean; os: string; alias: string };
+export const speeds = ['standard', 'fast', 'ultrafast'] as const;
+export type Speed = (typeof speeds)[number];
 export type Agent = {
   models: string[];
   permission_modes?: string[];
@@ -13,7 +15,9 @@ export type Agent = {
   model_names?: Record<string, string>;
   efforts?: string[];
   model_efforts?: Record<string, string[]>;
+  model_speeds?: Record<string, Speed[]>;
   supports_steer?: boolean;
+  supports_swarm?: boolean;
   streaming?: boolean;
   source?: string;
 };
@@ -48,6 +52,11 @@ export function effortLevels(agent: string, entry: ModelOptions, model: string):
       return [];
   }
   return choices;
+}
+
+export function speedLevels(entry: Pick<Agent, 'model_speeds'>, model: string): Speed[] {
+  const choices = entry.model_speeds;
+  return choices && Object.hasOwn(choices, model) ? choices[model] : [];
 }
 
 // Antigravity also advertises full IDs such as "model-high".
@@ -117,6 +126,8 @@ export type Job = {
   approval_id?: string;
   model?: string;
   effort?: string;
+  speed?: Speed;
+  swarm?: boolean;
   streaming?: boolean;
   supports_steer?: boolean;
   can_steer?: boolean;
@@ -180,6 +191,8 @@ export type Selection = {
   agent: string;
   model: string;
   effort: string;
+  speed?: Speed;
+  swarm?: boolean;
   permission?: string;
   fromCatalog?: boolean;
 };
@@ -196,7 +209,7 @@ export function preferredEffort(levels: string[]) {
 export function selectionFor(
   catalog?: Catalog,
   agent = firstAgent(catalog),
-  selected?: Pick<Job, 'model' | 'effort' | 'permission'>,
+  selected?: Pick<Job, 'model' | 'effort' | 'speed' | 'swarm' | 'permission'>,
 ): Selection {
   const entry = catalog && Object.hasOwn(catalog.agents, agent) ? catalog.agents[agent] : undefined;
   const id = selected?.model || entry?.models.find(isModelId) || '';
@@ -210,11 +223,16 @@ export function selectionFor(
       : initialPermission(modes);
   if (!entry || !isModelId(model)) return { agent, model, effort, permission };
   const levels = effortLevels(agent, entry, model);
+  const available = speedLevels(entry, model);
   return {
     agent,
     model,
     permission,
     effort: levels.includes(effort) ? effort : preferredEffort(levels),
+    ...(agent === 'agy' && entry.supports_swarm && { swarm: selected?.swarm === true }),
+    ...(available.length && {
+      speed: selected?.speed && available.includes(selected.speed) ? selected.speed : 'standard',
+    }),
     fromCatalog: entry.models.includes(model),
   };
 }
@@ -222,29 +240,36 @@ export function selectionFor(
 // Defaults are for missing fields only. Never replace an explicit unsupported choice.
 export function quickSelection(
   catalog: Catalog,
-  options: Pick<Partial<Selection>, 'agent' | 'model' | 'effort'> = {},
+  options: Pick<Partial<Selection>, 'agent' | 'model' | 'effort' | 'speed' | 'swarm'> = {},
 ): Selection {
-  const { model, effort } = options;
+  const { model, effort, speed, swarm } = options;
   if (model != null && !isModelId(model)) throw Error('Invalid model ID');
   const agent =
     options.agent ??
     (model
       ? Object.keys(catalog.agents).find((name) => {
+          // Another harness may list the same Gemini model before agy.
+          if (swarm && name !== 'agy') return false;
           const entry = catalog.agents[name];
           return (
             entry.models.includes(model) || (name === 'agy' && !!agyVariant(model, entry.model_efforts))
           );
         })
-      : firstAgent(catalog));
+      : swarm
+        ? 'agy'
+        : firstAgent(catalog));
   if (!agent || !Object.hasOwn(catalog.agents, agent)) {
     if (!options.agent && model)
       throw Error('Model not found in catalog. Specify an agent for a custom model ID');
     throw Error('Agent not installed: ' + (agent || 'no available agent'));
   }
-  const selected = selectionFor(catalog, agent, { model, effort });
+  const selected = selectionFor(catalog, agent, { model, effort, speed, swarm });
   if (!isModelId(selected.model)) throw Error('No available model for ' + agent);
   if (agent === 'ollama' && !selected.fromCatalog) throw Error('Choose an installed Ollama model');
   if (effort != null && effort !== selected.effort)
     throw Error(`Unsupported effort '${effort}' for ${agent}/${selected.model}`);
+  if (speed != null && speed !== selected.speed)
+    throw Error(`Unsupported speed '${speed}' for ${agent}/${selected.model}`);
+  if (swarm && !selected.swarm) throw Error('Swarm requires a supported agy installation');
   return selected;
 }

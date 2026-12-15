@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { check } from '../storage/common.js';
 import { bounded } from '../storage/files.js';
+import type { Speed } from '../protocol/jobs.js';
 import type { Readable, Writable } from 'node:stream';
 
 export { check };
@@ -13,6 +14,9 @@ export interface AgentSpec {
   images: string[];
   model: string;
   effort: string;
+  speed?: Speed;
+  swarm?: boolean;
+  legacy_fast?: boolean;
   permission?: string;
   permission_prompt?: boolean;
   session: string | null;

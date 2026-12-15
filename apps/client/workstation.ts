@@ -70,6 +70,8 @@ function fleetJob(job: Status): Status {
     agent: job.agent,
     model: job.model,
     effort: job.effort,
+    speed: job.speed,
+    swarm: job.swarm,
     permission: job.permission,
     approval_id: job.approval_id,
     usage: job.usage,
@@ -205,7 +207,7 @@ export class Workstation {
             input;
         }
       }
-      const [model, effort] = resolve(agent, entry, args, prev);
+      const [model, effort, speed] = resolve(agent, entry, args, prev);
       const modes: string[] = entry.permission_modes ?? [];
       check(web || args.permission === undefined, 'Only the Web console can select permissions');
       if (web && agent === 'codex') check(modes.length, '无法确认 Codex 权限，请刷新设备后重试');
@@ -220,6 +222,7 @@ export class Workstation {
         agent,
         model,
         effort,
+        speed,
         permission,
         streaming: !!entry.streaming,
         supports_steer: !!entry.supports_steer,
@@ -233,7 +236,10 @@ export class Workstation {
       if (agent === 'agy') {
         spec.full_access = entry.full_access;
         options.transport = 'acp';
+        if (args.swarm) options.swarm = true;
       }
+      if (agent === 'codex' && speed === 'fast' && entry.legacy_fast_models?.includes(model))
+        spec.legacy_fast = true;
       if (agent === 'ollama' && effort) spec.think = entry.think_values[model][effort];
       if (agent === 'opencode') spec.variant_mode = entry.variant_mode ?? 'suffix';
       Object.assign(spec, options, { prompt, session, images, executable: entry.executable, web });
@@ -364,6 +370,7 @@ export class Workstation {
         for (const info of Object.values(agents)) {
           delete info.executable;
           delete info.think_values;
+          delete info.legacy_fast_models;
         }
         return {
           device: this.name,

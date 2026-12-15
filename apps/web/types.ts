@@ -1,6 +1,13 @@
 import type { Remote, Receipt } from '../../packages/protocol/remote.js';
 
-import { active, type TaskKind, type Job, type JobState } from '../../packages/protocol/jobs.js';
+import {
+  active,
+  type TaskKind,
+  type Job,
+  type JobState,
+  type Selection,
+  type Speed,
+} from '../../packages/protocol/jobs.js';
 export type { Agent, Catalog, Device, Job, JobPage, TaskKind } from '../../packages/protocol/jobs.js';
 export type Attachment = File | Receipt;
 export type Tab = TaskKind | 'files';
@@ -22,10 +29,33 @@ export type Session = {
 export function live(job: Job) {
   return active(job.state);
 }
-export function settingsText(job: Job, compact = false) {
+export const speedNames: Record<Speed, string> = {
+  standard: '标准',
+  fast: 'Fast',
+  ultrafast: 'Ultrafast',
+};
+
+export function samePreset(current: Selection | undefined, preset: Selection) {
+  return (
+    current?.agent === preset.agent &&
+    current.model === preset.model &&
+    current.effort === preset.effort &&
+    (current.speed ?? 'standard') === (preset.speed ?? 'standard') &&
+    Boolean(current.swarm) === Boolean(preset.swarm)
+  );
+}
+
+export function settingsText(
+  job: Pick<Job, 'agent' | 'model' | 'effort' | 'speed' | 'swarm'>,
+  compact = false,
+) {
   const values = [
     job.model && (compact ? job.model : '模型 ' + job.model),
     job.effort && (compact ? job.effort : '思考强度 ' + job.effort),
+    job.speed &&
+      (!compact || job.speed !== 'standard') &&
+      (compact ? '' : '速度 ') + speedNames[job.speed],
+    job.agent === 'agy' && job.swarm && 'Swarm',
   ];
   return values.filter(Boolean).join(' · ') || '模型未记录';
 }

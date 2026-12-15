@@ -169,6 +169,15 @@ function approvalPreview(method: string, params: Fields, item?: Fields) {
 
 export function codex(spec: AgentSpec, hooks: AgentHooks) {
   const mode = spec.permission ?? 'full';
+  // Omission preserves the CLI's settings. An explicit standard speed clears a
+  // previous accelerated tier even when resuming an existing thread.
+  const tier = spec.speed && {
+    serviceTier: {
+      standard: null,
+      fast: spec.legacy_fast ? 'fast' : 'priority',
+      ultrafast: 'ultrafast',
+    }[spec.speed],
+  };
   check(Object.hasOwn(permissions, mode), 'Unsupported Codex permission mode');
   const { sandbox, type, approvalPolicy, approvalsReviewer } = permissions[mode];
   return runChild(spec, ['app-server', '--stdio'], hooks, async (proc) => {
@@ -284,6 +293,7 @@ export function codex(spec: AgentSpec, hooks: AgentHooks) {
         approvalsReviewer,
         sandbox,
         model: spec.model,
+        ...tier,
         ...(spec.session ? { threadId: spec.session, excludeTurns: true } : {}),
       });
       threadId = thread.thread?.id;
@@ -298,6 +308,7 @@ export function codex(spec: AgentSpec, hooks: AgentHooks) {
         threadId,
         input: inputs(spec.prompt, spec.images),
         model: spec.model,
+        ...tier,
         ...(spec.effort ? { effort: spec.effort } : {}),
       });
       check(turn?.id && (!turnId || turn.id === turnId), 'Unexpected Codex turn');

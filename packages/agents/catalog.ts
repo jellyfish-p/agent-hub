@@ -2,7 +2,14 @@ import { execFile } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join, resolve as absolute } from 'node:path';
-import { agyVariant, effortLevels, isModelId } from '../protocol/jobs.js';
+import {
+  agyVariant,
+  effortLevels,
+  isModelId,
+  speedLevels,
+  speeds,
+  type Speed,
+} from '../protocol/jobs.js';
 import { listCodexModels } from './codex.js';
 import { claudeModes } from './nativePermissions.js';
 import { cliModes } from './cliPermissions.js';
@@ -19,13 +26,16 @@ function isEffort(value: unknown): value is string {
   return typeof value === 'string' && value.toLowerCase() !== 'default' && TOKEN.test(value);
 }
 
-// Only a continuation of the same model may inherit an effort.
+// Only a continuation of the same model may inherit effort and speed.
 export function resolve(
   agent: string,
   entry: Fields,
   args: Fields,
   prior?: Fields | null,
-): [string, string] {
+): [string, string, Speed?] {
+  check(args.swarm === undefined || typeof args.swarm === 'boolean', 'Invalid Swarm option');
+  if (args.swarm)
+    check(agent === 'agy' && entry.supports_swarm, 'Swarm requires a supported agy installation');
   let model = args.model ?? prior?.model;
   let effort = args.effort;
   check(isModelId(model), `${agent} requires an explicit model ID`);
@@ -43,11 +53,19 @@ export function resolve(
   if (agent === 'ollama') check(entry.models?.includes(model), 'Choose an installed Ollama model');
   const options = effortLevels(agent, entry, model);
   check(!options.length || effort, `${agent} requires an explicit effort for ${model}`);
-  if (!effort) return [model, ''];
   check(
-    options.includes(effort),
+    !effort || options.includes(effort),
     `Unsupported effort '${effort}' for ${agent}/${model}. Available: ${options.join(', ') || 'no adjustable levels'}`,
   );
+  const available = speedLevels(entry, model);
+  if (args.speed != null) {
+    check(available.includes(args.speed), `Unsupported speed for ${agent}/${model}`);
+    return [model, effort, args.speed];
+  }
+  if (prior?.speed && model === prior.model && available.includes(prior.speed))
+    return [model, effort, prior.speed];
+  // A resumed Codex thread can carry its previous tier across model changes.
+  if (prior?.speed && agent === 'codex' && entry.supports_steer) return [model, effort, 'standard'];
   return [model, effort];
 }
 
@@ -57,6 +75,8 @@ function unique(items: string[]) {
 
 export function codexOptions(catalog: Fields) {
   const supported = new Map<string, string[]>();
+  const modelSpeeds = new Map<string, Speed[]>();
+  const legacyFast: string[] = [];
   const names = new Map<string, string>();
   for (const item of catalog.data ?? []) {
     const model = item?.model ?? item?.id;
@@ -72,6 +92,17 @@ export function codexOptions(catalog: Fields) {
     );
     if (typeof item.displayName === 'string' && item.displayName.trim())
       names.set(model, item.displayName.trim());
+    // New app servers advertise service tier IDs. Older ones only list speed names.
+    const tiers = Array.isArray(item.serviceTiers) ? item.serviceTiers : item.additionalSpeedTiers;
+    if (Array.isArray(tiers)) {
+      const ids = tiers.map((tier) => (typeof tier === 'string' ? tier : tier?.id));
+      if (ids.includes('fast') && !ids.includes('priority')) legacyFast.push(model);
+      const available = speeds.filter(
+        (speed) =>
+          speed === 'standard' || ids.includes(speed) || (speed === 'fast' && ids.includes('priority')),
+      );
+      if (available.length > 1) modelSpeeds.set(model, available);
+    }
   }
   return {
     models: [...supported.keys()],
@@ -79,8 +110,18 @@ export function codexOptions(catalog: Fields) {
     permission_modes: catalog.permission_modes,
     model_names: Object.fromEntries(names),
     model_efforts: Object.fromEntries(supported),
+    model_speeds: Object.fromEntries(modelSpeeds),
+    legacy_fast_models: legacyFast,
     efforts: unique([...supported.values()].flat()),
   };
+}
+
+function versionAtLeast(version: string, major: number, minor: number, patch: number) {
+  const match = /\b(\d+)\.(\d+)\.(\d+)/.exec(version);
+  if (!match) return false;
+  if (Number(match[1]) !== major) return Number(match[1]) > major;
+  if (Number(match[2]) !== minor) return Number(match[2]) > minor;
+  return Number(match[3]) >= patch;
 }
 
 export function claudeOptions(help: string, models: string[], version: string) {
@@ -92,23 +133,34 @@ export function claudeOptions(help: string, models: string[], version: string) {
   const detail = help.split('--effort')[1]?.split('\n  -')[0]?.slice(0, 400);
   let efforts = detail ? CLAUDE.filter((v) => new RegExp('\\b' + v + '\\b').test(detail)) : [];
   if (help.includes('--effort') && !efforts.length) efforts = ['low', 'medium', 'high'];
-  // Only advertise priority controls on CLI builds with known support.
-  const match = /\b(\d+)\.(\d+)\.(\d+)/.exec(version);
-  const modern =
-    match &&
-    (+match[1]! > 2 ||
-      (+match[1]! === 2 && (+match[2]! > 1 || (+match[2]! === 1 && +match[3]! >= 286))));
+  // Only advertise per-session settings and priorities on builds with known support.
+  const atLeast = (patch: number) => versionAtLeast(version, 2, 1, patch);
+  const modelSpeeds = new Map<string, Speed[]>();
+  if (atLeast(205) && /(?:^|\s)--settings(?:\s|$)/m.test(help)) {
+    for (const model of models) {
+      if (
+        model === 'opus' ||
+        /^claude-opus-5(?:[-.]5)?(?:-\d{8})?(?:\[1m\])?$/.test(model) ||
+        (atLeast(322) && /^claude-fable-5[-.]2(?:-\d{8})?(?:\[1m\])?$/.test(model))
+      )
+        modelSpeeds.set(model, ['standard', 'fast']);
+    }
+  }
   return {
     streaming,
     permission_modes: claudeModes(help, steer),
     permission_prompt: steer && help.includes('--permission-prompt-tool'),
     efforts,
+    model_speeds: Object.fromEntries(modelSpeeds),
     supports_steer: steer,
     model_efforts: Object.fromEntries(
       models.map((name) => [name, effortLevels('claude', { efforts }, name)]),
     ),
     ...(steer
-      ? { transport: 'stream-json', steer_priorities: modern ? ['next', 'now', 'later'] : ['next'] }
+      ? {
+          transport: 'stream-json',
+          steer_priorities: atLeast(286) ? ['next', 'now', 'later'] : ['next'],
+        }
       : {}),
   };
 }
@@ -132,7 +184,7 @@ export function openCodeOptions(text: string, help: string) {
   };
 }
 
-export function agyOptions(text: string) {
+export function agyOptions(text: string, version: string) {
   const models = new Map<string, Set<string>>();
   for (const row of text.split(/\r?\n/)) {
     const [id, label] = row.split('\t');
@@ -147,6 +199,8 @@ export function agyOptions(text: string) {
   return {
     models: [...models.keys()],
     source: 'acp',
+    // Swarm shipped in 1.5.5. Check the session's actual command list before sending.
+    supports_swarm: versionAtLeast(version, 1, 5, 5),
     model_efforts: Object.fromEntries(
       [...models].map(([k, levels]) => [k, AGY.filter((v) => levels.has(v))]),
     ),
@@ -280,7 +334,7 @@ async function probe(name: string, cwd: string): Promise<Fields | undefined> {
         entry.permission_modes = ['ask', ...(help.includes('--sandbox') ? ['sandbox'] : []), 'deny'];
         entry.supports_full_access = help.includes('--dangerously-skip-permissions');
         Object.assign(entry, { streaming: true, supports_steer: true, transport: 'acp', efforts: AGY });
-        Object.assign(entry, agyOptions(await output('models')));
+        Object.assign(entry, agyOptions(await output('models'), entry.version));
         break;
       }
       case 'claude':

@@ -15,6 +15,7 @@ async function main() {
       '--permission-mode <mode> (choices: "acceptEdits", "auto", "bypassPermissions", "dontAsk", "manual", "plan")',
     );
     console.log('--permission-prompt-tool <tool>');
+    console.log('--settings <file-or-json>');
     return console.log('--effort <level> (choices: low, medium, high, xhigh, max)');
   }
   const flag = (name) => args[args.indexOf(name) + 1];
