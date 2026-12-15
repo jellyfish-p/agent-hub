@@ -14,7 +14,7 @@ Agent Hub 2 使用 `a2` 协议。首次部署请在构建完成后[生成配对�
 | -------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | 中转主机 | [Go Server](server/)                                  | 接受 WSS 连接，转发加密消息，保存共享密文，提供内嵌网页                                    |
 | 执行电脑 | [Node Client](apps/client/) 和 [Runner](apps/runner/) | 探测本地工具、启动任务、通过 Unix 域套接字追加指令与停止任务                               |
-| 调度电脑 | [Node MCP](apps/mcp/)                                 | 通过 stdio 提供 24 个工具和 3 个提示模板，多个请求复用一条 WSS 连接                        |
+| 调度电脑 | [Node MCP](apps/mcp/)                                 | 通过 stdio 提供 25 个工具和 3 个提示模板，多个请求复用一条 WSS 连接                        |
 | 浏览器   | [React Web](apps/web/)                                | 使用 shadcn/ui 响应式界面，与 MCP 共用 [TypeScript 协议和文件传输代码](packages/protocol/) |
 
 ### 安装发布版
@@ -541,7 +541,7 @@ pnpm hub register vault-v2/mac-a.secret.json unit-tests -- node --test
 
 ## MCP 工具清单
 
-独立 MCP 的 `agent_spawn` 和 `quick_dispatch` 可用 `review: true` 新建只读 Codex Review。该任务续聊仍保持只读。原生 Codex 历史无法核实原权限时也只允许可验证的只读续聊。需要写入时请新建开发任务。
+独立 MCP 的 `agent_spawn` 和 `quick_dispatch` 可用 `review: true` 新建只读 Codex Review。该任务续聊仍保持只读。若回执丢失，可使用同一设备的 `control_operation_get(device, action, operation_id)` 查询，操作名为 `agent.review` 或 `agent.resume-review`。原生 Codex 历史无法核实原权限时也只允许可验证的只读续聊。需要写入时请新建开发任务。
 
 `agent_wait_many` 接受最多 12 个带 `device`、`id` 和可选 `offset` 的任务。设置 `mode` 为 `any` 或 `all`，等待默认 30 秒，最长 120 秒。遇到待人工审批会提前返回，其他任务继续执行。绑定 MCP 的设备固定，调用时省略 `device`。
 

@@ -206,7 +206,7 @@ test('Go WSS, two Node clients, independent runners and stdio MCP', { timeout: 9
   const { mcp, call, control, key, caller, root, restart } = await stack(t);
   const { remote } = control;
   const { tools } = await mcp.listTools();
-  assert.equal(tools.length, 24);
+  assert.equal(tools.length, 25);
   assert(tools.some((tool) => tool.name === 'agent_wait_many'));
   assert.deepEqual(tools.find((t) => t.name === 'quick_dispatch').inputSchema.required.sort(), [
     'device',
@@ -639,6 +639,12 @@ test('MCP shortcuts across paired devices', { timeout: 90000 }, async (t) => {
     };
     const quick = await call('quick_dispatch', { ...options, wait_seconds: 8 });
     assert.equal(quick.result, 'read-only');
+    const receipt = await call('control_operation_get', {
+      device,
+      action: 'agent.review',
+      operation_id: quick.operation_id,
+    });
+    assert.equal(receipt.id, quick.job_id);
     const child = await call('agent_spawn', options);
     const read = await call('agent_wait', { device, id: child.id });
     assert.equal(read.result, 'read-only');

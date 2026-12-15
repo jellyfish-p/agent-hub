@@ -250,6 +250,16 @@ export async function mcp(config: Profile) {
     peer('catalog'),
   );
   tool(
+    'control_operation_get',
+    'Recover an independent Codex Review receipt on the same device without resubmitting.',
+    {
+      ...device,
+      action: z.enum(['agent.review', 'agent.resume-review']),
+      operation_id: s.regex(/^[a-f0-9]{32}$/),
+    },
+    peer('control.operation.get'),
+  );
+  tool(
     'agent_spawn',
     'Start a task and return its ID. files are target temp IDs. local_paths are uploaded from this MCP host. Check capabilities first. Every agent requires a model ID and an explicit effort whenever that model has selectable levels.',
     spawn,
