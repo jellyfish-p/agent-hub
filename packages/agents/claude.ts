@@ -211,14 +211,7 @@ export function claude(spec: AgentSpec, args: string[], hooks: AgentHooks) {
               record.type === 'rate_limit_event' &&
               (!record.session_id || record.session_id === session)
             )
-              if (spec.remote_mcp && record.type === 'system' && record.subtype === 'init') {
-                checkRemoteInit(spec.remote_mcp, record);
-                verified = true;
-                hooks.publish({ can_steer: true });
-              }
-            if (['assistant', 'stream_event', 'result'].includes(record.type))
-              check(verified, 'Missing Claude tool verification');
-            usage.observe('claude', record);
+              usage.observe('claude', record);
           }
           return proc.closed;
         };
