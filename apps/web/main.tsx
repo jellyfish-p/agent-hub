@@ -8,6 +8,7 @@ import { Login } from './Login';
 import { message, type Tab, type Device } from './types';
 import { watch } from './watch';
 import { FleetContext, useFleetController } from './fleet';
+import { useRevocationReconciler } from './revocations';
 import type { WorkspaceMemory } from './drafts';
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -165,6 +166,9 @@ function Devices({
   }, [connected, remote, refresh]);
 
   const fleet = useFleetController(remote, connected, devices ?? [], target, !tab, memory, refresh);
+  useRevocationReconciler(remote, connected, fleet.devices, () => {
+    toast('已确认解除跨设备绑定');
+  });
   // A deep link can arrive before the session or the paired-device list.
   // Never silently execute against the first online computer instead.
   if (tab && !devices) return <Loading>正在连接设备…</Loading>;
