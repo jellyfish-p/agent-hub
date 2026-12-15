@@ -344,7 +344,7 @@ test('caps exponential backoff, supports manual retry, deduplicates in-flight, a
   assert.equal(callCount, 1);
 });
 
-test('preserves concurrent cross-tab queues and syncs cross-tab confirmations', async () => {
+test('preserves concurrent cross-tab queues and requires positive target confirmation per tab', async () => {
   const storage = makeMemoryStorage();
   const b1 = '1'.repeat(32);
   const b2 = '2'.repeat(32);
@@ -360,21 +360,55 @@ test('preserves concurrent cross-tab queues and syncs cross-tab confirmations', 
     listenStorage: false,
   });
 
-  tabA.enqueue('mac-a', b1);
+  const { entry: b1Entry } = tabA.enqueue('mac-a', b1);
   tabB.enqueue('mac-b', b2);
 
   // Tab B's enqueue must read-merge-write and preserve Tab A's b1
   const stored = JSON.parse(storage.getItem(revocations.revocationStorageKey('https://tabs.example')));
   assert.equal(stored.length, 2);
 
-  // Tab A confirms b1 -> b2 must remain in storage, and Tab B sync sees b1 confirmed
-  await tabA.reconcile({ mutate: async () => ({ revoked: true }) }, ['mac-a']);
+  const appliedOps = new Set();
+  let sideEffects = 0;
+  const calls = [];
+  const targetRemote = {
+    mutate: async (to, action, args) => {
+      assert.equal(to, 'mac-a');
+      assert.equal(action, 'control.revoke');
+      calls.push({ to, action, args });
+      if (!appliedOps.has(args.operation_id)) {
+        appliedOps.add(args.operation_id);
+        sideEffects++;
+      }
+      return {
+        status: 'done',
+        binding_id: args.binding_id,
+        revoked: true,
+        operation_id: args.operation_id,
+      };
+    },
+  };
+
+  // Tab A confirms b1 -> b2 remains in storage, while Tab B never treats disappearance as confirmation
+  await tabA.reconcile(targetRemote, ['mac-a']);
   assert.equal(tabA.isConfirmed('mac-a', b1), true);
   assert.equal(tabA.isPending('mac-b', b2), true);
 
   tabB.syncFromStorage();
-  assert.equal(tabB.isPending('mac-a', b1), false);
+  assert.equal(tabB.isPending('mac-a', b1), true);
+  assert.equal(tabB.isConfirmed('mac-a', b1), false);
   assert.equal(tabB.isPending('mac-b', b2), true);
+
+  // Tab B reconciles against a positive target reply using the same operation_id (idempotent, no duplicate side effect)
+  await tabB.reconcile(targetRemote, ['mac-a']);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].args.operation_id, b1Entry.operation_id);
+  assert.equal(calls[1].args.operation_id, b1Entry.operation_id);
+  assert.equal(calls[1].args.binding_id, b1);
+  assert.equal(sideEffects, 1);
+  assert.equal(tabB.isPending('mac-a', b1), false);
+  assert.equal(tabB.isConfirmed('mac-a', b1), true);
+  assert.equal(tabB.isPending('mac-b', b2), true);
+  assert.equal(tabB.isConfirmed('mac-b', b2), false);
 });
 
 test('exported enqueueRevocation helper persists optional operation_id and disables YOLO reuse in Workspace', async () => {

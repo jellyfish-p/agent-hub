@@ -166,20 +166,26 @@ export function createRevocationManager(options: RevocationManagerOptions = {}) 
     return revocationStorageKey(activeScope);
   }
 
-  function readFromStorage(): { accessible: boolean; items: PendingRevocation[] } {
+  function readFromStorage(): {
+    accessible: boolean;
+    items: PendingRevocation[];
+    corrupt: boolean;
+  } {
     let raw: string | null;
     try {
       const store = resolveStorage();
-      if (!store) return { accessible: false, items: [] };
+      if (!store) return { accessible: false, items: [], corrupt: false };
       raw = store.getItem(getStorageKey());
     } catch {
-      return { accessible: false, items: [] };
+      return { accessible: false, items: [], corrupt: false };
     }
-    if (!raw) return { accessible: true, items: [] };
+    if (!raw) return { accessible: true, items: [], corrupt: false };
     try {
-      return { accessible: true, items: sanitizeStored(JSON.parse(raw), generateId) };
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return { accessible: true, items: [], corrupt: true };
+      return { accessible: true, items: sanitizeStored(parsed, generateId), corrupt: false };
     } catch {
-      return { accessible: true, items: [] };
+      return { accessible: true, items: [], corrupt: true };
     }
   }
 
@@ -205,41 +211,66 @@ export function createRevocationManager(options: RevocationManagerOptions = {}) 
     }
   }
 
-  function syncFromStorage(notify: boolean): boolean {
-    const { accessible, items } = readFromStorage();
-    let changed = false;
-    if (!accessible) {
-      if (!storageDenied) {
-        storageDenied = true;
-        changed = true;
+  let syncingStorage = false;
+
+  function syncFromStorage(notify: boolean, repersist = true): boolean {
+    if (syncingStorage) return false;
+    syncingStorage = true;
+    try {
+      const { accessible, items, corrupt } = readFromStorage();
+      let changed = false;
+      if (!accessible) {
+        if (!storageDenied) {
+          storageDenied = true;
+          changed = true;
+        }
+        if (changed && notify) emit();
+        return changed;
+      }
+      const diskMap = new Map<string, PendingRevocation>();
+      for (const item of items) {
+        diskMap.set(revocationKey(item.target, item.binding_id), item);
+      }
+      // Never mark confirmed or remove local pending solely on disappearance from disk;
+      // a positive remote.mutate reply in confirm() is required.
+      for (const [key, item] of diskMap) {
+        if (confirmed.has(key)) continue;
+        persistedKeys.add(key);
+        if (!pending.has(key)) {
+          pending.set(key, item);
+          changed = true;
+        }
+      }
+      let missingFromDisk = false;
+      for (const key of pending.keys()) {
+        if (!diskMap.has(key)) {
+          missingFromDisk = true;
+          break;
+        }
+      }
+      if (repersist && pending.size > 0 && (missingFromDisk || corrupt)) {
+        const persisted = writeToStorage([...pending.values()]);
+        if (persisted) {
+          if (storageDenied) {
+            storageDenied = false;
+            changed = true;
+          }
+          for (const key of pending.keys()) persistedKeys.add(key);
+        } else {
+          if (!storageDenied) {
+            storageDenied = true;
+            changed = true;
+          }
+          for (const key of pending.keys()) {
+            if (!diskMap.has(key)) persistedKeys.delete(key);
+          }
+        }
       }
       if (changed && notify) emit();
       return changed;
+    } finally {
+      syncingStorage = false;
     }
-    const diskMap = new Map<string, PendingRevocation>();
-    for (const item of items) {
-      diskMap.set(revocationKey(item.target, item.binding_id), item);
-    }
-    for (const key of [...pending.keys()]) {
-      if (!diskMap.has(key) && persistedKeys.has(key)) {
-        pending.delete(key);
-        persistedKeys.delete(key);
-        backoff.delete(key);
-        errors.delete(key);
-        confirmed.add(key);
-        changed = true;
-      }
-    }
-    for (const [key, item] of diskMap) {
-      persistedKeys.add(key);
-      if (!pending.has(key)) {
-        pending.set(key, item);
-        confirmed.delete(key);
-        changed = true;
-      }
-    }
-    if (changed && notify) emit();
-    return changed;
   }
 
   function ensureScope() {
@@ -268,7 +299,7 @@ export function createRevocationManager(options: RevocationManagerOptions = {}) 
       throw Error('Invalid revocation target or binding_id');
     }
     ensureScope();
-    syncFromStorage(false);
+    syncFromStorage(false, false);
     const key = revocationKey(cleanTarget, cleanBinding);
     let entry = pending.get(key);
     if (!entry) {
@@ -304,7 +335,9 @@ export function createRevocationManager(options: RevocationManagerOptions = {}) 
       const merged = new Map<string, PendingRevocation>();
       for (const item of items) {
         const k = revocationKey(item.target, item.binding_id);
-        if (k !== key) merged.set(k, item);
+        if (confirmed.has(k)) continue;
+        merged.set(k, item);
+        if (!pending.has(k)) pending.set(k, item);
       }
       for (const [k, item] of pending) {
         if (!merged.has(k)) merged.set(k, item);
@@ -316,6 +349,8 @@ export function createRevocationManager(options: RevocationManagerOptions = {}) 
       } else {
         storageDenied = true;
       }
+    } else {
+      storageDenied = true;
     }
     emit();
   }
@@ -499,7 +534,7 @@ export function createRevocationManager(options: RevocationManagerOptions = {}) 
   ) {
     const onStorage = (event: StorageEvent) => {
       ensureScope();
-      if (event.key === getStorageKey()) {
+      if (event.key === null || event.key === getStorageKey()) {
         syncFromStorage(true);
       }
     };
@@ -516,7 +551,10 @@ export function createRevocationManager(options: RevocationManagerOptions = {}) 
     reconcile,
     nextRetryDelayMs,
     resetBackoffForTarget,
-    syncFromStorage: () => syncFromStorage(true),
+    syncFromStorage: () => {
+      ensureScope();
+      return syncFromStorage(true);
+    },
     isPending,
     isConfirmed,
     status,
