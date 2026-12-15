@@ -83,9 +83,12 @@ export function codexReview(
       if (!nonempty(net.host) || !nonempty(net.protocol)) return;
       detail.networkApprovalContext = { host: net.host, protocol: net.protocol };
     }
-    const command = params.command ?? (kind === 'writeStdin' ? undefined : item?.command);
+    // A subcommand or stdin callback refers to a distinct action. Never
+    // substitute the original parent command when that action is missing.
+    const direct = kind !== 'command' || params.approvalId != null;
+    const command = params.command ?? (direct ? undefined : item?.command);
     const cwd = params.cwd ?? item?.cwd;
-    if (!net || command != null || kind === 'writeStdin') {
+    if (!net || command != null || kind !== 'command') {
       if (!nonempty(command) || !nonempty(cwd)) return;
       Object.assign(detail, { command, cwd });
     }
@@ -94,7 +97,7 @@ export function codexReview(
   const request: NativeReview = {
     turn_id: turnId,
     detail,
-    manual: method === 'item/permissions/requestApproval',
+    manual: method === 'item/permissions/requestApproval' || detail.kind === 'humanCommand',
   };
   return { request, unchanged: () => [...paths].every(([path, value]) => version(path) === value) };
 }

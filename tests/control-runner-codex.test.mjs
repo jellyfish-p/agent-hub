@@ -181,3 +181,20 @@ test('runner uses its bound worker IPC and cancels pending native decisions by r
   assert.deepEqual(events, ['native.open', 'native.poll', 'native.cancel']);
   queue.close();
 });
+
+test('explicit human command checkpoints stay manual, and a subcommand cannot borrow its parent command', async () => {
+  const { codexReview } = await import('../dist/packages/agents/codexReview.js');
+  const method = 'item/commandExecution/requestApproval';
+  const fields = { turnId: id(), itemId: id(), approvalId: id(), cwd: '/project' };
+  const parent = { command: 'npm test' };
+  assert.equal(codexReview(method, fields, parent, '/project'), undefined);
+  const { request } = codexReview(
+    method,
+    { ...fields, kind: 'humanCommand', command: 'npm run build' },
+    parent,
+    '/project',
+  );
+  assert.equal(request.manual, true);
+  assert.equal(request.detail.command, 'npm run build');
+  assert.equal(request.detail.scope, undefined);
+});
