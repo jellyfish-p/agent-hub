@@ -1,10 +1,17 @@
-import { ShieldAlert, Zap } from 'lucide-react';
+import { FilePenLine, ShieldAlert, Zap } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { canWebApproveJob } from './control';
+import { FileApprovalDialog } from './FileApprovalDialog';
+import {
+  collectPendingFileApprovals,
+  fileApprovalActionLabel,
+  fileApprovalsForDevice,
+} from './fileApprovals';
 import { useFleet } from './fleet';
 import { live } from './types';
+import { useNow } from './usageFormat';
 
 type Props = {
   onNavigate?: () => void;
@@ -23,8 +30,10 @@ function projectName(path?: string) {
 }
 
 export function FleetRail({ onNavigate }: Props) {
-  const { devices, target, remote, catalog, status, choose, openPanel } = useFleet();
+  const { devices, target, remote, catalog, status, choose, openPanel, openFileApproval } = useFleet();
+  const nowMs = useNow(30_000);
   const onlineCount = devices.filter((device) => device.online).length;
+  const allFileApprovals = collectPendingFileApprovals(devices, status, nowMs);
 
   return (
     <section id="fleetRail" aria-label="多设备快切" className="flex shrink-0 flex-col">
@@ -48,6 +57,49 @@ export function FleetRail({ onNavigate }: Props) {
           </kbd>
         </Button>
       </div>
+      {allFileApprovals.length > 0 && (
+        <div
+          data-fleet-file-approvals={allFileApprovals.length}
+          className="mx-3 mb-2 rounded-xl border border-amber-600/30 bg-amber-50/85 p-2"
+        >
+          <div className="mb-1.5 flex items-center justify-between gap-1.5 px-0.5 text-[11px] font-semibold text-amber-950">
+            <span className="flex items-center gap-1">
+              <FilePenLine className="size-3.5 shrink-0 text-amber-800" aria-hidden="true" />
+              待审批文件
+            </span>
+            <span className="tabular-nums">{allFileApprovals.length} 项</span>
+          </div>
+          <ul
+            role="list"
+            aria-label="待审批文件操作"
+            className="flex max-h-28 flex-col gap-1 overflow-y-auto overscroll-contain"
+          >
+            {allFileApprovals.map(({ device, target: approvalTarget, approval }) => {
+              const deviceName = device.alias || device.name;
+              const actionText = fileApprovalActionLabel(approval.action);
+              return (
+                <li key={`${approvalTarget}:${approval.id}`}>
+                  <button
+                    type="button"
+                    data-rail-file-approval={approval.id}
+                    data-rail-file-target={approvalTarget}
+                    aria-label={`审批 ${deviceName} 的${actionText}`}
+                    onClick={() => openFileApproval?.(approvalTarget, approval)}
+                    className="flex w-full min-w-0 items-center gap-1.5 rounded-lg border border-amber-600/20 bg-background/95 px-2 py-1 text-left text-[11px] transition-colors outline-none hover:border-amber-600/45 hover:bg-background focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                      {deviceName} · {actionText}
+                    </span>
+                    <span className="shrink-0 rounded bg-amber-600 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                      审批
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
       <div className="flex items-center justify-between gap-2 px-4 pb-1">
         <h2 className="text-xs font-medium text-muted-foreground">设备</h2>
         <span className="text-[11px] text-muted-foreground tabular-nums">
@@ -68,6 +120,7 @@ export function FleetRail({ onNavigate }: Props) {
                 ? (info?.jobs ?? []).filter((job) => live(job) && !job.interactive)
                 : [];
               const approvals = running.filter((job) => canWebApproveJob(job, remote.cfg.name));
+              const fileApprovals = fileApprovalsForDevice(device, info, nowMs);
               const label = device.alias || device.name;
               const fullTitle = [
                 device.alias ? `${device.alias} (${device.name})` : device.name,
@@ -148,12 +201,35 @@ export function FleetRail({ onNavigate }: Props) {
                       </TooltipContent>
                     </Tooltip>
                   )}
+                  {approvals.length === 0 && fileApprovals.length > 0 && (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          data-fleet-file-approval={fileApprovals[0].id}
+                          data-fleet-file-target={device.name}
+                          aria-label={`处理 ${label} 的待审批文件操作${fileApprovals.length > 1 ? `（共 ${fileApprovals.length} 项）` : ''}`}
+                          onClick={() => openFileApproval?.(device.name, fileApprovals[0])}
+                          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-amber-600/25 bg-amber-500/15 px-1.5 text-[11px] font-medium text-amber-800 transition-colors outline-none hover:bg-amber-500/25 focus-visible:ring-2 focus-visible:ring-ring tabular-nums"
+                        >
+                          <FilePenLine className="size-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            {fileApprovals.length > 1 ? `文件 ${fileApprovals.length}` : '文件审批'}
+                          </span>
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent side="right" className="max-w-56 wrap-anywhere">
+                        待审批文件：{fileApprovalActionLabel(fileApprovals[0].action)}
+                      </TooltipContent>
+                    </Tooltip>
+                  )}
                 </li>
               );
             })}
           </ul>
         )}
       </div>
+      <FileApprovalDialog />
     </section>
   );
 }

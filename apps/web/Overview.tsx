@@ -5,6 +5,7 @@ import {
   BarChart3,
   Bot,
   Clock,
+  FilePenLine,
   FolderGit2,
   History,
   Laptop,
@@ -22,7 +23,14 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
-import { canWebApproveJob } from './control';
+import { canWebApproveJob, formatExpiryRemaining } from './control';
+import { FileApprovalDialog } from './FileApprovalDialog';
+import {
+  collectPendingFileApprovals,
+  fileApprovalActionLabel,
+  fileApprovalsForDevice,
+  type FileApproval,
+} from './fileApprovals';
 import { useFleet } from './fleet';
 import { HarnessIcon } from './HarnessSelect';
 import { harnessName } from './harnesses';
@@ -101,7 +109,18 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
   const [usageScope, setUsageScope] = useState<string>('all');
   const [selectedDayKey, setSelectedDayKey] = useState<string>('');
 
-  const { devices, remote, catalog, status, usage, quotas, choose, openPanel, refreshUsage } = fleet;
+  const {
+    devices,
+    remote,
+    catalog,
+    status,
+    usage,
+    quotas,
+    choose,
+    openPanel,
+    refreshUsage,
+    openFileApproval,
+  } = fleet;
   const accountName = remote.cfg.name;
 
   const sortedDevices = useMemo(
@@ -148,6 +167,12 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
     approvals.sort((a, b) => b.job.started - a.job.started);
     return { runningJobs: running, myApprovals: approvals };
   }, [sortedDevices, status, accountName]);
+
+  const pendingFileApprovals = useMemo(
+    () => collectPendingFileApprovals(sortedDevices, status, nowMs),
+    [sortedDevices, status, nowMs],
+  );
+  const totalPendingApprovals = myApprovals.length + pendingFileApprovals.length;
 
   // Validated usage scope (reset to 'all' if device disappears)
   const activeScope =
@@ -417,9 +442,9 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
       {/* Main Content Container */}
       <div className="mx-auto flex max-w-[84rem] flex-col gap-5 px-3 py-4 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-6">
         {/* Priority Banner: Pending Approvals for Current User */}
-        {myApprovals.length > 0 && (
+        {totalPendingApprovals > 0 && (
           <section
-            aria-label="待你审批的任务"
+            aria-label="待你审批的任务与文件操作"
             className="rounded-2xl border border-amber-600/30 bg-amber-50/85 p-3.5 shadow-xs sm:p-4"
           >
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -429,10 +454,14 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
                 </span>
                 <div>
                   <h2 className="text-sm font-semibold text-amber-950">
-                    待你审批 · {myApprovals.length} 项
+                    待你审批 · {totalPendingApprovals} 项
                   </h2>
                   <p className="text-xs text-amber-900/80">
-                    以下任务正在等待你的授权确认，点击直接进入审批面板。
+                    {myApprovals.length > 0 && pendingFileApprovals.length > 0
+                      ? '以下任务与跨设备文件操作正在等待你的授权确认，点击直接核验并决定。'
+                      : pendingFileApprovals.length > 0
+                        ? '以下跨设备文件写入/编辑正在等待你的授权确认，点击直接核验完整内容并决定。'
+                        : '以下任务正在等待你的授权确认，点击直接进入审批面板。'}
                   </p>
                 </div>
               </div>
@@ -467,6 +496,46 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
                         <span className="tabular-nums" title={started.full}>
                           {started.short}
                         </span>
+                      </div>
+                    </div>
+                    <span className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-amber-600 px-2.5 text-xs font-medium text-white transition-colors group-hover:bg-amber-700">
+                      去审批
+                      <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                    </span>
+                  </button>
+                );
+              })}
+              {pendingFileApprovals.map(({ device, approval }) => {
+                const remaining = formatExpiryRemaining(approval.expires_at, nowMs);
+                return (
+                  <button
+                    key={`file:${device.name}:${approval.id}`}
+                    type="button"
+                    data-file-approval-entry={approval.id}
+                    data-file-approval-target={device.name}
+                    onClick={() => openFileApproval?.(device.name, approval)}
+                    className="group flex min-w-0 items-center gap-3 rounded-xl border border-amber-600/25 bg-background/95 px-3 py-2.5 text-left shadow-2xs transition-all outline-none hover:border-amber-600/50 hover:bg-background focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <FilePenLine className="size-3.5 shrink-0 text-amber-800" aria-hidden="true" />
+                        <span className="truncate text-sm font-semibold text-foreground">
+                          {fileApprovalActionLabel(approval.action)}
+                        </span>
+                        <Badge
+                          variant="secondary"
+                          className="h-4 shrink-0 border border-amber-600/25 bg-amber-500/15 px-1.5 text-[10px] text-amber-900"
+                        >
+                          文件审批
+                        </Badge>
+                      </div>
+                      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                        <span className="inline-flex items-center gap-1 font-medium text-foreground/85">
+                          <Laptop className="size-3 shrink-0" aria-hidden="true" />
+                          {deviceLabel(device)}
+                        </span>
+                        <code className="font-mono text-[11px]">{approval.action}</code>
+                        {remaining && <span className="tabular-nums">{remaining}</span>}
                       </div>
                     </div>
                     <span className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-amber-600 px-2.5 text-xs font-medium text-white transition-colors group-hover:bg-amber-700">
@@ -511,9 +580,17 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
           />
           <KpiTile
             label="待本人审批"
-            value={String(myApprovals.length)}
-            sub={myApprovals.length > 0 ? '需要你的确认' : '暂无待审批项'}
-            accent={myApprovals.length > 0 ? 'amber' : 'neutral'}
+            value={String(totalPendingApprovals)}
+            sub={
+              totalPendingApprovals === 0
+                ? '暂无待审批项'
+                : pendingFileApprovals.length > 0 && myApprovals.length > 0
+                  ? `${myApprovals.length} 项任务 · ${pendingFileApprovals.length} 项文件操作`
+                  : pendingFileApprovals.length > 0
+                    ? `${pendingFileApprovals.length} 项文件写入/编辑待确认`
+                    : '需要你的确认'
+            }
+            accent={totalPendingApprovals > 0 ? 'amber' : 'neutral'}
           />
           <KpiTile
             label="近 7 天已上报用量"
@@ -613,6 +690,7 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
                   refreshing={refreshingDevice === device.name || refreshingAll}
                   onOpenDevice={() => choose(device.name)}
                   onOpenJob={(job) => choose(device.name, job)}
+                  onOpenFileApproval={(approval) => openFileApproval?.(device.name, approval)}
                   onRefresh={() => void handleRefreshDevice(device.name)}
                 />
               ))}
@@ -1142,6 +1220,7 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
           </CardContent>
         </Card>
       </div>
+      <FileApprovalDialog />
     </main>
   );
 }
@@ -1198,6 +1277,7 @@ function DeviceOverviewCard({
   refreshing,
   onOpenDevice,
   onOpenJob,
+  onOpenFileApproval,
   onRefresh,
 }: {
   device: Device;
@@ -1210,6 +1290,7 @@ function DeviceOverviewCard({
   refreshing: boolean;
   onOpenDevice: () => void;
   onOpenJob: (job: Job) => void;
+  onOpenFileApproval: (approval: FileApproval) => void;
   onRefresh: () => void;
 }) {
   const label = deviceLabel(device);
@@ -1217,7 +1298,9 @@ function DeviceOverviewCard({
   const running = device.online
     ? (status?.jobs ?? []).filter((job) => live(job) || !!job.approval_id)
     : [];
-  const myApprovalCount = running.filter((job) => canWebApproveJob(job, accountName)).length;
+  const deviceFileApprovals = fileApprovalsForDevice(device, status, nowMs);
+  const myApprovalCount =
+    running.filter((job) => canWebApproveJob(job, accountName)).length + deviceFileApprovals.length;
 
   const harnessIds = useMemo(() => {
     const ids: string[] = [];
@@ -1327,40 +1410,71 @@ function DeviceOverviewCard({
         </div>
       </div>
 
-      {/* Running jobs mini-strip inside device card */}
-      {running.length > 0 && (
+      {/* Running jobs & pending file approvals mini-strip inside device card */}
+      {(running.length > 0 || deviceFileApprovals.length > 0) && (
         <div className="flex flex-wrap items-center gap-1.5 border-b border-border/60 bg-sidebar/40 px-4 py-2">
-          <span className="text-[11px] font-medium text-muted-foreground tabular-nums">
-            运行中 ({running.length})
-          </span>
-          {running.slice(0, 3).map((job) => {
-            const mine = canWebApproveJob(job, accountName);
-            return (
-              <button
-                key={job.id}
-                type="button"
-                onClick={() => onOpenJob(job)}
-                className={cn(
-                  'inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                  mine
-                    ? 'border-amber-600/35 bg-amber-500/15 font-medium text-amber-950 hover:bg-amber-500/25'
-                    : 'border-border/80 bg-background text-foreground hover:bg-secondary/70',
-                )}
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    'size-1.5 shrink-0 rounded-full',
-                    mine || job.approval_id ? 'bg-amber-600' : 'bg-emerald-600',
-                  )}
-                />
-                <span className="max-w-40 truncate">{job.title}</span>
-                {mine && <span className="shrink-0 text-[10px]">审批</span>}
-              </button>
-            );
-          })}
-          {running.length > 3 && (
-            <span className="text-[11px] text-muted-foreground tabular-nums">+{running.length - 3}</span>
+          {running.length > 0 && (
+            <>
+              <span className="text-[11px] font-medium text-muted-foreground tabular-nums">
+                运行中 ({running.length})
+              </span>
+              {running.slice(0, 3).map((job) => {
+                const mine = canWebApproveJob(job, accountName);
+                return (
+                  <button
+                    key={job.id}
+                    type="button"
+                    onClick={() => onOpenJob(job)}
+                    className={cn(
+                      'inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      mine
+                        ? 'border-amber-600/35 bg-amber-500/15 font-medium text-amber-950 hover:bg-amber-500/25'
+                        : 'border-border/80 bg-background text-foreground hover:bg-secondary/70',
+                    )}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'size-1.5 shrink-0 rounded-full',
+                        mine || job.approval_id ? 'bg-amber-600' : 'bg-emerald-600',
+                      )}
+                    />
+                    <span className="max-w-40 truncate">{job.title}</span>
+                    {mine && <span className="shrink-0 text-[10px]">审批</span>}
+                  </button>
+                );
+              })}
+              {running.length > 3 && (
+                <span className="text-[11px] text-muted-foreground tabular-nums">
+                  +{running.length - 3}
+                </span>
+              )}
+            </>
+          )}
+          {deviceFileApprovals.length > 0 && (
+            <>
+              <span className="text-[11px] font-medium text-amber-900 tabular-nums">
+                待审批文件 ({deviceFileApprovals.length})
+              </span>
+              {deviceFileApprovals.slice(0, 3).map((approval) => (
+                <button
+                  key={`file:${approval.id}`}
+                  type="button"
+                  data-device-file-approval={approval.id}
+                  onClick={() => onOpenFileApproval(approval)}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-amber-600/35 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-950 transition-colors outline-none hover:bg-amber-500/25 focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <FilePenLine className="size-3 shrink-0 text-amber-800" aria-hidden="true" />
+                  <span className="max-w-36 truncate">{fileApprovalActionLabel(approval.action)}</span>
+                  <span className="shrink-0 text-[10px]">审批</span>
+                </button>
+              ))}
+              {deviceFileApprovals.length > 3 && (
+                <span className="text-[11px] text-amber-900 tabular-nums">
+                  +{deviceFileApprovals.length - 3}
+                </span>
+              )}
+            </>
           )}
         </div>
       )}

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { useLocation } from 'react-router';
 import type { WorkspaceMemory } from './drafts';
@@ -6,6 +6,7 @@ import { paths, usePageNavigation, workspacePath } from './routes';
 import {
   speeds,
   usagePeriods,
+  type FileApproval,
   type FleetStatus,
   type Selection,
   type HarnessQuota,
@@ -13,6 +14,13 @@ import {
 } from '../../packages/protocol/jobs.js';
 import type { Remote } from '../../packages/protocol/remote.js';
 import { canWebApproveJob } from './control';
+import {
+  collectPendingFileApprovals,
+  fileApprovalActionLabel,
+  fileApprovalsForDevice,
+  fileApprovalToastId,
+  type ActiveFileApproval,
+} from './fileApprovals';
 import { settingsText, type Catalog, type Device, type Job } from './types';
 import { dispatchJob, forwardFile, type DispatchRequest, type TransferFile } from './dispatch';
 import type { QuickIntent } from './QuickPanel';
@@ -80,6 +88,7 @@ function usePresets(account: string) {
 
 function useSnapshots(remote: Remote, devices: Device[], refresh: number) {
   const [snapshots, setSnapshots] = useState(new Map<string, Snapshot>());
+  const statusWatchers = useRef(new Map<string, ReturnType<typeof watch>>());
   const names = devices
     .filter((d) => d.online)
     .map((d) => d.name)
@@ -88,31 +97,46 @@ function useSnapshots(remote: Remote, devices: Device[], refresh: number) {
     setSnapshots((prev) => new Map(prev).set(name, { ...prev.get(name), ...patch }));
   }, []);
   useEffect(() => {
+    const watchers = statusWatchers.current;
+    watchers.clear();
     const online = new Set(names.split(','));
     setSnapshots((previous) => new Map([...previous].filter(([name]) => online.has(name))));
     if (!names) return;
     // Separate loops let approvals arrive even if one computer stops replying.
-    const close = names.split(',').flatMap((name) => [
-      watch(
+    const close = names.split(',').flatMap((name) => {
+      const statusWatcher = watch(
         async (signal) => {
           const status = await remote.peer<FleetStatus>(name, 'fleet.status');
           if (!signal.aborted) update(name, { status });
           return 3000;
         },
         () => update(name, { status: undefined }),
-      ),
-      watch(
+      );
+      watchers.set(name, statusWatcher);
+      const catalogWatcher = watch(
         async (signal) => {
           const catalog = await remote.peer<Catalog>(name, 'catalog');
           if (!signal.aborted) update(name, { catalog });
           return 60000;
         },
         () => update(name, { catalog: undefined }),
-      ),
-    ]);
-    return () => close.forEach((stop) => stop());
+      );
+      return [statusWatcher, catalogWatcher];
+    });
+    return () => {
+      watchers.clear();
+      close.forEach((stop) => stop());
+    };
   }, [names, remote, refresh, update]);
-  return { snapshots, update };
+  const refreshStatus = useCallback(async (name?: string) => {
+    const selected = name
+      ? [statusWatchers.current.get(name)].filter((item): item is ReturnType<typeof watch> =>
+          Boolean(item),
+        )
+      : [...statusWatchers.current.values()];
+    await Promise.all(selected.map((stop) => stop.refresh()));
+  }, []);
+  return { snapshots, update, refreshStatus };
 }
 
 function useMetrics(
@@ -207,9 +231,12 @@ function useApprovals(
   devices: Device[],
   snapshots: Map<string, Snapshot>,
   choose: Choose,
+  openFileApproval: (target: string, approval: FileApproval) => void,
+  activeFileApproval: ActiveFileApproval | null,
 ) {
   const notified = useRef(new Set<string>());
   useEffect(() => {
+    const nowMs = Date.now();
     const pending = new Set<string>();
     for (const device of devices) {
       if (!device.online) continue;
@@ -227,12 +254,30 @@ function useApprovals(
           action: { label: '去审批', onClick: () => choose(device.name, job) },
         });
       }
+      for (const approval of fileApprovalsForDevice(device, status, nowMs)) {
+        const id = fileApprovalToastId(device.name, approval.id);
+        pending.add(id);
+        if (notified.current.has(id)) continue;
+        if (
+          activeFileApproval &&
+          activeFileApproval.target === device.name &&
+          activeFileApproval.approval.id === approval.id
+        ) {
+          continue;
+        }
+        toast((device.alias || device.name) + ' 有文件操作等待审批', {
+          id,
+          description: fileApprovalActionLabel(approval.action),
+          duration: 10000,
+          action: { label: '去审批', onClick: () => openFileApproval(device.name, approval) },
+        });
+      }
     }
     for (const id of notified.current) {
       if (!pending.has(id)) toast.dismiss(id);
     }
     notified.current = pending;
-  }, [remote, devices, snapshots, choose]);
+  }, [remote, devices, snapshots, choose, openFileApproval, activeFileApproval]);
 }
 
 export function useFleetController(
@@ -271,10 +316,35 @@ export function useFleetController(
   useEffect(() => {
     setIntent(null);
   }, [target, pathname]);
-  const { snapshots, update } = useSnapshots(remote, devices, refresh);
+  const [activeFileApproval, setActiveFileApproval] = useState<ActiveFileApproval | null>(null);
+  const fileDialogHosts = useRef(0);
+  const registerFileApprovalHost = useCallback(() => {
+    fileDialogHosts.current += 1;
+    return () => {
+      fileDialogHosts.current = Math.max(0, fileDialogHosts.current - 1);
+    };
+  }, []);
+  const openFileApproval = useCallback(
+    (approvalTarget: string, approval: FileApproval) => {
+      toast.dismiss(fileApprovalToastId(approvalTarget, approval.id));
+      setActiveFileApproval({ target: approvalTarget, approval });
+      if (fileDialogHosts.current === 0 && !overview) {
+        navigate(paths.overview);
+      }
+    },
+    [navigate, overview],
+  );
+  const closeFileApproval = useCallback(() => {
+    setActiveFileApproval(null);
+  }, []);
+  const { snapshots, update, refreshStatus } = useSnapshots(remote, devices, refresh);
   const metrics = useMetrics(remote, devices, snapshots, overview);
   const catalog = (name: string) => snapshots.get(name)?.catalog;
-  useApprovals(remote, devices, snapshots, choose);
+  const fileApprovals = useMemo(
+    () => collectPendingFileApprovals(devices, (name) => snapshots.get(name)?.status),
+    [devices, snapshots],
+  );
+  useApprovals(remote, devices, snapshots, choose, openFileApproval, activeFileApproval);
   function online(name: string) {
     const device = devices.find((d) => d.name === name);
     if (!device?.online) throw Error('目标设备离线');
@@ -311,6 +381,12 @@ export function useFleetController(
     openPanel,
     catalog,
     status: (name: string) => snapshots.get(name)?.status,
+    fileApprovals,
+    activeFileApproval,
+    openFileApproval,
+    closeFileApproval,
+    refreshStatus,
+    registerFileApprovalHost,
     dispatch,
     forward,
     ...usePresets(remote.cfg.name),
