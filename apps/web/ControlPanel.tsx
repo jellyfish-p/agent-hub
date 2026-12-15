@@ -232,6 +232,30 @@ function mergeChildJobs(existing: Job[], incoming: Job[]): Job[] {
   return [...byId.values()].sort((a, b) => b.started - a.started || b.id.localeCompare(a.id));
 }
 
+export type ChildCreationOrigin = {
+  bindingId?: string;
+  selectedChildId?: string | null;
+};
+
+export function resolveSelectedChildOnCreate(
+  currentSelectedId: string | null,
+  originSelectedId: string | null | undefined,
+  createdId: string,
+): string | null {
+  if (originSelectedId === undefined) return createdId;
+  return currentSelectedId === originSelectedId ? createdId : currentSelectedId;
+}
+
+export function shouldClearChildDraftOnSettle(
+  mounted: boolean,
+  activeBindingId: string,
+  requestBindingId: string,
+  activeChildId: string,
+  requestChildId: string,
+): boolean {
+  return mounted && activeBindingId === requestBindingId && activeChildId === requestChildId;
+}
+
 function actionLabel(action: string) {
   switch (action) {
     case 'remote.write':
@@ -1009,24 +1033,34 @@ export function ControlPanel({
     });
   }, []);
 
-  const handleChildCreated = useCallback((created: Job) => {
+  const handleChildCreated = useCallback((created: Job, origin?: ChildCreationOrigin) => {
+    if (origin?.bindingId && activeBindingIdRef.current !== origin.bindingId) return false;
     setChildJobs((prev) => mergeChildJobs(prev, [created]));
-    setSelectedChildId(created.id);
+    setSelectedChildId((curr) =>
+      resolveSelectedChildOnCreate(curr, origin?.selectedChildId, created.id),
+    );
     setRefreshTick((n) => n + 1);
+    return true;
   }, []);
 
   const handleBackToJobs = useCallback(() => setSelectedChildId(null), []);
-  const handleUnknownOp = useCallback((op: { id: string; text: string } | null) => setUnknownOp(op), []);
+  const handleUnknownOp = useCallback((op: { id: string; text: string } | null, bindingId?: string) => {
+    if (bindingId && activeBindingIdRef.current !== bindingId) return false;
+    setUnknownOp(op);
+    return true;
+  }, []);
 
   async function startReviewJob() {
     if (!targetOnline || !bindingValid || startingReview) return;
     const text = reviewPrompt.trim();
     if (!text) return toast('请输入 Review 要求');
+    const requestBindingId = binding.binding_id;
+    const originSelectedId = selectedChildId;
     setStartingReview(true);
     setUnknownOp(null);
     try {
       const created = await remote.mutate<Job>(binding.target, 'agent.start', {
-        binding_id: binding.binding_id,
+        binding_id: requestBindingId,
         parent_job: job.id,
         review: true,
         agent: 'codex',
@@ -1034,10 +1068,15 @@ export function ControlPanel({
         ...(reviewModel ? { model: reviewModel } : {}),
         ...(reviewEffort ? { effort: reviewEffort } : {}),
       });
+      if (activeBindingIdRef.current !== requestBindingId) return;
       toast('已发起只读 Codex Review');
       setReviewOpen(false);
-      handleChildCreated(created);
+      handleChildCreated(created, {
+        bindingId: requestBindingId,
+        selectedChildId: originSelectedId,
+      });
     } catch (error) {
+      if (activeBindingIdRef.current !== requestBindingId) return;
       if (error instanceof UnknownOperation) {
         const hint = formatUnknownOperationHint(error);
         setUnknownOp({ id: error.operation_id, text: hint });
@@ -2591,17 +2630,34 @@ function ChildJobDetail({
   onBack: () => void;
   onStop: () => void;
   onUpdated: (job: Job) => void;
-  onCreated: (job: Job) => void;
-  onUnknownOp: (op: { id: string; text: string } | null) => void;
+  onCreated: (job: Job, origin?: ChildCreationOrigin) => boolean | void;
+  onUnknownOp: (op: { id: string; text: string } | null, bindingId?: string) => boolean | void;
   toast: (msg: string) => void;
 }) {
   const outputRef = useRef<HTMLPreElement>(null);
   const offsetRef = useRef(0);
+  const activeChildIdRef = useRef(child.id);
+  const activeBindingIdRef = useRef(binding.binding_id);
+  const mountedRef = useRef(true);
   const [truncated, setTruncated] = useState(false);
   const [steerInput, setSteerInput] = useState('');
-  const [steering, setSteering] = useState(false);
+  const [steeringIds, setSteeringIds] = useState<Set<string>>(() => new Set());
   const [resumeInput, setResumeInput] = useState('');
-  const [resuming, setResuming] = useState(false);
+  const [resumingIds, setResumingIds] = useState<Set<string>>(() => new Set());
+  const steering = steeringIds.has(child.id);
+  const resuming = resumingIds.has(child.id);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeChildIdRef.current = child.id;
+    activeBindingIdRef.current = binding.binding_id;
+  }, [child.id, binding.binding_id]);
 
   useEffect(() => {
     offsetRef.current = 0;
@@ -2662,59 +2718,106 @@ function ChildJobDetail({
 
   async function sendSteer() {
     const text = steerInput.trim();
-    if (!text || !canSteer || !child.turn_id || steering) return;
-    setSteering(true);
+    const requestChildId = child.id;
+    const requestBindingId = binding.binding_id;
+    if (!text || !canSteer || !child.turn_id || steeringIds.has(requestChildId)) return;
+    setSteeringIds((prev) => new Set(prev).add(requestChildId));
     onUnknownOp(null);
     try {
       await remote.mutate(binding.target, 'agent.steer', {
-        binding_id: binding.binding_id,
-        id: child.id,
+        binding_id: requestBindingId,
+        id: requestChildId,
         message: text,
         expected_turn_id: child.turn_id,
       });
-      setSteerInput('');
-      toast('已向目标子任务追加指令');
+      if (
+        shouldClearChildDraftOnSettle(
+          mountedRef.current,
+          activeBindingIdRef.current,
+          requestBindingId,
+          activeChildIdRef.current,
+          requestChildId,
+        )
+      ) {
+        setSteerInput('');
+      }
+      if (mountedRef.current && activeBindingIdRef.current === requestBindingId) {
+        toast('已向目标子任务追加指令');
+      }
     } catch (error) {
       if (error instanceof UnknownOperation) {
         const hint = formatUnknownOperationHint(error);
-        onUnknownOp({ id: error.operation_id, text: hint });
-        toast(hint);
-      } else {
+        if (onUnknownOp({ id: error.operation_id, text: hint }, requestBindingId) !== false) {
+          toast(hint);
+        }
+      } else if (mountedRef.current && activeBindingIdRef.current === requestBindingId) {
         toast(message(error));
       }
     } finally {
-      setSteering(false);
+      if (mountedRef.current) {
+        setSteeringIds((prev) => {
+          if (!prev.has(requestChildId)) return prev;
+          const next = new Set(prev);
+          next.delete(requestChildId);
+          return next;
+        });
+      }
     }
   }
 
   async function sendResumeReview() {
     const text = resumeInput.trim();
-    if (!text || !canResumeReview || resuming) return;
-    setResuming(true);
-    onUnknownOp(null);
+    const requestChildId = child.id;
+    const requestBindingId = binding.binding_id;
+    if (!text || !canResumeReview || resumingIds.has(requestChildId)) return;
+    setResumingIds((prev) => new Set(prev).add(requestChildId));
+    onUnknownOp(null, requestBindingId);
     try {
       // Resume completed bound Codex Review without review:true or local files;
       // target retains read-only permission and active binding_id from parent.
       const created = await remote.mutate<Job>(binding.target, 'agent.start', {
-        binding_id: binding.binding_id,
+        binding_id: requestBindingId,
         parent_job: parentJobId,
         agent: 'codex',
-        parent: child.id,
+        parent: requestChildId,
         prompt: text,
       });
-      setResumeInput('');
-      toast('已继续只读 Codex Review');
-      onCreated(created);
+      if (
+        shouldClearChildDraftOnSettle(
+          mountedRef.current,
+          activeBindingIdRef.current,
+          requestBindingId,
+          activeChildIdRef.current,
+          requestChildId,
+        )
+      ) {
+        setResumeInput('');
+      }
+      const applied = onCreated(created, {
+        bindingId: requestBindingId,
+        selectedChildId: requestChildId,
+      });
+      if (applied !== false) {
+        toast('已继续只读 Codex Review');
+      }
     } catch (error) {
       if (error instanceof UnknownOperation) {
         const hint = formatUnknownOperationHint(error);
-        onUnknownOp({ id: error.operation_id, text: hint });
-        toast(hint);
-      } else {
+        if (onUnknownOp({ id: error.operation_id, text: hint }, requestBindingId) !== false) {
+          toast(hint);
+        }
+      } else if (mountedRef.current && activeBindingIdRef.current === requestBindingId) {
         toast(message(error));
       }
     } finally {
-      setResuming(false);
+      if (mountedRef.current) {
+        setResumingIds((prev) => {
+          if (!prev.has(requestChildId)) return prev;
+          const next = new Set(prev);
+          next.delete(requestChildId);
+          return next;
+        });
+      }
     }
   }
 
