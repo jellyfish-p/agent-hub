@@ -143,3 +143,21 @@ test('unattended approved commands keep current logs through rotation', async (t
   assert.equal(job.read().truncated, true);
   assert.equal(job.read(1).output, '完成\n');
 });
+
+test('a bound runner persists the committed delta before publishing the final job state', async (t) => {
+  const job = await command(
+    t,
+    `
+    require('node:child_process').execFileSync('git',['init','-q']);
+    console.log('ok');
+  `,
+    { wait_for_approval: false },
+  );
+  await job.end;
+  const st = job.statusOf();
+  assert.equal(st.state, 'done');
+  const saved = JSON.parse(readFileSync(join(job.cwd, 'logs', st.id + '.head.json')));
+  assert.equal(saved.workspace, job.cwd);
+  assert.match(saved.delta.limitation, /HEAD unavailable/);
+  assert.equal(saved.delta.after.error, undefined);
+});

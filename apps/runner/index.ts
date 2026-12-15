@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFileSync, unlinkSync } from 'node:fs';
 import { check, errorText, validId } from '../../packages/storage/common.js';
+import { head, saveHeadDelta, type Head } from '../../packages/storage/remote.js';
 import { Jobs, live, now, safeSession } from '../../packages/storage/jobs.js';
 import { listen } from '../../packages/transport/ipc.js';
 import { runAgent, type AgentHooks } from '../../packages/agents/index.js';
@@ -61,6 +62,7 @@ async function supervise(root: string, jid: string) {
   let steer: Parameters<AgentHooks['onSteer']>[0] | undefined;
   let shell: ((request: ShellRequest) => void) | undefined;
   let result: string | undefined;
+  let before: Head | undefined;
   let size = 0;
   function wake() {
     for (const done of watchers) done();
@@ -173,6 +175,10 @@ async function supervise(root: string, jid: string) {
       stop();
       return;
     }
+    // Capture a baseline only on the execution device. This is the change in
+    // the shared tree over the job lifetime, not an attribution to the job.
+    if (status.binding_id && !status.remote_target) before = await head(spec.cwd);
+    if (jobs.stopRequested(jid)) return stop();
     if (status.kind === 'agent') {
       if (spec.agent === 'ollama' && status.parent)
         spec.history = jobs.conversations.context(status.parent, spec.cwd);
@@ -212,6 +218,7 @@ async function supervise(root: string, jid: string) {
     }
   } finally {
     clearTimeout(deadline);
+    if (before && status.pid) await saveHeadDelta(root, jid, spec.cwd, before);
     approvals.close();
     delete status.approval_id;
     delete status.reviewing;
