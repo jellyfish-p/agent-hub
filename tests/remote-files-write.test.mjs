@@ -114,3 +114,13 @@ test('concurrent approved updates through aliases cannot commit the same stale h
   assert.match(results.find((r) => r.status === 'rejected').reason.message, /version_conflict/);
   assert.equal(read('x'), read('alias'));
 });
+
+test('an interrupted commit reports its staging path and never blindly deletes a lock', (t) => {
+  const { workspace, write, commit, read } = fixture(t);
+  const action = write({ path: 'file', content: 'new' });
+  const name = '.agent-hub-write-' + sha(action.path).slice(0, 32);
+  writeFileSync(join(workspace, name), 'previous');
+  assert.throws(() => commit(action), new RegExp('stale lock.*' + name));
+  assert.equal(read(name), 'previous');
+  assert.throws(() => read('file'), /ENOENT/);
+});

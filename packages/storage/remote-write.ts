@@ -124,7 +124,14 @@ export function commitWrite(binding: FileBinding, frozen: FrozenWrite) {
   try {
     fd = openSync(tmp, 'wx', 0o600);
   } catch (error) {
-    conflict(error);
+    // A crashed process can leave the staging file behind. Never remove it
+    // automatically because a different Hub process could still own it.
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+      throw Error(
+        'version_conflict. Check for an active Hub write before removing a stale lock at ' + tmp,
+        { cause: error },
+      );
+    throw error;
   }
   let renamed = false;
   try {
