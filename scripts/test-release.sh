@@ -14,7 +14,7 @@ trap cleanup EXIT
 
 # Test a global install away from the source tree and its devDependencies.
 version=$(node -p "require('./package.json').version")
-npm install --global --prefix "$tmp" --omit=dev --no-audit --no-fund "$PWD"/release/*.tgz
+node scripts/test-setup.mjs "$PWD"/release/jellyfish-p-agent-hub-"$version".tgz "$tmp"
 (
   cd "$tmp"
   test "$(bin/agent-hub --version)" = "$version"

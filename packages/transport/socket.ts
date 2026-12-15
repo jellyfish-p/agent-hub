@@ -7,9 +7,15 @@ import { hostSystem } from './system.js';
 export class PairingError extends Error {}
 
 // Register the handler before the first relay frame can follow the handshake.
-export function connect(config: Profile, serve: boolean, receive: (ws: WebSocket, frame: any) => void) {
+export function connect(
+  config: Profile,
+  serve: boolean,
+  receive: (ws: WebSocket, frame: any) => void,
+  signal?: AbortSignal,
+) {
   const os = serve ? hostSystem() : undefined;
   return new Promise<WebSocket>((resolve, reject) => {
+    signal?.throwIfAborted();
     const ws = new WebSocket(config.url, {
       ca: config.cert ?? undefined,
       rejectUnauthorized: true,
@@ -17,6 +23,8 @@ export function connect(config: Profile, serve: boolean, receive: (ws: WebSocket
       handshakeTimeout: 10000,
       maxPayload: 1024 * 1024,
     });
+    const stop = () => ws.terminate();
+    signal?.addEventListener('abort', stop, { once: true });
     let ready = false,
       alive = true;
     const timeout = setTimeout(() => ws.terminate(), 10000);
@@ -35,6 +43,7 @@ export function connect(config: Profile, serve: boolean, receive: (ws: WebSocket
       ws.terminate();
     });
     ws.on('close', (code) => {
+      signal?.removeEventListener('abort', stop);
       clearTimeout(timeout);
       clearInterval(heartbeat);
       reject(

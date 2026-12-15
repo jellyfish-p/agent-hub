@@ -1,6 +1,6 @@
 {
   "name": "@jellyfish-p/agent-hub",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Agent Hub client, task runner and MCP server for paired computers",
   "license": "MIT",
   "repository": {
@@ -14,7 +14,7 @@
   "files": [
     "dist/apps/**/*.js",
     "dist/packages/**/*.js",
-    "scripts/pty.mjs"
+    "scripts/postinstall.mjs"
   ],
   "type": "module",
   "packageManager": "pnpm@11.25.0",
@@ -25,14 +25,14 @@
     "agent-hub": "dist/apps/client/cli.js"
   },
   "scripts": {
-    "postinstall": "node scripts/pty.mjs",
+    "postinstall": "node scripts/postinstall.mjs",
     "prepack": "pnpm run build:node",
     "dev:web": "vite apps/web",
     "build:node": "tsc -p tsconfig.json && chmod +x dist/apps/client/cli.js",
     "build:web": "tsc -p tsconfig.web.json && vite build apps/web",
     "build:server": "pnpm run build:web && node scripts/server.mjs",
     "build": "pnpm run build:node && pnpm run build:server",
-    "pack:release": "node scripts/release-server.mjs && npm pack --ignore-scripts --pack-destination release && cd release && shasum -a 256 *.tgz *.tar.gz *.zip > SHA256SUMS",
+    "pack:release": "node scripts/release-server.mjs && npm pack --ignore-scripts --pack-destination release && cd release && shasum -a 256 jellyfish-p-agent-hub-$npm_package_version.tgz *.tar.gz *.zip > SHA256SUMS",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint . --max-warnings=0",

@@ -22,14 +22,44 @@ Agent Hub 2 使用 `a2` 协议。首次部署请在构建完成后[生成配对�
 执行端和 MCP 使用 macOS 或 Linux，需要 Node.js 24 或更高版本。需要编译 `node-pty` 时请先安装 Python 3、Make 和 C++ 编译工具。
 
 ```bash
-npm install -g @jellyfish-p/agent-hub
+npm install -g --foreground-scripts @jellyfish-p/agent-hub
 agent-hub --version
 agent-hub --help
 ```
 
 [npm 包](https://www.npmjs.com/package/@jellyfish-p/agent-hub)包含电脑客户端、Runner 和 MCP。安装后将下文的 `pnpm hub` 换成 `agent-hub`。如果 npm 要求批准安装脚本，请在安装命令中加上 `--allow-scripts=@jellyfish-p/agent-hub,node-pty,sharp`。
 
+首次在交互式终端使用上述命令安装时，向导会询问服务端地址、名称、电脑配对文件和项目目录。输入地址后可先留空配对文件，稍后用 `agent-hub server edit 名称` 补齐。选择继续添加即可配置多个服务端。安装过程仅保存设置，不会启动客户端。
+
+普通 `npm install -g` 默认隐藏安装脚本的交互。首次在终端运行 `agent-hub` 时，若没有配置也会打开向导。随时可运行 `agent-hub setup` 再添加服务端。已配置的电脑升级时不会重复询问，CI 和无终端安装会跳过向导。
+
 中转主机可从 [GitHub Releases](https://github.com/jellyfish-p/agent-hub/releases) 下载 Linux、macOS 或 Windows 的 amd64 或 arm64 压缩包，按同一版本的 `SHA256SUMS` 核对文件后解压到 `bin/`。中转已经内嵌 Web，也可直接[使用容器](#使用容器运行中转)。
+
+### 管理并同时连接多个服务端
+
+每台中转独立[配对](#一次性配对)，使用各自为这台电脑签发的 `.secret.json`。可以输入域名、控制台首页地址或完整的 `wss://host/ws`。默认使用 WSS。本机明文测试可显式填写 `http://127.0.0.1:8765` 或 `ws://127.0.0.1:8765/ws`。
+
+```bash
+agent-hub server add home https://home.example.com --profile ~/pair/home/desk.secret.json --project ~/code/home
+agent-hub server add work work.example.com --profile ~/pair/work/desk.secret.json --project ~/code/work
+agent-hub server list
+agent-hub client
+```
+
+`agent-hub client` 在前台同时连接所有已配对且指定了项目的服务端。要限制连接范围，使用 `agent-hub client --server home`，可重复传入 `--server`。每条连接独立重连。客户端运行期间可以在另一个终端新增、修改或移除服务端。只有受影响的连接会重新建立或断开，最后一条连接移除后重新运行 `agent-hub client` 即可启动。
+
+```bash
+agent-hub server edit home
+agent-hub server edit work https://new.example.com --profile ~/pair/new/desk.secret.json
+agent-hub query --server work devices
+agent-hub register --server work check -- npm test
+agent-hub mcp --server work
+agent-hub server remove home
+```
+
+`query`、`register` 和 `mcp` 每次指定一个服务端。需要同时调度两台中转时，在 MCP 客户端分别注册两条命令。命名连接的任务、终端历史、临时文件和登记命令按地址、电脑凭据和项目分开保存。指向同一目录的服务端仍能访问同一项目和 `.agent-outbox`。所有连接共用本机用户权限，只连接可信的服务端。
+
+`~/.agent-hub/v2/servers.json` 保存名称、地址和本机路径。请保留配对文件。修改地址时若未提供匹配的新文件，连接会暂停，旧凭据不会发送到新地址。移除连接会保留配对文件、历史和已启动的后台任务。原来的 `agent-hub client PROFILE PROJECT` 仍可使用，沿用原状态目录。
 
 ### 从源码构建
 

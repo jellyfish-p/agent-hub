@@ -24,7 +24,7 @@ const schema = z.object({
 });
 export type Profile = z.infer<typeof schema>;
 
-function validateUrl(value: string) {
+export function validateUrl(value: string) {
   const u = new URL(value);
   const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname);
   check(

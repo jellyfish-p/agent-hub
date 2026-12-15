@@ -4,10 +4,21 @@ import { homedir } from 'node:os';
 import { existsSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { version } from '../version.js';
+import { findServer, manageServers, paired, servers, setup } from './servers.js';
 import { initialize, profile } from '../../packages/transport/profile.js';
 import { atomic, check, directory, errorText, load } from '../../packages/storage/common.js';
 
 const help = `Agent Hub
+  agent-hub setup
+  agent-hub server add NAME URL [--profile FILE] [--project DIR]
+  agent-hub server edit NAME [URL] [--profile FILE] [--project DIR]
+  agent-hub server list
+  agent-hub server remove NAME
+  agent-hub client [--server NAME ...]
+  agent-hub register --server NAME ALIAS -- PROGRAM [ARG ...]
+  agent-hub mcp --server NAME
+  agent-hub query --server NAME [devices | ACTION DEVICE [JSON]]
+
   agent-hub init wss://HOST/ws [--out vault-v2] [--self-signed] [--computers tz mac-a mac-b] [--accounts web]
   agent-hub account add|rotate|revoke NAME [--vault vault-v2]
   agent-hub probe
@@ -26,6 +37,14 @@ async function main(command: string, args: string[]) {
     console.log(version);
     return;
   }
+  if (
+    command === 'setup' ||
+    (!command && process.stdin.isTTY && process.stderr.isTTY && !process.env.CI && !servers().length)
+  ) {
+    check(!args.length, help);
+    return setup();
+  }
+  if (command === 'server') return manageServers(args);
   if (!command || ['-h', '--help', 'help'].includes(command)) {
     console.log(help);
     return;
@@ -77,17 +96,31 @@ async function main(command: string, args: string[]) {
     const { discover } = await import('../../packages/agents/index.js');
     return print(await discover());
   }
-  const {
-    positionals: [file, ...rest],
-    values,
-  } = parseArgs({
+  const { positionals, values } = parseArgs({
     args,
-    options: { state: { type: 'string' } },
+    options: { state: { type: 'string' }, server: { type: 'string', multiple: true, default: [] } },
     allowPositionals: true,
   });
-  check(file && ['client', 'register', 'query', 'mcp'].includes(command), help);
-  const cfg = profile(file);
-  const state = resolve(values.state ?? join(homedir(), '.agent-hub', 'v2', 'state', cfg.name));
+  const names = values.server;
+  if (command === 'client' && !positionals.length) {
+    check(values.state === undefined, '已保存的服务端分别管理状态目录。');
+    const { serve } = await import('./worker.js');
+    return serve(names);
+  }
+  check(['client', 'register', 'query', 'mcp'].includes(command), help);
+  check(
+    names.length <= 1 && (!names.length || (values.state === undefined && command !== 'client')),
+    help,
+  );
+  const entry = names.length ? findServer(names[0]) : undefined;
+  if (entry && command === 'register')
+    check(entry.project, '请先运行 agent-hub server edit ' + entry.name + ' 设置项目目录。');
+  const saved = entry && paired(entry);
+  check(saved || positionals[0], help);
+  const cfg = saved?.cfg ?? profile(positionals[0]);
+  const rest = saved ? positionals : positionals.slice(1);
+  const state =
+    saved?.state ?? resolve(values.state ?? join(homedir(), '.agent-hub', 'v2', 'state', cfg.name));
   if (command === 'client') {
     check(rest.length === 1, help);
     const { work } = await import('./worker.js');
@@ -113,6 +146,7 @@ async function main(command: string, args: string[]) {
     return;
   }
   if (command === 'mcp') {
+    check(!rest.length, help);
     const { mcp } = await import('../mcp/index.js');
     return mcp(cfg);
   }
