@@ -136,7 +136,7 @@ jobs:
     needs: verify
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     permissions:
       contents: read
       id-token: write
@@ -156,24 +156,35 @@ jobs:
           sha256sum -c SHA256SUMS
           version=${GITHUB_REF_NAME#v}
           file="jellyfish-p-agent-hub-$version.tgz"
-          # The initial publication and retries must match the exact tested tarball.
-          published=$(npm view "@jellyfish-p/agent-hub@$version" dist.integrity 2>/dev/null || true)
-          if [[ -n "$published" ]]; then
-            [[ "$published" == "sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)" ]] || {
-              echo "::error::The registry already contains different bytes for $version"
+          expected="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
+          registry_integrity() {
+            npm view "@jellyfish-p/agent-hub@$version" dist.integrity \
+              --prefer-online --fetch-retries=0 --fetch-timeout=5000 2>/dev/null || true
+          }
+          published=$(registry_integrity)
+          if [[ -z "$published" ]]; then
+            flags=()
+            if [[ "$version" == *-* ]]; then flags+=(--tag next); fi
+            npm publish "./$file" --access public --provenance "${flags[@]}"
+            # npm can accept a publish before its registry scan finishes.
+            for attempt in {1..40}; do
+              published=$(registry_integrity)
+              if [[ -n "$published" ]]; then break; fi
+              echo "Waiting for npm to serve $version ($attempt/40)"
+              sleep 25
+            done
+            if [[ -z "$published" ]]; then
+              echo "::error::npm accepted $version but it is not yet available. Check its status before retrying."
               exit 1
-            }
-            echo "Identical package already published"
-            # Re-running an older tag must not roll back the latest image.
-            if [[ "$version" == "$(npm view @jellyfish-p/agent-hub dist-tags.latest)" ]]; then
-              echo "latest=true" >> "$GITHUB_OUTPUT"
             fi
-            exit 0
           fi
-          if [[ "$version" == *-* ]]; then
-            npm publish "./$file" --access public --provenance --tag next
-          else
-            npm publish "./$file" --access public --provenance
+          if [[ "$published" != "$expected" ]]; then
+            echo "::error::Registry integrity mismatch for $version"
+            exit 1
+          fi
+          # Re-running an older tag must not roll back the latest image.
+          latest=$(npm view @jellyfish-p/agent-hub dist-tags.latest --prefer-online)
+          if [[ "$version" == "$latest" && "$version" != *-* ]]; then
             echo "latest=true" >> "$GITHUB_OUTPUT"
           fi
 
