@@ -1,0 +1,63 @@
+import { active, type JobPage } from '../../packages/protocol/jobs.js';
+import { errorText } from '../../packages/storage/common.js';
+
+export type Reference = { device: string; id: string; offset?: number };
+type Read = (
+  job: Reference,
+  params: { id: string; offset: number; version?: string; wait_ms?: number },
+) => Promise<JobPage>;
+
+// One independently paced long poll per job. No Promise.all barrier in front
+// of a manual approval, no cancellation of jobs when we stop waiting.
+export async function waitMany(
+  jobs: Reference[],
+  mode: 'any' | 'all',
+  seconds: number,
+  read: Read,
+  signal: AbortSignal,
+) {
+  const deadline = Date.now() + Math.min(120, Math.max(0, seconds)) * 1000;
+  const results = jobs.map(
+    ({ device, id, offset = 0 }) =>
+      ({ device, id, offset }) as Reference & { page?: JobPage; error?: string },
+  );
+  let stopped = false,
+    remaining = jobs.length;
+  return new Promise<typeof results>((resolve, reject) => {
+    function finish() {
+      stopped = true;
+      signal.removeEventListener('abort', abort);
+      resolve(results);
+    }
+    function abort() {
+      stopped = true;
+      reject(signal.reason);
+    }
+    signal.throwIfAborted();
+    signal.addEventListener('abort', abort, { once: true });
+    async function watch(index: number) {
+      const row = results[index];
+      let version: string | undefined;
+      try {
+        while (!stopped) {
+          const page = await read(jobs[index], {
+            id: row.id,
+            offset: row.offset ?? 0,
+            ...(version && { version, wait_ms: Math.max(0, Math.min(12000, deadline - Date.now())) }),
+          });
+          if (stopped) return;
+          row.page = page;
+          row.offset = page.offset;
+          if (page.status.approval_id || Date.now() >= deadline) return finish();
+          if (!active(page.status.state)) break;
+          version = page.status.version;
+        }
+      } catch (error) {
+        if (!stopped) row.error = errorText(error);
+      }
+      if (!stopped && (--remaining === 0 || mode === 'any')) finish();
+    }
+    for (const i of jobs.keys()) void watch(i);
+    if (!jobs.length) finish();
+  });
+}

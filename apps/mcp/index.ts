@@ -22,6 +22,7 @@ import {
 import type { Remote } from '../../packages/protocol/remote.js';
 import { Controller } from '../../packages/transport/socket.js';
 import type { Profile } from '../../packages/transport/profile.js';
+import { waitMany } from './wait.js';
 import { registerPrompts } from './prompts.js';
 
 type Args = Record<string, any>;
@@ -166,7 +167,7 @@ export async function mcp(config: Profile) {
             params: { progressToken: token, progress: page.offset, message: page.output },
           });
         const remaining = until - Date.now();
-        if (!active(page.status.state) || remaining <= 0) {
+        if (page.status.approval_id || !active(page.status.state) || remaining <= 0) {
           // A progress notification is optional. Always return a page from the caller's offset.
           return cursor === offset ? page : c.peer<JobPage>(device, op, { id, offset });
         }
@@ -267,6 +268,32 @@ export async function mcp(config: Profile) {
     wait('agent.get'),
   );
   tool(
+    'agent_wait_many',
+    'Wait for any/all tasks. Returns early for manual approval. Check individual jobs for full output.',
+    {
+      jobs: z
+        .array(z.object({ ...job, offset }))
+        .min(1)
+        .max(12),
+      mode: z.enum(['any', 'all']).default('all'),
+      timeout_sec: z.int().min(0).max(120).default(30),
+    },
+    async ({ jobs, mode, timeout_sec }, ctx) => {
+      const snapshot = await devices();
+      const refs = jobs.map((ref: { device: string; id: string; offset?: number }) => ({
+        ...ref,
+        device: resolveDevice(snapshot, ref.device).name,
+      }));
+      return waitMany(
+        refs,
+        mode,
+        timeout_sec,
+        (job, args) => c.peer<JobPage>(job.device, 'agent.get', args),
+        ctx.signal,
+      );
+    },
+  );
+  tool(
     'agent_stop',
     'Request cancellation of a running agent. Confirm termination with agent_get.',
     job,
@@ -288,7 +315,7 @@ export async function mcp(config: Profile) {
   tool(
     'read_job',
     'Read status, log and result starting at a byte offset.',
-    { ...job, offset },
+    { ...job, offset, tail_lines: z.int().positive().max(10000).optional() },
     peer('job.read'),
   );
   tool(
