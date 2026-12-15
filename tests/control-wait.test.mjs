@@ -40,3 +40,20 @@ test('120 second wait slices polls at 12 seconds and preserves device errors', a
   assert.equal(result[0].page.status.state, 'running');
   assert.equal(result[1].error, 'offline');
 });
+test('wait deadline also covers a stalled first read and any skips failed devices', async () => {
+  const timeout = await waitMany(jobs, 'all', 0.01, () => new Promise(() => {}), signal);
+  assert(timeout.every((row) => row.error));
+  const result = await waitMany(
+    jobs,
+    'any',
+    2,
+    async (job) => {
+      if (job.device === 'tz') throw Error('offline');
+      await new Promise((r) => setTimeout(r, 10));
+      return { offset: 3, status: { state: 'done' } };
+    },
+    signal,
+  );
+  assert.equal(result[0].error, 'offline');
+  assert.equal(result[1].page.status.state, 'done');
+});

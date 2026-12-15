@@ -206,7 +206,8 @@ test('Go WSS, two Node clients, independent runners and stdio MCP', { timeout: 9
   const { mcp, call, control, key, caller, root, restart } = await stack(t);
   const { remote } = control;
   const { tools } = await mcp.listTools();
-  assert.equal(tools.length, 23);
+  assert.equal(tools.length, 24);
+  assert(tools.some((tool) => tool.name === 'agent_wait_many'));
   assert.deepEqual(tools.find((t) => t.name === 'quick_dispatch').inputSchema.required.sort(), [
     'device',
     'prompt',

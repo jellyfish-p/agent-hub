@@ -24,16 +24,26 @@ export async function waitMany(
   let stopped = false,
     remaining = jobs.length;
   return new Promise<typeof results>((resolve, reject) => {
+    signal.throwIfAborted();
+    const timer = setTimeout(
+      () => {
+        for (const row of results)
+          if (!row.page && !row.error) row.error = 'Wait timed out, status unknown';
+        finish();
+      },
+      Math.max(0, deadline - Date.now()),
+    );
     function finish() {
+      clearTimeout(timer);
       stopped = true;
       signal.removeEventListener('abort', abort);
       resolve(results);
     }
     function abort() {
+      clearTimeout(timer);
       stopped = true;
       reject(signal.reason);
     }
-    signal.throwIfAborted();
     signal.addEventListener('abort', abort, { once: true });
     async function watch(index: number) {
       const row = results[index];
@@ -55,7 +65,7 @@ export async function waitMany(
       } catch (error) {
         if (!stopped) row.error = errorText(error);
       }
-      if (!stopped && (--remaining === 0 || mode === 'any')) finish();
+      if (!stopped && (--remaining === 0 || (mode === 'any' && !row.error))) finish();
     }
     for (const i of jobs.keys()) void watch(i);
     if (!jobs.length) finish();
