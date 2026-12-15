@@ -46,8 +46,8 @@ function fixture(t) {
     }
   });
 
-  async function open() {
-    const job = await call('shell.open', size);
+  async function open(workspace) {
+    const job = await call('shell.open', { ...size, workspace });
     assert.equal(job.kind, 'terminal');
     assert.equal(job.interactive, true);
     const { id } = job;
@@ -77,6 +77,24 @@ function fixture(t) {
   }
   return { call, open, reconnect };
 }
+
+test('new shells use the chosen workspace and retain its history across reconnects', async (t) => {
+  const { call, open, reconnect } = fixture(t);
+  const { path } = await call('workspace.open', { path: 'nested' });
+  const { id, write, until } = await open(path);
+  await write('test "$HOME/project/nested" -ef . && printf "location-%s\\n" "correct"\r');
+  await until((_, text) => text.includes('location-correct'));
+  reconnect();
+  assert.equal((await call('workspace.list')).workspaces[1].path, path);
+  assert.deepEqual(
+    (await call('shell.list', { workspace: path })).map((job) => job.id),
+    [id],
+  );
+  assert.equal((await call('shell.list', { workspace: '.' })).length, 0);
+  assert.equal((await call('shell.list', { workspace: path }, 'another')).length, 0);
+  await write('exit\r');
+  await until((s) => s.state === 'done');
+});
 
 test('a Web shell keeps its PTY, directory and variables across client reconnects', async (t) => {
   const { call, open, reconnect } = fixture(t);

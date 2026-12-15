@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, LoaderCircle, Plus, X } from 'lucide-react';
+import { ArrowUp, LoaderCircle, Lock, Plus, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui/input-group';
@@ -12,13 +12,22 @@ import { Choice } from './Choice';
 import { FilePicker } from './FilePicker';
 import { useFleet, type Preset } from './fleet';
 import { HarnessSelect } from './HarnessSelect';
+import { harnessName } from './harnesses';
 import { MentionBar } from './MentionBar';
 import { MentionMenu, buildMentionItems } from './MentionMenu';
 import { mentionQuery, parseMentions, referencePrompt, type Mention } from './mentions';
 import { ModelPicker } from './ModelPicker';
 import { PermissionPicker } from './PermissionPicker';
 import { QuotaStrip } from './QuotaStrip';
-import { live, message, type Attachment, type Catalog, type Job, type Session } from './types';
+import {
+  live,
+  message,
+  type Attachment,
+  type Catalog,
+  type Conversation,
+  type Job,
+  type Session,
+} from './types';
 
 const priorities = [
   ['next', '尽快', '当前工具运行结束后尽快处理'],
@@ -66,6 +75,10 @@ type Props = {
   hidden: boolean;
   catalog?: Catalog;
   job?: Job;
+  hasWorkspaceHistory?: boolean;
+  workspace?: string;
+  nativeConv?: Conversation;
+  onNativeContinued?: (job: Job) => void;
   selection?: Selection;
   setSelection: (s: Selection) => void;
   attachments: Attachment[];
@@ -87,6 +100,10 @@ export function AgentForm({
   hidden,
   catalog,
   job,
+  hasWorkspaceHistory = false,
+  workspace,
+  nativeConv,
+  onNativeContinued,
   selection = selectionFor(catalog),
   setSelection,
   attachments,
@@ -265,11 +282,14 @@ export function AgentForm({
     notes,
     ready,
   } = selectionDetails(activeCatalog, activeSelection);
+  const continuingNative = Boolean(!direct && !job && nativeConv);
+  const compactComposer = Boolean(job || continuingNative);
   const supportsSwarm = agent === 'agy' && !!entry?.supports_swarm;
   const done = job?.state === 'done';
   const steer = job?.kind === 'agent' && job.state === 'running' && !!job.can_steer && !!job.turn_id;
   const directOnline = fleet.connected && !!first?.device.online;
   const locked = direct ? waiting || !directOnline : waiting || (!!job && !done);
+  const harnessLocked = locked || continuingNative;
   const hint = direct || job?.approval_id ? '' : job ? steerHint(job, available, steer) : '';
   const choices =
     !direct && steer && job.agent === 'claude'
@@ -310,7 +330,13 @@ export function AgentForm({
             : '将创建全新任务并保持当前页面，不影响当前任务设置'
     : '';
 
-  const valid = isCommand || (ready && (direct || !job || (done && job.agent === agent)));
+  const valid =
+    isCommand ||
+    (ready &&
+      (direct ||
+        (continuingNative && nativeConv
+          ? agent === nativeConv.source
+          : !job || (done && job.agent === agent))));
   const enabled =
     !blockReason &&
     !waiting &&
@@ -323,11 +349,13 @@ export function AgentForm({
     ? isCommand
       ? `在 ${directLabel} 执行 :${first.command}`
       : `直达 ${directLabel}`
-    : !job
-      ? '派发任务'
-      : done
-        ? '继续对话'
-        : '追加指令';
+    : continuingNative
+      ? '继续原生会话'
+      : !job
+        ? '派发任务'
+        : done
+          ? '继续对话'
+          : '追加指令';
 
   function add(files: FileList | null) {
     if (waiting || !files) return;
@@ -419,6 +447,23 @@ export function AgentForm({
                 : '指令已追加到当前任务',
           );
         }
+      } else if (continuingNative && nativeConv) {
+        const started = await remote.peer<Job>(target, 'agent.start', {
+          agent: nativeConv.source,
+          model,
+          effort,
+          speed,
+          ...(supportsSwarm ? { swarm: Boolean(activeSelection.swarm) } : {}),
+          permission,
+          prompt: finalPrompt,
+          files: ids,
+          workspace: nativeConv.workspace || workspace,
+          native_session: nativeConv.id,
+        });
+        if (current()) {
+          clearDraft();
+          (onNativeContinued ?? select)(started);
+        }
       } else {
         const started = await remote.peer<Job>(target, 'agent.start', {
           agent,
@@ -429,6 +474,7 @@ export function AgentForm({
           permission,
           prompt: finalPrompt,
           files: ids,
+          ...(!job && hasWorkspaceHistory && workspace ? { workspace } : {}),
           parent: job?.id || null,
         });
         if (current()) {
@@ -447,7 +493,10 @@ export function AgentForm({
   return (
     <form
       id="agentForm"
-      className="grid min-w-0 grid-cols-1 gap-3 [@media(max-height:680px)]:gap-2"
+      className={cn(
+        'grid min-w-0 grid-cols-1',
+        compactComposer ? 'gap-1.5 sm:gap-2' : 'gap-3 [@media(max-height:680px)]:gap-2',
+      )}
       hidden={hidden}
       onSubmit={(e) => {
         e.preventDefault();
@@ -489,6 +538,18 @@ export function AgentForm({
           {priorityHint}
         </small>
       </div>
+      {continuingNative && nativeConv && (
+        <div
+          data-native-continue-bar="true"
+          role="status"
+          className="flex min-w-0 items-center gap-1.5 rounded-lg border border-accent-foreground/20 bg-secondary/50 px-2.5 py-1 text-[11px] leading-4 text-accent-foreground sm:rounded-xl sm:px-3 sm:text-xs"
+        >
+          <Lock className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 truncate">
+            接续 {harnessName(nativeConv.source)} 原生会话 · 已锁定运行环境，可调整模型与权限
+          </span>
+        </div>
+      )}
       <MentionBar
         mentions={mentions}
         mode={direct ? 'direct' : 'reference'}
@@ -509,6 +570,7 @@ export function AgentForm({
           agent={direct ? agent : agent || job?.agent || ''}
           online={direct ? directOnline : fleet.connected && !!currentDevice?.online}
           direct={direct}
+          condensed={compactComposer}
         />
       )}
       <div ref={composerRef} className="relative min-w-0">
@@ -523,7 +585,7 @@ export function AgentForm({
             onPick={pickMention}
           />
         )}
-        <InputGroup className="rounded-3xl">
+        <InputGroup className={compactComposer ? 'rounded-2xl sm:rounded-3xl' : 'rounded-3xl'}>
           <InputGroupAddon
             id="chips"
             align="block-start"
@@ -554,8 +616,12 @@ export function AgentForm({
           <InputGroupTextarea
             ref={textareaRef}
             id="prompt"
-            className="max-h-[24dvh] min-h-16 resize-none px-4 pt-3 text-base leading-relaxed [@media(max-height:680px)]:h-16"
-            rows={3}
+            className={
+              compactComposer
+                ? 'max-h-[20dvh] min-h-10 resize-none px-3 pt-2 pb-1 text-base leading-snug sm:min-h-11 sm:px-4 sm:pt-2.5'
+                : 'max-h-[24dvh] min-h-16 resize-none px-4 pt-3 text-base leading-relaxed [@media(max-height:680px)]:h-16'
+            }
+            rows={compactComposer ? 2 : 3}
             aria-label="任务内容"
             aria-expanded={menuOpen || undefined}
             aria-controls={menuOpen ? 'mentionMenu' : undefined}
@@ -637,16 +703,23 @@ export function AgentForm({
               }
             }}
             placeholder={
-              !job
-                ? '描述任务，输入 @ 提及设备，或粘贴截图…'
-                : done
-                  ? '继续上一轮对话…'
-                  : '补充要求，或粘贴一张截图…'
+              continuingNative && nativeConv
+                ? `在 ${harnessName(nativeConv.source)} 原生会话中继续对话…`
+                : !job
+                  ? '描述任务，输入 @ 提及设备，或粘贴截图…'
+                  : done
+                    ? '继续上一轮对话…'
+                    : '补充要求，或粘贴一张截图…'
             }
           />
           <InputGroupAddon
             align="block-end"
-            className="min-w-0 gap-1 px-2 pb-2 text-foreground sm:gap-2 sm:px-3 sm:pb-3"
+            className={cn(
+              'min-w-0 gap-1 text-foreground sm:gap-2',
+              compactComposer
+                ? 'px-2 py-1 pb-1.5 sm:px-3 sm:py-1.5 sm:pb-2'
+                : 'px-2 pb-2 sm:px-3 sm:pb-3',
+            )}
           >
             <FilePicker
               id="attachments"
@@ -688,7 +761,7 @@ export function AgentForm({
                     agent={agent}
                     agents={agents}
                     catalog={activeCatalog?.agents}
-                    disabled={locked}
+                    disabled={harnessLocked}
                     onChange={(value) => updateSelection(selectionFor(activeCatalog, value))}
                   />
                   <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-border/90" />
@@ -729,7 +802,7 @@ export function AgentForm({
               type="submit"
               id="delegate"
               size="icon-lg"
-              className="rounded-full sm:size-10"
+              className={compactComposer ? 'rounded-full' : 'rounded-full sm:size-10'}
               disabled={!enabled}
               aria-label={action}
               title={action}

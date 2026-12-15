@@ -212,6 +212,52 @@ async function main() {
           reply({ data: [mini], nextCursor: null });
         }
       }
+    } else if (method === 'thread/list') {
+      const cwd = process.cwd();
+      const other = join(cwd, 'other');
+      if (!params.cursor)
+        reply({
+          data: [{ id: 'not-here', cwd: other, name: 'PRIVATE_OTHER', updatedAt: 200 }],
+          nextCursor: 'next',
+        });
+      else
+        reply({
+          data: [
+            {
+              id: 'native-codex',
+              cwd,
+              name: '本机 Codex 会话',
+              updatedAt: 1700000000,
+              preview: 'PRIVATE_PREVIEW',
+            },
+          ],
+          nextCursor: null,
+        });
+    } else if (method === 'thread/read') {
+      assert.equal(params.threadId, 'native-codex');
+      reply({ thread: { id: params.threadId, model: 'fixture-model', cwd: process.cwd() } });
+    } else if (method === 'thread/turns/list') {
+      assert.equal(params.threadId, 'native-codex');
+      reply({
+        data: [
+          {
+            startedAt: 1700000000,
+            items: [
+              {
+                type: 'userMessage',
+                content: [
+                  { type: 'text', text: '检查原生目录' },
+                  { type: 'image', url: 'PRIVATE_IMAGE' },
+                ],
+              },
+              { type: 'reasoning', summary: ['PRIVATE_THOUGHT'] },
+              { type: 'commandExecution', output: 'PRIVATE_OUTPUT' },
+              { type: 'agentMessage', text: '原生检查已完成' },
+            ],
+          },
+        ],
+        nextCursor: null,
+      });
     } else if (method === 'thread/start' || method === 'thread/resume') {
       const { approvalPolicy, approvalsReviewer, sandbox } = params;
       const type = {
@@ -258,6 +304,7 @@ async function main() {
       answer = `${prompt}\n[CLI model=${params.model || 'default'} effort=${params.effort || 'default'}]`;
       if (tier !== undefined) answer += '\n[serviceTier=' + (tier ?? 'standard') + ']';
       if (prompt === '当前权限') answer = permission;
+      if (prompt === '原生续聊检查') answer = threadId + ' ' + process.cwd() + ' ' + permission;
       if (prompt === '跨页') answer = '图' + '🌱'.repeat(24500) + answer;
       reply({ turn });
       notify('turn/started', { turn });

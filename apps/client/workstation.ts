@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { discover, resolve } from '../../packages/agents/index.js';
 import { id } from '../../packages/protocol/index.js';
 import { initialPermission, type FleetStatus, type UsageSummary } from '../../packages/protocol/jobs.js';
+import { History } from './history.js';
 import { Quotas } from './quotas.js';
 import { atomic, check, directory, errorText, load } from '../../packages/storage/common.js';
 import { Files } from '../../packages/storage/files.js';
@@ -84,6 +85,7 @@ export class Workstation {
   readonly jobs: Jobs;
   readonly project: string;
   readonly commandsPath: string;
+  private history: History;
   private quotas: Quotas;
   constructor(
     readonly name: string,
@@ -95,6 +97,7 @@ export class Workstation {
     check(statSync(this.project).isDirectory(), 'Project must be a directory');
     directory(state);
     this.jobs = new Jobs(state);
+    this.history = new History(this.project, this.jobs, () => this.catalog);
     this.quotas = new Quotas(this.jobs, this.project);
     this.files = new Files(state, this.project);
     this.commandsPath = join(state, 'commands.json');
@@ -159,7 +162,13 @@ export class Workstation {
       state: 'queued',
       pid: null,
     };
-    const spec: Args = { cwd: this.project };
+    check(
+      web || (args.workspace === undefined && args.native_session === undefined),
+      'Web login required',
+    );
+    const workspace = this.history.path(args.workspace);
+    const spec: Args = { cwd: workspace };
+    status.workspace = workspace;
     if (kind === 'shell') {
       const shell = [process.env.SHELL, userInfo().shell, '/bin/sh'].find(
         (path): path is string => !!path && isAbsolute(path) && executable(path),
@@ -183,8 +192,15 @@ export class Workstation {
       const entries = this.agents();
       check(typeof agent === 'string' && Object.hasOwn(entries, agent), 'Agent not installed');
       const entry = entries[agent];
+      let linked;
       let session = null,
         input = message(args.prompt);
+      if (args.native_session !== undefined) {
+        check(!parent && web && safeSession(args.native_session), 'Invalid native conversation');
+        session = args.native_session;
+        status.native_session = session;
+        linked = this.jobs.conversations.latest(agent, session, workspace);
+      }
       if (prev) {
         check(
           prev.kind === 'agent' && prev.agent === agent && prev.state === 'done',
@@ -194,8 +210,17 @@ export class Workstation {
           !active.some((r) => r.session_root === prev.session_root),
           'This session is already running. Use agent_steer.',
         );
-        if (safeSession(prev.session) && agent !== 'ollama') session = prev.session;
-        else {
+        const cwd = prev.workspace ?? this.jobs.spec(parent).cwd ?? this.project;
+        check(
+          (web || cwd === this.project) && (args.workspace === undefined || cwd === workspace),
+          '续聊需要使用原工作区',
+        );
+        check(this.history.path(cwd) === cwd, '原工作区已变更，请重新打开');
+        spec.cwd = status.workspace = cwd;
+        if (prev.native_session) status.native_session = prev.native_session;
+        const previousSession = prev.session ?? prev.native_session;
+        if (agent !== 'ollama' && safeSession(previousSession)) session = previousSession;
+        else if (agent !== 'ollama') {
           const before = this.jobs.spec(parent).prompt;
           const answer = this.jobs.result(parent) ?? '';
           input =
@@ -207,6 +232,17 @@ export class Workstation {
             input;
         }
       }
+      if (session)
+        check(
+          !active.some(
+            (job) =>
+              job.agent === agent &&
+              (job.session === session ||
+                job.native_session === session ||
+                (linked && job.session_root === linked.root)),
+          ),
+          'This session is already running. Use agent_steer.',
+        );
       const [model, effort, speed] = resolve(agent, entry, args, prev);
       const modes: string[] = entry.permission_modes ?? [];
       check(web || args.permission === undefined, 'Only the Web console can select permissions');
@@ -245,15 +281,16 @@ export class Workstation {
       Object.assign(spec, options, { prompt, session, images, executable: entry.executable, web });
       Object.assign(status, options, {
         title: args.prompt.trim().slice(0, 70),
-        parent,
-        session_root: prev?.session_root ?? jid,
+        parent: linked?.id ?? parent,
+        session_root: prev?.session_root ?? linked?.root ?? jid,
         files,
         can_steer: false,
         turn_id: null,
         steer_count: 0,
       });
     }
-    this.jobs.create(status, spec);
+    if (web && status.workspace !== this.project) this.history.open(owner, status.workspace);
+    this.jobs.create(status, spec, kind === 'agent' ? args.prompt : undefined);
     // Only local code owns argv. A disconnected controller must not terminate the task.
     const child = spawn(process.execPath, [runner, this.state, jid], {
       stdio: 'ignore',
@@ -282,6 +319,7 @@ export class Workstation {
       turn: st.turn_id,
       prompt,
       images,
+      userText: args.message,
       summary: args.message.trim().slice(0, 150),
       priority,
     };
@@ -315,8 +353,12 @@ export class Workstation {
   async route(actor: string, action: string, args: Args, web = false) {
     if (action.startsWith('shell.')) {
       check(web, 'Web login required');
-      if (action === 'shell.open') return this.start(actor, 'shell', args);
-      if (action === 'shell.list') return this.jobs.shells(actor);
+      if (action === 'shell.open') return this.start(actor, 'shell', args, web);
+      if (action === 'shell.list')
+        return this.jobs.shells(
+          actor,
+          args.workspace === undefined ? undefined : this.history.path(args.workspace),
+        );
       const st = this.jobs.status(args.id);
       check(st.interactive && st.owner === actor, 'Unknown terminal window');
       if (action === 'shell.read') return this.read(args);
@@ -334,6 +376,18 @@ export class Workstation {
     if (action === 'agent.get' || action === 'agent.stop')
       check(this.jobs.status(args.id).kind === 'agent', 'Not an agent job');
     switch (action) {
+      case 'workspace.list':
+        check(web, 'Web login required');
+        return this.history.workspaces(actor, args.discover === true);
+      case 'workspace.open':
+        check(web, 'Web login required');
+        return this.history.open(actor, args.path);
+      case 'conversation.list':
+        check(web, 'Web login required');
+        return this.history.list(args);
+      case 'conversation.read':
+        check(web, 'Web login required');
+        return this.history.read(args);
       case 'workspace.item': {
         // Resolve a deep link without fetching the first log page twice or
         // depending on the 100 most recent entries in the history list.
@@ -375,6 +429,7 @@ export class Workstation {
         return {
           device: this.name,
           project: this.project,
+          workspace_history: true,
           commands: Object.keys(this.commands()),
           agents,
         };
@@ -389,6 +444,13 @@ export class Workstation {
         check(web, 'Web login required');
         return this.files.exportTemp(args.id, args.offset);
       case 'agent.start':
+        if (args.native_session !== undefined) {
+          check(web, 'Web login required');
+          check(args.parent == null, 'Cannot combine parent and native session');
+          const workspace = this.history.path(args.workspace);
+          await this.history.session(args.agent, workspace, args.native_session);
+          check(this.history.path(args.workspace) === workspace, '工作区已变更，请刷新');
+        }
         return this.start(actor, 'agent', args, web);
       case 'agent.approval':
       case 'agent.approve': {
@@ -406,12 +468,16 @@ export class Workstation {
         return contact(socket, { ...request, allow: args.allow });
       }
       case 'terminal.start':
-        return this.start(actor, 'terminal', args);
+        return this.start(actor, 'terminal', args, web);
       case 'agent.steer':
         return this.steer(args);
       case 'job.list':
       case 'agent.list':
-        return this.jobs.list(action === 'agent.list');
+        return this.jobs.list(
+          action === 'agent.list',
+          100,
+          web && args.workspace !== undefined ? this.history.path(args.workspace) : undefined,
+        );
       case 'job.read':
       case 'agent.get':
         return this.read(args);

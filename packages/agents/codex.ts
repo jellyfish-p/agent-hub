@@ -15,7 +15,7 @@ function inputs(text: string, images: string[]) {
   return [{ type: 'text', text }, ...images.map((path) => ({ type: 'localImage', path }))];
 }
 
-async function initialize(rpc: Rpc, review = false) {
+export async function initializeCodex(rpc: Rpc, review = false) {
   await rpc.call('initialize', {
     clientInfo: { name: 'agent_hub', title: 'Agent Hub', version: '2.0' },
     ...(review && { capabilities: { experimentalApi: true, requiredHumanApproval: true } }),
@@ -101,7 +101,7 @@ export function listCodexModels(executable: string, cwd: string) {
     { signal: AbortSignal.timeout(8000) },
     async (proc) => {
       const rpc = new Rpc(proc, 'Codex', () => {});
-      await initialize(rpc);
+      await initializeCodex(rpc);
       const permission_modes = await permissionModes(rpc, cwd);
       const data = await list(rpc, 'model/list', { includeHidden: false }).catch(() => null);
       return { data: data ?? [], permission_modes, ...(!data && { unavailable: true }) };
@@ -116,7 +116,7 @@ export function readCodexQuota(executable: string, cwd: string): Promise<QuotaWi
     { signal: AbortSignal.timeout(5000) },
     async (proc) => {
       const rpc = new Rpc(proc, 'Codex', () => {});
-      await initialize(rpc);
+      await initializeCodex(rpc);
       return codexQuota(await rpc.call('account/rateLimits/read', { excludeResetCreditDetails: true }));
     },
   ).catch(() => []);
@@ -286,7 +286,7 @@ export function codex(spec: AgentSpec, hooks: AgentHooks) {
       if (turnId && !state.finished) rpc.request('turn/interrupt', { threadId, turnId });
     };
     try {
-      await initialize(rpc, approvalPolicy === 'on-request' && !!hooks.approve);
+      await initializeCodex(rpc, approvalPolicy === 'on-request' && !!hooks.approve);
       const thread = await rpc.call(spec.session ? 'thread/resume' : 'thread/start', {
         cwd: spec.cwd,
         approvalPolicy,

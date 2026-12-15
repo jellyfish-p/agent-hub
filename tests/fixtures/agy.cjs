@@ -74,7 +74,28 @@ async function main() {
       assert.equal(p.protocolVersion, 1);
       reply({
         protocolVersion: 1,
-        agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { list: {} },
+          promptCapabilities: { image: true },
+        },
+      });
+    } else if (method === 'session/list') {
+      reply({
+        sessions: [
+          {
+            sessionId: sid,
+            cwd: process.cwd(),
+            title: '原生协作讨论',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+          {
+            sessionId: 'mismatch',
+            cwd: process.cwd() + '/other',
+            title: 'PRIVATE_OTHER',
+            updatedAt: '2026-01-02T00:00:00.000Z',
+          },
+        ],
       });
     } else if (method === 'session/new' || method === 'session/load') {
       assert.equal(realpathSync(p.cwd), realpathSync(process.cwd()));
@@ -82,6 +103,9 @@ async function main() {
       if (method === 'session/load') {
         commands();
         assert.equal(p.sessionId, sid);
+        chunk('PRIVATE_SESSION', 'user_message_chunk', 'other');
+        chunk('讨论一个项目', 'user_message_chunk');
+        chunk('PRIVATE_THOUGHT', 'agent_thought_chunk');
         chunk('old history');
         context(99123);
         reply({ configOptions: options() });

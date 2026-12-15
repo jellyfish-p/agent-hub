@@ -18,14 +18,19 @@ import {
 } from './types';
 import { watch } from './watch';
 import { ApprovalPanel } from './ApprovalPanel';
+import { HubConversationContext } from './ConversationThread';
 import { permissionLabel } from './PermissionPicker';
 import { TokenUsageBar } from './TokenUsageBar';
+import { basenameOf } from './workspacePath';
 
 type Props = {
   session: Session;
   displayName: string;
   job?: Job;
   tab: Tab;
+  hasWorkspaceHistory?: boolean;
+  workspace?: string;
+  defaultProject?: string;
   onChange: (job: Job) => void;
   fresh: () => void;
 };
@@ -41,7 +46,17 @@ function tailText(text: string, limit = 6000) {
   return chars.length <= limit ? trimmed : chars.slice(-limit).join('');
 }
 
-export function JobDisplay({ session, displayName, job, tab, onChange, fresh }: Props) {
+export function JobDisplay({
+  session,
+  displayName,
+  job,
+  tab,
+  hasWorkspaceHistory = false,
+  workspace,
+  defaultProject,
+  onChange,
+  fresh,
+}: Props) {
   const { remote, target, available, toast } = session;
   const { openPanel } = useFleet();
   const output = useRef<HTMLPreElement>(null);
@@ -144,6 +159,19 @@ export function JobDisplay({ session, displayName, job, tab, onChange, fresh }: 
                 ? '启动电脑客户端后会自动连接。'
                 : '选择模型和思考强度，添加参考文件或直接输入任务。'}
             </EmptyDescription>
+            {available &&
+              hasWorkspaceHistory &&
+              workspace &&
+              defaultProject &&
+              workspace !== defaultProject && (
+                <p
+                  data-blank-workspace={workspace}
+                  title={workspace}
+                  className="mt-2 max-w-full truncate rounded-full border border-border/80 bg-secondary/60 px-2.5 py-0.5 font-mono text-xs text-accent-foreground"
+                >
+                  工作区：{basenameOf(workspace)}
+                </p>
+              )}
           </EmptyHeader>
         </Empty>
       </>
@@ -226,14 +254,39 @@ export function JobDisplay({ session, displayName, job, tab, onChange, fresh }: 
           <Copy aria-hidden="true" />
           复制 ID
         </Button>
+        {job.native_session && (
+          <Badge
+            variant="outline"
+            data-native-session={job.native_session}
+            title={'源于原生会话：' + job.native_session}
+            className="font-mono text-[11px] font-normal text-accent-foreground"
+          >
+            原生会话 {job.native_session.slice(0, 8)}
+          </Badge>
+        )}
+        {hasWorkspaceHistory && job.workspace && defaultProject && job.workspace !== defaultProject && (
+          <span
+            data-job-workspace={job.workspace}
+            title={job.workspace}
+            className="font-mono text-[11px]"
+          >
+            目录 {basenameOf(job.workspace)}
+          </span>
+        )}
         {job.kind === 'agent' && (
-          <span className="line-clamp-2 basis-full text-primary" title={settingsText(job)}>
+          <span className="line-clamp-2 basis-full text-primary sm:basis-auto" title={settingsText(job)}>
             {settingsText(job)}
           </span>
         )}
       </div>
       <TokenUsageBar job={job} />
-      <div id="stream" className="relative my-1 min-h-24 flex-auto sm:my-2">
+      <HubConversationContext
+        session={session}
+        enabled={hasWorkspaceHistory}
+        workspace={job.workspace || workspace || defaultProject || ''}
+        job={job}
+      />
+      <div id="stream" className="relative my-0.5 min-h-24 flex-auto sm:my-1">
         <pre
           ref={output}
           id="output"

@@ -1164,3 +1164,128 @@ export async function crossDeviceChecks({ url, loginKey, call, control, offline 
     await browser.close();
   }
 }
+
+export async function historyChecks({ url, root, loginKey, call }) {
+  const browser = await chromium.launch();
+  const page = await browser.newPage({
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1280, height: 820 },
+  });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.setDefaultTimeout(7000);
+  const get = (selector) => page.locator(selector);
+  const shot = async (name) => {
+    const output = process.env.HUB_TEST_SCREENSHOTS || root;
+    await mkdir(output, { recursive: true });
+    await page.screenshot({ path: join(output, 'history-' + name + '.png'), animations: 'disabled' });
+  };
+  const send = async (text) => {
+    await get('#prompt').fill(text);
+    await get('#delegate').click();
+    await get('#jobTitle').filter({ hasText: text }).waitFor();
+    await get('#delegate[aria-label="继续对话"]').waitFor();
+    const id = await get('#jobMeta button').getAttribute('title');
+    return call('read_job', { device: 'mac-a', id });
+  };
+  try {
+    await page.goto(url);
+    await get('#accessKey').fill(loginKey());
+    await get('#loginButton').click();
+    await openWorkspace(page);
+    const project = get('#project');
+    await project.waitFor();
+    const cwd = await project.getAttribute('data-workspace');
+    assert(cwd.endsWith('/mac-a'));
+    await get('#prompt').fill('默认项目草稿');
+    await project.click();
+    await get('[data-workspace-discover]').click();
+    await get('[data-workspace-discovered] button').first().waitFor();
+    await shot('workspaces');
+    await get('[data-workspace-input]').fill('missing-project');
+    await get('[data-workspace-open]').click();
+    await get('[data-workspace-error]').waitFor();
+    await get('[data-workspace-input]').fill('other');
+    await get('[data-workspace-open]').click();
+    await get('#project[data-workspace-default=false]').waitFor();
+    assert.equal(await get('#prompt').inputValue(), '');
+    // Simulate switching between blank workspaces (same URL) during a slow upload.
+    await page.evaluate(() => {
+      const original = File.prototype.arrayBuffer;
+      File.prototype.arrayBuffer = async function () {
+        File.prototype.arrayBuffer = original;
+        await new Promise((resolve) => {
+          window.releaseUpload = resolve;
+        });
+        return original.call(this);
+      };
+    });
+    await get('#prompt').fill('中途切换目录');
+    await get('#attachments').setInputFiles(image('upload.webp'));
+    await get('#delegate').click();
+    await page.waitForFunction(() => !!window.releaseUpload);
+    await project.click();
+    await get('[data-workspace-path="' + cwd + '"]').click();
+    await get('#project[data-workspace-default=true]').waitFor();
+    await page.evaluate(() => window.releaseUpload());
+    await page.getByText('任务已切换，本次输入未发送', { exact: true }).waitFor();
+    assert.deepEqual(await call('list_jobs', { device: 'mac-a' }), []);
+    assert.equal(await get('#prompt').inputValue(), '默认项目草稿');
+    await project.click();
+    await get('[data-workspace-path="' + cwd + '/other"]').click();
+    await get('#project[data-workspace-default=false]').waitFor();
+    assert.equal(await get('#prompt').inputValue(), '中途切换目录');
+    await page.getByRole('button', { name: '移除附件 upload.webp' }).click();
+    const first = await send('原生续聊检查');
+    assert.equal(first.status.workspace, cwd + '/other');
+    assert(first.result.includes(cwd + '/other'));
+    const next = await send('第二轮内容');
+    assert.equal(next.status.parent, first.status.id);
+    assert.equal(next.status.workspace, cwd + '/other');
+    await get('[data-hub-thread]').filter({ hasText: '原生续聊检查' }).waitFor();
+    assert.doesNotMatch(await get('#output').innerText(), /原生续聊检查/);
+    const here = page.url();
+    await page.reload();
+    await get('#project[data-workspace-default=false]').waitFor();
+    await get('[data-hub-thread]').filter({ hasText: '原生续聊检查' }).waitFor();
+    assert.equal(page.url(), here);
+    await get('[data-history-mode=conversations]').click();
+    await get('[data-source=hub]').click();
+    await get('[data-conversation-search]').fill('第二轮');
+    await get('[data-history-source=hub]').filter({ hasText: '2 轮' }).waitFor();
+    await shot('hub');
+    await project.click();
+    await get('[data-workspace-path]').filter({ hasText: 'mac-a' }).first().click();
+    await get('#project[data-workspace-default=true]').waitFor();
+    assert.equal(await get('#prompt').inputValue(), '');
+    await get('[data-source=codex]').click();
+    await get('[data-conversation-id=native-codex]').click();
+    await get('[data-conversation-thread=native]').filter({ hasText: '原生检查已完成' }).waitFor();
+    assert(!page.url().includes('native-codex'));
+    assert.doesNotMatch(await page.locator('body').innerText(), /PRIVATE/);
+    await shot('codex');
+    const native = await send('原生续聊检查');
+    assert.equal(native.status.session, 'native-codex');
+    assert.equal(native.status.permission, 'ask');
+    assert.equal(native.result, 'native-codex ' + cwd + ' ask');
+    await page.setViewportSize({ width: 320, height: 600 });
+    await get('#historyButton').click();
+    await get('[data-source=agy]').click();
+    await get('[data-conversation-id=fixture-acp-session]').waitFor();
+    await shot('narrow-rail');
+    await get('[data-conversation-id=fixture-acp-session]').click();
+    await get('[data-conversation-thread=native]').filter({ hasText: 'old history' }).waitFor();
+    assert.equal(await get('#agent').getAttribute('data-value'), 'agy');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+    await shot('narrow-agy');
+    const resumed = await send('继续原生协作');
+    assert.equal(resumed.status.session, 'fixture-acp-session');
+    assert.equal(resumed.status.native_session, 'fixture-acp-session');
+    assert.deepEqual(errors, []);
+  } catch (error) {
+    await shot('failure');
+    throw error;
+  } finally {
+    await browser.close();
+  }
+}

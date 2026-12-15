@@ -2,13 +2,30 @@ import type { Remote, Receipt } from '../../packages/protocol/remote.js';
 
 import {
   active,
+  nativeSources,
   type TaskKind,
   type Job,
   type JobState,
   type Selection,
   type Speed,
 } from '../../packages/protocol/jobs.js';
-export type { Agent, Catalog, Device, Job, JobPage, TaskKind } from '../../packages/protocol/jobs.js';
+export { nativeSources };
+export type {
+  Agent,
+  Catalog,
+  Conversation,
+  ConversationList,
+  ConversationPage,
+  Device,
+  HistoryMessage,
+  HistorySource,
+  Job,
+  JobPage,
+  NativeSource,
+  TaskKind,
+  WorkspaceInfo,
+  WorkspaceList,
+} from '../../packages/protocol/jobs.js';
 export type Attachment = File | Receipt;
 export type Tab = TaskKind | 'files';
 export const labels = {

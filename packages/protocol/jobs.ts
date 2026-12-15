@@ -68,7 +68,44 @@ export function agyVariant(id: string, variants: Agent['model_efforts']) {
   if (Object.hasOwn(variants, model) && variants[model].includes(effort)) return { model, effort };
 }
 
+export const nativeSources = ['codex', 'agy', 'claude', 'gemini', 'opencode'] as const;
+export type NativeSource = (typeof nativeSources)[number];
+export type HistorySource = 'hub' | NativeSource;
+export type WorkspaceInfo = { path: string; name: string; last_used?: number };
+export type WorkspaceList = {
+  workspaces: WorkspaceInfo[];
+  errors?: Partial<Record<NativeSource, string>>;
+};
+export type Conversation = {
+  source: HistorySource;
+  id: string;
+  agent: string;
+  title: string;
+  workspace: string;
+  updated: number;
+  model?: string;
+  effort?: string;
+  turns?: number;
+  // For Hub conversations this is the latest job in the thread.
+  job?: Job;
+};
+export type ConversationList = { items: Conversation[]; cursor?: string };
+export type HistoryMessage = {
+  role: 'user' | 'assistant';
+  text: string;
+  job_id?: string;
+  started?: number;
+};
+export type ConversationPage = {
+  messages: HistoryMessage[];
+  cursor?: string;
+  truncated?: boolean;
+  model?: string;
+  effort?: string;
+};
+
 export type Catalog = {
+  workspace_history?: boolean;
   project: string;
   commands: string[];
   agents: Record<string, Agent>;
@@ -111,6 +148,8 @@ export function usagePeriods(today = new Date()): UsagePeriod[] {
 }
 
 export type Job = {
+  workspace?: string;
+  native_session?: string;
   usage?: TokenUsage;
   kind: TaskKind;
   id: string;

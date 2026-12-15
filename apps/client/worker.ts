@@ -12,6 +12,7 @@ import { Workstation } from './workstation.js';
 import { configFile, findServer, paired, servers, type Server } from './servers.js';
 
 const mutations = new Set([
+  'workspace.open',
   'agent.start',
   'agent.steer',
   'agent.approve',

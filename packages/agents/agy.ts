@@ -23,6 +23,16 @@ function offers(entry: Fields, value: string): boolean {
   return entry.options?.some((o: Fields) => (o.options ? offers(o, value) : o.value === value));
 }
 
+export async function initializeAgy(rpc: Rpc) {
+  const init = await rpc.call('initialize', {
+    protocolVersion: 1,
+    clientCapabilities: {},
+    clientInfo: { name: 'agent-hub', version: '2.0' },
+  });
+  check(init.protocolVersion === 1, 'Unsupported ACP protocol');
+  return init.agentCapabilities ?? {};
+}
+
 export function agy(spec: AgentSpec, hooks: AgentHooks) {
   const args = ['acp', '--stdio'];
   const mode = spec.permission ?? (spec.full_access === true ? 'full' : 'deny');
@@ -124,13 +134,7 @@ export function agy(spec: AgentSpec, hooks: AgentHooks) {
     proc.interrupt = () => {
       if (sessionId && active.size) rpc.send({ method: 'session/cancel', params: { sessionId } });
     };
-    const init = await rpc.call('initialize', {
-      protocolVersion: 1,
-      clientCapabilities: {},
-      clientInfo: { name: 'agent-hub', version: '2.0' },
-    });
-    check(init.protocolVersion === 1, 'Unsupported ACP protocol');
-    const caps = init.agentCapabilities ?? {};
+    const caps = await initializeAgy(rpc);
     const resume = Object.hasOwn(caps.sessionCapabilities ?? {}, 'resume');
     const prior = spec.session;
     check(!prior || resume || caps.loadSession, 'agy does not support session recovery');

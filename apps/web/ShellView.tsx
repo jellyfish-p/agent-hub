@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { cn } from '@/lib/utils';
 import { labels, live, message, type Job, type Session } from './types';
+import { basenameOf } from './workspacePath';
 
 const ShellScreen = lazy(() => import('./ShellScreen'));
 
@@ -37,12 +38,25 @@ type Props = {
   session: Session;
   displayName: string;
   shell?: Job;
+  hasWorkspaceHistory?: boolean;
+  workspace?: string;
+  defaultProject?: string;
   onChange: (job: Job) => void;
   onOpen: (job: Job) => void;
   guard: () => () => boolean;
 };
 
-export function ShellView({ session, displayName, shell, onChange, onOpen, guard }: Props) {
+export function ShellView({
+  session,
+  displayName,
+  shell,
+  hasWorkspaceHistory = false,
+  workspace,
+  defaultProject,
+  onChange,
+  onOpen,
+  guard,
+}: Props) {
   const { remote, target, available, toast } = session;
   const [opening, setOpening] = useState(false);
   const [closing, setClosing] = useState(false);
@@ -51,7 +65,11 @@ export function ShellView({ session, displayName, shell, onChange, onOpen, guard
     const current = guard();
     setOpening(true);
     try {
-      const opened = await remote.peer<Job>(target, 'shell.open', { cols: 80, rows: 24 });
+      const opened = await remote.peer<Job>(target, 'shell.open', {
+        cols: 80,
+        rows: 24,
+        ...(hasWorkspaceHistory && workspace ? { workspace } : {}),
+      });
       if (current()) onOpen(opened);
     } catch (error) {
       toast(message(error));
@@ -103,6 +121,18 @@ export function ShellView({ session, displayName, shell, onChange, onOpen, guard
                 ? '从历史记录返回运行中的窗口，或查看已关闭窗口的输出。'
                 : '启动电脑客户端后会自动连接。'}
             </EmptyDescription>
+            {available &&
+              hasWorkspaceHistory &&
+              workspace &&
+              defaultProject &&
+              workspace !== defaultProject && (
+                <p
+                  title={workspace}
+                  className="mt-1 max-w-full truncate font-mono text-xs text-accent-foreground"
+                >
+                  工作区：{basenameOf(workspace)}
+                </p>
+              )}
           </EmptyHeader>
           {create}
         </Empty>
@@ -141,6 +171,14 @@ export function ShellView({ session, displayName, shell, onChange, onOpen, guard
                   {!live(shell) && ' · 只读'}
                 </span>
                 <span className="hidden sm:inline">· {shellTime(shell)}</span>
+                {hasWorkspaceHistory &&
+                  shell.workspace &&
+                  defaultProject &&
+                  shell.workspace !== defaultProject && (
+                    <span className="hidden truncate font-mono sm:inline" title={shell.workspace}>
+                      · {basenameOf(shell.workspace)}
+                    </span>
+                  )}
               </div>
             </div>
             {live(shell) && (

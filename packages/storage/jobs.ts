@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, openSync, readSync, closeSync, fstatSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { id } from '../protocol/index.js';
+import { Conversations } from './conversations.js';
 import { check, directory, validId } from './common.js';
 
 import {
@@ -19,6 +20,7 @@ export const safeSession = (v: unknown): v is string =>
 
 export class Jobs {
   private db: DatabaseSync;
+  readonly conversations: Conversations;
   readonly root: string;
 
   constructor(state: string) {
@@ -40,6 +42,7 @@ export class Jobs {
       );
       CREATE TABLE IF NOT EXISTS received (id TEXT PRIMARY KEY, expires INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS by_expiry ON received(expires);`);
+    this.conversations = new Conversations(this.db);
   }
 
   claim(rid: string, time: number) {
@@ -65,11 +68,19 @@ export class Jobs {
     return this.db.prepare('SELECT result FROM jobs WHERE id=?').get(validId(jid))?.result as
       string | null;
   }
-  create(status: Status, spec: object) {
+  create(status: Status, spec: object, prompt?: string) {
     writeFileSync(this.log(status.id), '', { flag: 'wx', mode: 0o600 });
-    this.db
-      .prepare('INSERT INTO jobs (id,status,spec) VALUES (?,?,?)')
-      .run(status.id, JSON.stringify(status), JSON.stringify(spec));
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare('INSERT INTO jobs (id,status,spec) VALUES (?,?,?)')
+        .run(status.id, JSON.stringify(status), JSON.stringify(spec));
+      if (prompt) this.conversations.input(status.id, prompt, status.started);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   save(status: Status, socket?: string, result?: string) {
@@ -134,14 +145,17 @@ export class Jobs {
       .map((r) => this.current(r))
       .filter((s) => live(s.state));
   }
-  list(agentsOnly: boolean, limit = 100) {
+  list(agentsOnly: boolean, limit = 100, workspace?: string) {
     return this.db
       .prepare(
         'SELECT status,stop FROM jobs ' +
           (agentsOnly ? "WHERE kind='agent' " : "WHERE json_extract(status,'$.interactive') IS NULL ") +
+          (workspace
+            ? "AND coalesce(json_extract(status,'$.workspace'), json_extract(spec,'$.cwd'))=? "
+            : '') +
           'ORDER BY started DESC LIMIT ?',
       )
-      .all(limit)
+      .all(...(workspace ? [workspace, limit] : [limit]))
       .map((r) => {
         const { files, ...status } = this.current(r);
         return status;
@@ -199,15 +213,16 @@ export class Jobs {
         window: JSON.parse(row.snapshot as string) as QuotaWindow,
       }));
   }
-  shells(owner: string) {
+  shells(owner: string, workspace?: string) {
     return this.db
       .prepare(
         `SELECT status,stop FROM jobs
         WHERE kind='terminal' AND json_extract(status,'$.interactive')=1
           AND json_extract(status,'$.owner')=?
+          AND (? IS NULL OR coalesce(json_extract(status,'$.workspace'),json_extract(spec,'$.cwd'))=?)
         ORDER BY state IN ('queued','running','stopping') DESC, started DESC LIMIT 100`,
       )
-      .all(owner)
+      .all(owner, workspace ?? null, workspace ?? null)
       .map((row) => this.current(row));
   }
   read(jid: string, offset = 0): JobPage {

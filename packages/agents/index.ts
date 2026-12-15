@@ -133,7 +133,7 @@ async function ollama(spec: AgentSpec, hooks: AgentHooks): Promise<Answer> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       model: spec.model,
-      messages: [{ role: 'user', content: spec.prompt, images }],
+      messages: [...(spec.history ?? []), { role: 'user', content: spec.prompt, images }],
       stream: !!spec.streaming,
       think: spec.think,
     }),

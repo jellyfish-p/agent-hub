@@ -133,6 +133,7 @@ async function supervise(root: string, jid: string) {
     signal: abort.signal,
     emit,
     publish,
+    recordInput: (text) => jobs.conversations.input(jid, text, now()),
     approve: spec.web ? (request, signal) => approvals.request(request, signal) : undefined,
     started: (pid) => publish({ pid }),
     onSteer: (handler) => {
@@ -148,6 +149,8 @@ async function supervise(root: string, jid: string) {
       return;
     }
     if (status.kind === 'agent') {
+      if (spec.agent === 'ollama' && status.parent)
+        spec.history = jobs.conversations.context(status.parent, spec.cwd);
       const { answer, session } = await runAgent(spec, hooks);
       if (abort.signal.aborted) return;
       check(typeof answer === 'string' && answer.length, 'No final answer from the agent');

@@ -130,7 +130,14 @@ async function stack(t) {
       "console.log('started'); setTimeout(()=>{},15000)",
     );
     clients[name] = spawn(process.execPath, [cli, 'client', key(name), project, '--state', state], {
-      env: { ...process.env, PATH: root + delimiter + process.env.PATH, HOME: root, SHELL: '/bin/sh' },
+      env: {
+        ...process.env,
+        PATH: root + delimiter + process.env.PATH,
+        HOME: root,
+        CLAUDE_CONFIG_DIR: join(root, '.claude'),
+        GEMINI_CLI_HOME: root,
+        SHELL: '/bin/sh',
+      },
       stdio: ['ignore', 'ignore', 'inherit'],
     });
     await until(async () => (await control.request('devices')).some((d) => d.name === name && d.online));
@@ -651,5 +658,16 @@ test(
     const fixture = await stack(t);
     const { routeChecks } = await import('./browser.mjs');
     await routeChecks(fixture);
+  },
+);
+
+test(
+  'Web workspace selection, native sessions and Hub conversation history',
+  { skip: !process.env.HUB_BROWSER, timeout: 65000 },
+  async (t) => {
+    const fixture = await stack(t);
+    mkdirSync(join(fixture.root, 'mac-a', 'other'));
+    const { historyChecks } = await import('./browser.mjs');
+    await historyChecks(fixture);
   },
 );

@@ -242,10 +242,12 @@ export function Files({
   session,
   displayName,
   attach,
+  nonDefaultWorkspace = false,
 }: {
   session: Session;
   displayName: string;
   attach: (receipt: Receipt) => void;
+  nonDefaultWorkspace?: boolean;
 }) {
   const { remote, target, available, toast } = session;
   const { openPanel } = useFleet();
@@ -590,7 +592,13 @@ export function Files({
           id="outbox"
           icon={FolderUp}
           title="电脑发件箱"
-          description={available ? `${displayName} 导出的文件` : `${displayName} 离线，连接后可读取`}
+          description={
+            available
+              ? nonDefaultWorkspace
+                ? `${displayName} 默认目录导出的文件（不随工作区切换）`
+                : `${displayName} 导出的文件`
+              : `${displayName} 离线，连接后可读取`
+          }
           count={outboxFiles.length}
           filteredCount={filteredOutbox.length}
           compactList={compactList}

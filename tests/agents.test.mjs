@@ -401,13 +401,17 @@ test('Ollama preserves false, decodes split UTF-8 and skips thinking', async (t)
     return realFetch('http://127.0.0.1:' + server.address().port + '/api/chat', init);
   });
   const { spec, hooks, parts } = fixture(t, 'ollama', '');
-  const result = await runAgent({ ...spec, think: false }, hooks);
+  const history = [
+    { role: 'user', content: 'before' },
+    { role: 'assistant', content: 'reply' },
+  ];
+  const result = await runAgent({ ...spec, history, think: false }, hooks);
   assert.deepEqual(result, { answer: '你好!', session: null });
   assert.deepEqual(parts, ['你好', '!']);
   assert.deepEqual(requests, [
     {
       model: 'sample',
-      messages: [{ role: 'user', content: 'hello', images: [] }],
+      messages: [...history, { role: 'user', content: 'hello', images: [] }],
       stream: true,
       think: false,
     },

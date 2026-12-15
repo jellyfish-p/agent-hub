@@ -115,6 +115,8 @@ type Props = {
   direct?: boolean;
   /** Compact styling for QuickDraft dialog. */
   compact?: boolean;
+  /** Single-row summary bar for conversation continuation views. */
+  condensed?: boolean;
   className?: string;
 };
 
@@ -125,6 +127,7 @@ export function QuotaStrip({
   online,
   direct = false,
   compact = false,
+  condensed = false,
   className,
 }: Props) {
   const fleet = useFleet();
@@ -180,6 +183,213 @@ export function QuotaStrip({
             : 'grid-cols-[repeat(auto-fit,minmax(min(100%,10.75rem),1fr))]'
           : 'grid-cols-[repeat(auto-fit,minmax(min(100%,10.75rem),1fr))]';
 
+  const actions = (
+    <div className={cn('flex shrink-0 items-center gap-0.5', !condensed && 'self-start')}>
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="h-6 gap-0.5 rounded-full px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+            aria-label={`查看 ${deviceLabel} ${agentTitle} 额度详情`}
+          >
+            详情
+            <ChevronDown className="size-3" aria-hidden="true" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent
+          align="end"
+          side="top"
+          sideOffset={8}
+          collisionPadding={12}
+          avoidCollisions
+          style={{
+            maxHeight:
+              'min(32rem, var(--radix-popover-content-available-height, calc(100dvh - 24px)), calc(100dvh - 24px))',
+          }}
+          className="flex max-h-[calc(100dvh-24px)] w-[min(22rem,calc(100vw-24px))] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border border-border/90 bg-popover p-0 shadow-lg"
+        >
+          <div className="flex shrink-0 items-start justify-between gap-2 border-b border-border/70 px-3.5 py-2.5">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                {agent && <HarnessIcon agent={agent} className="size-4 shrink-0" />}
+                <span className="min-w-0 break-words">{agentTitle} 实际额度</span>
+              </div>
+              <p className="mt-0.5 break-words text-[11px] text-muted-foreground">
+                {deviceLabel}
+                {deviceLabel !== deviceName && ` (${deviceName})`}
+                {!online && ' · 离线'}
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={!fleet.connected || !online || refreshing}
+              onClick={() => void handleRefresh()}
+              className="h-7 shrink-0 px-2 text-[11px]"
+            >
+              <RefreshCw
+                className={cn('size-3', refreshing && 'motion-safe:animate-spin')}
+                aria-hidden="true"
+              />
+              刷新
+            </Button>
+          </div>
+
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3.5">
+            {hasWindows ? (
+              <div className="space-y-2">
+                {harnessQuota?.stale && (
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 rounded-lg border border-amber-600/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-900">
+                    <span>显示的是上次记录，可能已过期</span>
+                    {updatedPast && <span className="shrink-0 tabular-nums">{updatedPast.short}</span>}
+                  </div>
+                )}
+                {windows.map((win, index) => (
+                  <QuotaDetailRow key={`${win.label}-${index}`} window={win} nowMs={nowMs} />
+                ))}
+                {updatedPast && !harnessQuota?.stale && (
+                  <p
+                    className="text-right text-[11px] text-muted-foreground tabular-nums"
+                    title={`更新于 ${updatedPast.full}`}
+                  >
+                    更新于 {updatedPast.short}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-border bg-muted/35 px-3 py-4 text-center text-xs text-muted-foreground">
+                {unavailableText}
+              </div>
+            )}
+
+            {otherAgentIds.length > 0 && (
+              <div className="space-y-2 border-t border-border/75 pt-2.5">
+                <p className="text-[11px] font-medium text-muted-foreground">该设备其他代理额度</p>
+                <div className="space-y-2.5">
+                  {otherAgentIds.map((id) => {
+                    const q = deviceQuotas?.[id];
+                    if (!q || !q.windows.length) return null;
+                    return (
+                      <div key={id} className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-foreground">
+                          <HarnessIcon agent={id} className="size-3.5 shrink-0" />
+                          <span>{harnessName(id)}</span>
+                          {q.stale && <StaleTag updatedAt={q.updated_at} nowMs={nowMs} />}
+                        </div>
+                        {q.windows.map((win, idx) => (
+                          <QuotaDetailRow
+                            key={`${id}-${win.label}-${idx}`}
+                            window={win}
+                            nowMs={nowMs}
+                            compact
+                          />
+                        ))}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </PopoverContent>
+      </Popover>
+
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        disabled={!fleet.connected || !online || refreshing}
+        aria-label={`刷新 ${deviceLabel} 额度`}
+        title={online ? `刷新 ${deviceLabel} 额度` : '设备离线，无法刷新'}
+        onClick={() => void handleRefresh()}
+        className="size-6 rounded-full text-muted-foreground hover:text-foreground"
+      >
+        <RefreshCw
+          className={cn('size-3', refreshing && 'motion-safe:animate-spin')}
+          aria-hidden="true"
+        />
+      </Button>
+    </div>
+  );
+
+  if (condensed) {
+    return (
+      <div
+        data-quota-device={deviceName}
+        data-quota-agent={agent || undefined}
+        className={cn(
+          'flex min-w-0 items-center justify-between gap-1.5 rounded-xl border border-border/80 bg-sidebar/55 px-2.5 py-1 text-xs',
+          direct && 'border-primary/25 bg-secondary/45',
+          className,
+        )}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+          {agent ? (
+            <HarnessIcon agent={agent} className="size-3.5 shrink-0" />
+          ) : (
+            <Gauge className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          )}
+          <span
+            className="min-w-0 truncate leading-4 font-medium text-foreground"
+            title={
+              direct ? `直达 · ${deviceLabel} · ${agentTitle}` : `${agentTitle} 额度 · ${deviceLabel}`
+            }
+          >
+            {direct ? `直达 · ${deviceLabel} · ${agentTitle}` : `${agentTitle} 额度`}
+          </span>
+          {hasWindows ? (
+            <div className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {windows.map((win, index) => {
+                const info = analyzeQuotaWindow(win);
+                const resetAt = finiteNum(win.reset_at);
+                const reset = resetAt !== undefined ? formatResetTime(resetAt, nowMs) : undefined;
+                const valueTone =
+                  info.tone === 'critical'
+                    ? 'text-destructive'
+                    : info.tone === 'warn'
+                      ? 'text-amber-800'
+                      : info.tone === 'healthy'
+                        ? 'text-accent-foreground'
+                        : 'text-muted-foreground';
+                const shortPct =
+                  info.remainingBarPct !== undefined
+                    ? `${Math.round(info.remainingBarPct)}%`
+                    : info.primaryText;
+                return (
+                  <span
+                    key={`${win.label}-${index}`}
+                    title={[
+                      win.label,
+                      info.primaryText,
+                      info.secondaryText,
+                      reset ? `重置：${reset.full}` : '重置时间未提供',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/90 px-1.5 py-0.5 text-[11px] leading-3.5 tabular-nums sm:px-2"
+                  >
+                    <span className="hidden text-muted-foreground sm:inline">{win.label || '窗口'}</span>
+                    <span className={cn('font-semibold', valueTone)}>
+                      <span className="sm:hidden">{shortPct}</span>
+                      <span className="hidden sm:inline">{info.primaryText}</span>
+                    </span>
+                  </span>
+                );
+              })}
+              {harnessQuota?.stale && <StaleTag updatedAt={harnessQuota.updated_at} nowMs={nowMs} />}
+            </div>
+          ) : (
+            <span className="min-w-0 truncate text-[11px] text-muted-foreground">{unavailableText}</span>
+          )}
+        </div>
+        {actions}
+      </div>
+    );
+  }
+
   return (
     <div
       data-quota-device={deviceName}
@@ -220,137 +430,7 @@ export function QuotaStrip({
         </div>
 
         {/* Right: Detail popover & Refresh action */}
-        <div className="flex shrink-0 items-center gap-0.5 self-start">
-          <Popover>
-            <PopoverTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                className="h-6 gap-0.5 rounded-full px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
-                aria-label={`查看 ${deviceLabel} ${agentTitle} 额度详情`}
-              >
-                详情
-                <ChevronDown className="size-3" aria-hidden="true" />
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent
-              align="end"
-              side="top"
-              sideOffset={8}
-              collisionPadding={12}
-              avoidCollisions
-              style={{
-                maxHeight:
-                  'min(32rem, var(--radix-popover-content-available-height, calc(100dvh - 24px)), calc(100dvh - 24px))',
-              }}
-              className="flex max-h-[calc(100dvh-24px)] w-[min(22rem,calc(100vw-24px))] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border border-border/90 bg-popover p-0 shadow-lg"
-            >
-              <div className="flex shrink-0 items-start justify-between gap-2 border-b border-border/70 px-3.5 py-2.5">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                    {agent && <HarnessIcon agent={agent} className="size-4 shrink-0" />}
-                    <span className="min-w-0 break-words">{agentTitle} 实际额度</span>
-                  </div>
-                  <p className="mt-0.5 break-words text-[11px] text-muted-foreground">
-                    {deviceLabel}
-                    {deviceLabel !== deviceName && ` (${deviceName})`}
-                    {!online && ' · 离线'}
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={!fleet.connected || !online || refreshing}
-                  onClick={() => void handleRefresh()}
-                  className="h-7 shrink-0 px-2 text-[11px]"
-                >
-                  <RefreshCw
-                    className={cn('size-3', refreshing && 'motion-safe:animate-spin')}
-                    aria-hidden="true"
-                  />
-                  刷新
-                </Button>
-              </div>
-
-              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3.5">
-                {hasWindows ? (
-                  <div className="space-y-2">
-                    {harnessQuota?.stale && (
-                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 rounded-lg border border-amber-600/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-900">
-                        <span>显示的是上次记录，可能已过期</span>
-                        {updatedPast && (
-                          <span className="shrink-0 tabular-nums">{updatedPast.short}</span>
-                        )}
-                      </div>
-                    )}
-                    {windows.map((win, index) => (
-                      <QuotaDetailRow key={`${win.label}-${index}`} window={win} nowMs={nowMs} />
-                    ))}
-                    {updatedPast && !harnessQuota?.stale && (
-                      <p
-                        className="text-right text-[11px] text-muted-foreground tabular-nums"
-                        title={`更新于 ${updatedPast.full}`}
-                      >
-                        更新于 {updatedPast.short}
-                      </p>
-                    )}
-                  </div>
-                ) : (
-                  <div className="rounded-xl border border-dashed border-border bg-muted/35 px-3 py-4 text-center text-xs text-muted-foreground">
-                    {unavailableText}
-                  </div>
-                )}
-
-                {otherAgentIds.length > 0 && (
-                  <div className="space-y-2 border-t border-border/75 pt-2.5">
-                    <p className="text-[11px] font-medium text-muted-foreground">该设备其他代理额度</p>
-                    <div className="space-y-2.5">
-                      {otherAgentIds.map((id) => {
-                        const q = deviceQuotas?.[id];
-                        if (!q || !q.windows.length) return null;
-                        return (
-                          <div key={id} className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-foreground">
-                              <HarnessIcon agent={id} className="size-3.5 shrink-0" />
-                              <span>{harnessName(id)}</span>
-                              {q.stale && <StaleTag updatedAt={q.updated_at} nowMs={nowMs} />}
-                            </div>
-                            {q.windows.map((win, idx) => (
-                              <QuotaDetailRow
-                                key={`${id}-${win.label}-${idx}`}
-                                window={win}
-                                nowMs={nowMs}
-                                compact
-                              />
-                            ))}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </PopoverContent>
-          </Popover>
-
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            disabled={!fleet.connected || !online || refreshing}
-            aria-label={`刷新 ${deviceLabel} 额度`}
-            title={online ? `刷新 ${deviceLabel} 额度` : '设备离线，无法刷新'}
-            onClick={() => void handleRefresh()}
-            className="size-6 rounded-full text-muted-foreground hover:text-foreground"
-          >
-            <RefreshCw
-              className={cn('size-3', refreshing && 'motion-safe:animate-spin')}
-              aria-hidden="true"
-            />
-          </Button>
-        </div>
+        {actions}
       </div>
 
       {/* Bottom row: Quota window tiles or explicit unavailable state */}

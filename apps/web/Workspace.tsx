@@ -4,15 +4,28 @@ import { usePageNavigation, workspacePath } from './routes';
 import { type Receipt, type Remote } from '../../packages/protocol/remote.js';
 import { JobDisplay } from './JobDisplay';
 import { AgentForm } from './AgentForm';
-import { useDrafts, type WorkspaceMemory } from './drafts';
+import { ConversationRail } from './ConversationRail';
+import { freshDraftKey, useDrafts, type WorkspaceMemory } from './drafts';
 import { Files } from './Files';
 import { FleetRail } from './FleetRail';
 import { useFleet } from './fleet';
-import { labels, settingsText, message, type Catalog, type Device, type Job, type Tab } from './types';
+import { NativeConversationView } from './NativeConversationView';
+import {
+  labels,
+  settingsText,
+  message,
+  type Catalog,
+  type Conversation,
+  type Device,
+  type Job,
+  type Tab,
+  type WorkspaceInfo,
+} from './types';
 import { watch } from './watch';
 import { ShellView, shellState, shellTime } from './ShellView';
 import { DeviceName } from './DeviceName';
 import { ModelLabel } from './ModelLabel';
+import { WorkspacePicker } from './WorkspacePicker';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -25,7 +38,6 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import {
   Bot,
@@ -45,6 +57,7 @@ const tabs = [
   ['files', '文件', FileBox],
 ] as const;
 const wideScreen = window.matchMedia('(min-width: 900px)');
+const smScreen = window.matchMedia('(min-width: 640px)');
 
 type Props = {
   memory: WorkspaceMemory;
@@ -79,23 +92,37 @@ export function Workspace({
   const { pathname } = useLocation();
   const [drawer, setDrawer] = useState(false);
   const [wide, setWide] = useState(wideScreen.matches);
+  const [sm, setSm] = useState(smScreen.matches);
   useEffect(() => {
     const resize = () => {
       setWide(wideScreen.matches);
       setDrawer(false);
     };
+    const resizeSm = () => setSm(smScreen.matches);
     wideScreen.addEventListener('change', resize);
-    return () => wideScreen.removeEventListener('change', resize);
+    smScreen.addEventListener('change', resizeSm);
+    return () => {
+      wideScreen.removeEventListener('change', resize);
+      smScreen.removeEventListener('change', resizeSm);
+    };
   }, []);
 
   const fleet = useFleet();
   const catalog = fleet.catalog(target);
   const available = online && !!catalog;
+  const hasWorkspaceHistory = catalog?.workspace_history === true;
+  const defaultProject = catalog?.project;
   const {
+    workspace,
     shell,
     setShell,
     job,
     setJob,
+    nativeConv,
+    historySource,
+    setHistorySource,
+    railView,
+    setRailView,
     prompt,
     setPrompt,
     attachments,
@@ -108,7 +135,17 @@ export function Workspace({
     setSelection,
     clearDraft,
     openJob,
+    openNative,
+    seedNativeSelection,
+    switchWorkspace,
+    syncWorkspace,
   } = useDrafts(memory, target, tab, catalog);
+  const activeWorkspace = hasWorkspaceHistory ? workspace || defaultProject || '' : defaultProject || '';
+  const workspaceScope = freshDraftKey(activeWorkspace, defaultProject);
+  const nativeScope = nativeConv ? `${nativeConv.source}:${nativeConv.id}` : '';
+  const hasActiveThread = Boolean(job || (hasWorkspaceHistory && nativeConv));
+  const nonDefaultWorkspace =
+    hasWorkspaceHistory && !!defaultProject && !!activeWorkspace && activeWorkspace !== defaultProject;
   const session = { remote, target, available, toast };
   const hasApproval = fleet.devices.some(
     (device) =>
@@ -146,24 +183,43 @@ export function Workspace({
     currentJob?.id === row.id ? currentJob : row,
   );
 
-  // POP navigation must also invalidate pending lookups, uploads and shell opens.
+  // Reset lookup and mobile drawer on path changes (including Back/Forward).
   useLayoutEffect(() => {
     setLookup('');
     setDrawer(false);
+  }, [pathname]);
+
+  // Invalidate pending lookups, uploads, sends, and shell opens across path,
+  // device, workspace, or native conversation switches without reacting to
+  // initial catalog resolution for the default workspace.
+  useLayoutEffect(() => {
     let active = true;
     activePage.current = () => active;
     return () => {
       active = false;
     };
-  }, [pathname]);
+  }, [pathname, target, workspaceScope, nativeScope]);
+
+  const lastWorkspaceScope = useRef(workspaceScope);
+  useLayoutEffect(() => {
+    if (lastWorkspaceScope.current === workspaceScope) return;
+    lastWorkspaceScope.current = workspaceScope;
+    setRows([]);
+    setWindows([]);
+  }, [workspaceScope]);
+
   function guard() {
     return activePage.current;
   }
 
   const resolving = tab !== 'files' && itemId !== currentJob?.id;
   const restoreItem = useEffectEvent((item?: Job) => {
-    if (terminal) setShell(item);
-    else openJob(item);
+    if (terminal) {
+      setShell(item);
+      if (hasWorkspaceHistory && item) syncWorkspace(item.workspace ?? defaultProject);
+    } else {
+      openJob(item);
+    }
   });
   // Normally a click already supplied the row. On reload, Back/Forward, or a
   // jump from another device, resolve the URL against the owning workstation.
@@ -187,14 +243,15 @@ export function Workspace({
 
   useEffect(() => {
     if (!available) return;
+    const params = hasWorkspaceHistory && activeWorkspace ? { workspace: activeWorkspace } : undefined;
     return watch(async (signal) => {
-      const items = await remote.peer<Job[]>(target, terminal ? 'shell.list' : 'job.list');
+      const items = await remote.peer<Job[]>(target, terminal ? 'shell.list' : 'job.list', params);
       if (signal.aborted) return;
       if (terminal) setWindows(items);
       else setRows(items);
       return 2400;
     }, toast);
-  }, [available, remote, target, terminal, refresh, toast]);
+  }, [available, remote, target, terminal, hasWorkspaceHistory, activeWorkspace, refresh, toast]);
 
   function visit(next: Tab, id?: string) {
     const path = workspacePath(target, next, id);
@@ -204,6 +261,7 @@ export function Workspace({
     setDrawer(false);
     if (next?.interactive) {
       setShell(next);
+      if (hasWorkspaceHistory) syncWorkspace(next.workspace ?? defaultProject);
       setWindows((items) => (items.some((item) => item.id === next.id) ? items : [next, ...items]));
       visit('terminal', next.id);
     } else {
@@ -212,12 +270,38 @@ export function Workspace({
     }
     setRefresh((n) => n + 1);
   }
+  function selectNative(conv: Conversation) {
+    setDrawer(false);
+    openNative(conv);
+    visit('agent');
+  }
+  function handleNativeContinued(started: Job) {
+    setHistorySource('hub');
+    select(started);
+  }
+  function handleSelectWorkspace(info: WorkspaceInfo) {
+    if (!info.path || info.path === activeWorkspace) return;
+    const jobDiffers = !!job && (job.workspace ?? defaultProject) !== info.path;
+    const shellDiffers = !!shell && (shell.workspace ?? defaultProject) !== info.path;
+    const clearAgent = jobDiffers || (tab === 'agent' && !!itemId && !job);
+    const clearTerminal = shellDiffers || (tab === 'terminal' && !!itemId && !shell);
+    setRows([]);
+    setWindows([]);
+    switchWorkspace(info.path, { clearJob: clearAgent, clearShell: clearTerminal });
+    setLookup('');
+    if (tab === 'agent' && clearAgent) visit('agent');
+    else if (tab === 'terminal' && clearTerminal) visit('terminal');
+    setRefresh((n) => n + 1);
+  }
   function switchTab(next: Tab) {
     visit(next, next === 'terminal' ? shell?.id : job?.id);
   }
   function attach(receipt: Receipt) {
+    const freshKey = freshDraftKey(activeWorkspace, defaultProject);
     const files =
-      job?.kind === 'terminal' ? (memory.get(target)?.drafts.get('')?.attachments ?? []) : attachments;
+      job?.kind === 'terminal'
+        ? (memory.get(target)?.drafts.get(freshKey)?.attachments ?? [])
+        : attachments;
     if (files.length >= 8) return toast('每次最多 8 个附件');
     if (job?.kind === 'terminal') select();
     else switchTab('agent');
@@ -275,122 +359,148 @@ export function Workspace({
       </div>
       <FleetRail onNavigate={() => setDrawer(false)} />
       <Separator />
-      <div className="flex items-center justify-between px-4 pt-2 pb-1">
-        <h2 className="text-sm font-medium">{historyName}</h2>
-        <Button
-          id="refresh"
-          size="sm"
-          variant="ghost"
-          className="text-muted-foreground"
-          aria-label="刷新设备和历史"
-          onClick={() => refreshAll().catch((e) => toast(message(e)))}
-        >
-          <RefreshCw />
-          刷新
-        </Button>
-      </div>
-      <form
-        id="lookup"
-        className="px-3 pb-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void find();
-        }}
-      >
-        <InputGroup className="h-10 bg-background/80">
-          <InputGroupInput
-            id="jobID"
-            aria-label={terminal ? '窗口 ID' : '任务 ID'}
-            placeholder={terminal ? '输入窗口 ID 或前几位' : '粘贴完整任务 ID'}
-            maxLength={32}
-            required
-            value={lookup}
-            onChange={(e) => setLookup(e.target.value)}
-          />
-          <InputGroupAddon align="inline-end">
-            <InputGroupButton
-              type="submit"
-              aria-label={terminal ? '查找窗口' : '查找任务'}
-              size="icon-sm"
-              disabled={!available}
+      {hasWorkspaceHistory && !terminal ? (
+        <ConversationRail
+          key={activeWorkspace}
+          session={session}
+          catalog={catalog}
+          workspace={activeWorkspace}
+          railView={railView}
+          setRailView={setRailView}
+          source={historySource}
+          setSource={setHistorySource}
+          rows={rows}
+          currentJob={job}
+          activeNative={nativeConv}
+          lookup={lookup}
+          setLookup={setLookup}
+          onLookupSubmit={() => void find()}
+          refreshSignal={refresh}
+          onRefreshAll={() => refreshAll().catch((e) => toast(message(e)))}
+          onSelectJob={(item) => select(item)}
+          onSelectNative={selectNative}
+          guard={guard}
+        />
+      ) : (
+        <>
+          <div className="flex items-center justify-between px-4 pt-2 pb-1">
+            <h2 className="text-sm font-medium">{historyName}</h2>
+            <Button
+              id="refresh"
+              size="sm"
+              variant="ghost"
+              className="text-muted-foreground"
+              aria-label="刷新设备和历史"
+              onClick={() => refreshAll().catch((e) => toast(message(e)))}
             >
-              <Search />
-            </InputGroupButton>
-          </InputGroupAddon>
-        </InputGroup>
-      </form>
-      <ScrollArea
-        id="history"
-        className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block"
-      >
-        <div className="flex flex-col gap-1.5 px-3 py-1">
-          {!history.length && (
-            <p className="py-8 text-center text-sm text-muted-foreground">
-              {terminal ? '还没有终端窗口' : '还没有任务'}
-            </p>
-          )}
-          {history.map((row) => {
-            const isCommand = row.kind === 'terminal' && !row.interactive;
-            return (
-              <Button
-                type="button"
-                variant="ghost"
-                key={row.id}
-                data-id={row.id}
-                aria-current={currentJob?.id === row.id ? 'true' : undefined}
-                className="h-auto w-full flex-col items-start gap-1.5 rounded-xl p-3 text-left aria-current:bg-background aria-current:shadow-xs"
-                onClick={() => select(row)}
-              >
-                <span className="flex w-full items-center gap-2 font-semibold">
-                  {(row.interactive || isCommand) && (
-                    <SquareTerminal className="size-3.5 shrink-0 text-muted-foreground" />
-                  )}
-                  <span className={cn('truncate', isCommand && 'font-mono text-[13px]')}>
-                    {row.title}
-                  </span>
-                  {row.interactive && (
-                    <code className="ml-auto text-[11px] font-normal text-muted-foreground">
-                      {row.id.slice(0, 7)}
-                    </code>
-                  )}
-                </span>
-                <span className="flex w-full items-center gap-1.5 text-xs text-muted-foreground">
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      'size-2 shrink-0 rounded-full bg-muted-foreground/50',
-                      row.state === 'running' && 'bg-emerald-600',
-                      row.approval_id && 'bg-amber-600',
-                      (row.state === 'queued' || row.state === 'stopping') && 'bg-amber-600',
-                      (row.state === 'failed' || row.state === 'interrupted') && 'bg-destructive',
-                    )}
-                  />
-                  <span className="truncate">
-                    {row.interactive
-                      ? shellState(row)
-                      : (isCommand ? '命令' : (row.agent ?? '子代理')) +
-                        ' · ' +
-                        (row.approval_id ? '等待审批' : labels[row.state])}
-                  </span>
-                  {row.interactive ? (
-                    <span className="ml-auto">{shellTime(row)}</span>
-                  ) : (
-                    <code className="ml-auto text-[11px]">{row.id.slice(0, 7)}</code>
-                  )}
-                </span>
-                {row.kind === 'agent' && (
-                  <ModelLabel
-                    className="w-full text-left text-xs text-accent-foreground"
-                    title={settingsText(row)}
+              <RefreshCw />
+              刷新
+            </Button>
+          </div>
+          <form
+            id="lookup"
+            className="px-3 pb-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void find();
+            }}
+          >
+            <InputGroup className="h-10 bg-background/80">
+              <InputGroupInput
+                id="jobID"
+                aria-label={terminal ? '窗口 ID' : '任务 ID'}
+                placeholder={terminal ? '输入窗口 ID 或前几位' : '粘贴完整任务 ID'}
+                maxLength={32}
+                required
+                value={lookup}
+                onChange={(e) => setLookup(e.target.value)}
+              />
+              <InputGroupAddon align="inline-end">
+                <InputGroupButton
+                  type="submit"
+                  aria-label={terminal ? '查找窗口' : '查找任务'}
+                  size="icon-sm"
+                  disabled={!available}
+                >
+                  <Search />
+                </InputGroupButton>
+              </InputGroupAddon>
+            </InputGroup>
+          </form>
+          <ScrollArea
+            id="history"
+            className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block"
+          >
+            <div className="flex flex-col gap-1.5 px-3 py-1">
+              {!history.length && (
+                <p className="py-8 text-center text-sm text-muted-foreground">
+                  {terminal ? '还没有终端窗口' : '还没有任务'}
+                </p>
+              )}
+              {history.map((row) => {
+                const isCommand = row.kind === 'terminal' && !row.interactive;
+                return (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    key={row.id}
+                    data-id={row.id}
+                    aria-current={currentJob?.id === row.id ? 'true' : undefined}
+                    className="h-auto w-full flex-col items-start gap-1.5 rounded-xl p-3 text-left aria-current:bg-background aria-current:shadow-xs"
+                    onClick={() => select(row)}
                   >
-                    {settingsText(row, true)}
-                  </ModelLabel>
-                )}
-              </Button>
-            );
-          })}
-        </div>
-      </ScrollArea>
+                    <span className="flex w-full items-center gap-2 font-semibold">
+                      {(row.interactive || isCommand) && (
+                        <SquareTerminal className="size-3.5 shrink-0 text-muted-foreground" />
+                      )}
+                      <span className={cn('truncate', isCommand && 'font-mono text-[13px]')}>
+                        {row.title}
+                      </span>
+                      {row.interactive && (
+                        <code className="ml-auto text-[11px] font-normal text-muted-foreground">
+                          {row.id.slice(0, 7)}
+                        </code>
+                      )}
+                    </span>
+                    <span className="flex w-full items-center gap-1.5 text-xs text-muted-foreground">
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'size-2 shrink-0 rounded-full bg-muted-foreground/50',
+                          row.state === 'running' && 'bg-emerald-600',
+                          row.approval_id && 'bg-amber-600',
+                          (row.state === 'queued' || row.state === 'stopping') && 'bg-amber-600',
+                          (row.state === 'failed' || row.state === 'interrupted') && 'bg-destructive',
+                        )}
+                      />
+                      <span className="truncate">
+                        {row.interactive
+                          ? shellState(row)
+                          : (isCommand ? '命令' : (row.agent ?? '子代理')) +
+                            ' · ' +
+                            (row.approval_id ? '等待审批' : labels[row.state])}
+                      </span>
+                      {row.interactive ? (
+                        <span className="ml-auto">{shellTime(row)}</span>
+                      ) : (
+                        <code className="ml-auto text-[11px]">{row.id.slice(0, 7)}</code>
+                      )}
+                    </span>
+                    {row.kind === 'agent' && (
+                      <ModelLabel
+                        className="w-full text-left text-xs text-accent-foreground"
+                        title={settingsText(row)}
+                      >
+                        {settingsText(row, true)}
+                      </ModelLabel>
+                    )}
+                  </Button>
+                );
+              })}
+            </div>
+          </ScrollArea>
+        </>
+      )}
       <Separator />
       <div className="flex items-center justify-between gap-2 p-3 pb-[max(.75rem,env(safe-area-inset-bottom))]">
         <span id="identity" className="flex min-w-0 items-center gap-2 pl-2 text-sm">
@@ -482,24 +592,27 @@ export function Workspace({
               />
               {!connected ? '已断开' : online ? '在线' : '离线'}
             </Badge>
-            {available && catalog?.project && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    id="project"
-                    variant="ghost"
-                    size="sm"
-                    className="ml-auto hidden min-w-0 max-w-[55%] shrink font-mono text-xs text-muted-foreground sm:flex"
-                  >
-                    <span className="truncate">{catalog.project}</span>
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" className="wrap-anywhere">
-                  {catalog.project}
-                </TooltipContent>
-              </Tooltip>
+            {sm && (
+              <WorkspacePicker
+                session={session}
+                enabled={hasWorkspaceHistory}
+                defaultProject={defaultProject}
+                activeWorkspace={activeWorkspace}
+                onSelectWorkspace={handleSelectWorkspace}
+              />
             )}
           </div>
+          {!sm && hasWorkspaceHistory && available && defaultProject && (
+            <div className="px-3 pb-2">
+              <WorkspacePicker
+                session={session}
+                enabled={hasWorkspaceHistory}
+                defaultProject={defaultProject}
+                activeWorkspace={activeWorkspace}
+                onSelectWorkspace={handleSelectWorkspace}
+              />
+            </div>
+          )}
           <TabsList
             variant="line"
             aria-label="工作区"
@@ -529,24 +642,53 @@ export function Workspace({
               <TabsContent value="agent" forceMount hidden={tab !== 'agent'} className="flex min-h-full">
                 <section
                   id="jobsView"
-                  className="mx-auto flex min-w-0 w-full max-w-5xl flex-col gap-2 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:gap-3 sm:px-8 sm:pt-6 sm:pb-6"
+                  className={cn(
+                    'mx-auto flex min-w-0 w-full max-w-5xl flex-col',
+                    hasActiveThread
+                      ? 'gap-1.5 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:gap-2 sm:px-8 sm:pt-3.5 sm:pb-3.5'
+                      : 'gap-2 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:gap-3 sm:px-8 sm:pt-6 sm:pb-6',
+                  )}
                 >
-                  <JobDisplay
-                    key={job?.id ?? ''}
-                    session={session}
-                    job={job}
-                    displayName={displayName}
-                    tab={tab}
-                    onChange={updateJob}
-                    fresh={() => select()}
-                  />
+                  {!job && hasWorkspaceHistory && nativeConv ? (
+                    <NativeConversationView
+                      key={`${nativeConv.workspace}:${nativeConv.source}:${nativeConv.id}`}
+                      session={session}
+                      conversation={nativeConv}
+                      defaultProject={defaultProject}
+                      fresh={() => select()}
+                      onPageMeta={seedNativeSelection}
+                    />
+                  ) : (
+                    <JobDisplay
+                      key={job?.id ?? ''}
+                      session={session}
+                      job={job}
+                      displayName={displayName}
+                      tab={tab}
+                      hasWorkspaceHistory={hasWorkspaceHistory}
+                      workspace={activeWorkspace}
+                      defaultProject={defaultProject}
+                      onChange={updateJob}
+                      fresh={() => select()}
+                    />
+                  )}
                   {job?.kind !== 'terminal' && (
                     <AgentForm
-                      key={'form-' + (job?.id ?? '')}
+                      key={
+                        'form-' +
+                        (job?.id ??
+                          (hasWorkspaceHistory && nativeConv
+                            ? `native:${nativeConv.source}:${nativeConv.id}`
+                            : freshDraftKey(activeWorkspace, defaultProject)))
+                      }
                       session={session}
                       hidden={tab !== 'agent'}
                       catalog={catalog}
                       job={job}
+                      hasWorkspaceHistory={hasWorkspaceHistory}
+                      workspace={activeWorkspace}
+                      nativeConv={hasWorkspaceHistory ? nativeConv : undefined}
+                      onNativeContinued={handleNativeContinued}
                       selection={selection}
                       setSelection={(s) => {
                         if (job && job.agent !== s.agent) select();
@@ -572,6 +714,9 @@ export function Workspace({
                   session={session}
                   displayName={displayName}
                   shell={shell}
+                  hasWorkspaceHistory={hasWorkspaceHistory}
+                  workspace={activeWorkspace}
+                  defaultProject={defaultProject}
                   onChange={updateShell}
                   guard={guard}
                   onOpen={select}
@@ -581,7 +726,12 @@ export function Workspace({
                 value="files"
                 className="mx-auto w-full max-w-4xl p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-8 sm:py-6"
               >
-                <Files session={session} displayName={displayName} attach={attach} />
+                <Files
+                  session={session}
+                  displayName={displayName}
+                  attach={attach}
+                  nonDefaultWorkspace={nonDefaultWorkspace}
+                />
               </TabsContent>
             </>
           )}

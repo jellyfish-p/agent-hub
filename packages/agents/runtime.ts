@@ -20,6 +20,7 @@ export interface AgentSpec {
   permission?: string;
   permission_prompt?: boolean;
   session: string | null;
+  history?: { role: 'user' | 'assistant'; content: string }[];
   streaming: boolean;
   supports_steer: boolean;
   steer_priorities?: string[];
@@ -34,6 +35,7 @@ export type Steer = {
   prompt: string;
   images: string[];
   summary: string;
+  userText?: string;
   priority?: string;
 };
 type Delivery = { delivery: 'sent' | 'confirmed'; priority?: string };
@@ -42,6 +44,7 @@ export interface AgentHooks {
   emit(text: string): void;
   started(pid: number): void;
   publish(fields: Fields): void;
+  recordInput?(text: string): void;
   approve?(request: { title: string; detail: string }, signal?: AbortSignal): Promise<boolean>;
   onSteer(handler: (request: Steer) => Promise<Delivery>): void;
 }
@@ -231,7 +234,9 @@ export class Receipts {
     if (pending.sent) {
       if (this.last === key) this.hooks.publish({ last_steer_delivery: delivery });
     } else if (delivery !== 'rejected') {
-      const { summary, priority } = pending.req;
+      const { summary, priority, userText } = pending.req;
+      // Persist once before publishing the new count, even if the controller disconnected.
+      this.hooks.recordInput?.(userText ?? summary);
       pending.sent = true;
       this.last = key;
       this.hooks.publish({
