@@ -13,6 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { CHUNK } from '../dist/packages/protocol/index.js';
 import { sha } from '../dist/packages/storage/common.js';
 import { RemoteFiles } from '../dist/packages/storage/remote.js';
 
@@ -123,4 +124,51 @@ test('an interrupted commit reports its staging path and never blindly deletes a
   assert.throws(() => commit(action), new RegExp('stale lock.*' + name));
   assert.equal(read(name), 'previous');
   assert.throws(() => read('file'), /ENOENT/);
+});
+
+test('chunk staging handles lost acknowledgments, enforces binding and requires one final frozen write', async (t) => {
+  const { binding, files, read, write, commit } = fixture(t);
+  const content = Buffer.from('汉'.repeat(CHUNK / 3) + 'a');
+  const query = (args) => files.query(binding, 'remote.upload', args);
+  const meta = { size: content.length, sha256: sha(content) };
+  const first = { ...meta, offset: 0, data: content.subarray(0, CHUNK).toString('base64') };
+  const last = { ...meta, offset: CHUNK, data: content.subarray(CHUNK).toString('base64') };
+  assert.deepEqual(await query(first), { offset: CHUNK });
+  assert.deepEqual(await query(first), { offset: CHUNK });
+  assert.deepEqual(await query(meta), { offset: CHUNK });
+  const receipt = await query(last);
+  assert.equal(receipt.offset, content.length);
+  assert.deepEqual(await query(last), receipt);
+  const request = { path: 'big', upload_id: receipt.upload_id };
+  binding.binding_id = 'two';
+  assert.throws(() => write(request), /expired/);
+  binding.binding_id = 'one';
+  const action = write(request);
+  assert.equal(action.sha256, meta.sha256);
+  assert.throws(() => read('big'), /ENOENT/);
+  assert.throws(() => write(request), /expired/);
+  commit(action);
+  assert.equal(read('big'), content.toString());
+});
+
+test('bad chunks and expired transfers discard partial uploads', async (t) => {
+  const { binding, files, write } = fixture(t);
+  const query = (args) => files.query(binding, 'remote.upload', args);
+  const content = Buffer.alloc(CHUNK + 1, 97);
+  const meta = { size: content.length, sha256: sha(content) };
+  const first = { ...meta, offset: 0, data: content.subarray(0, CHUNK).toString('base64') };
+  const last = { ...meta, offset: CHUNK, data: 'YQ==' };
+  binding.control_mode = 'read-only';
+  await assert.rejects(query(first), /Read-only/);
+  binding.control_mode = 'workspace';
+  await query(first);
+  await assert.rejects(query({ ...last, data: 'Yg==' }), /SHA-256/);
+  assert.deepEqual(await query(meta), { offset: 0 });
+  await assert.rejects(query({ ...first, data: 'YQ==' }), /length/);
+  await assert.rejects(query(last), /first chunk/);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await query(first);
+  const { upload_id } = await query(last);
+  t.mock.timers.tick(5 * 60 * 1000);
+  assert.throws(() => write({ path: 'expired', upload_id }), /expired/);
 });
