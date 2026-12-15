@@ -26,6 +26,7 @@ import {
   type JobPage,
   type Session,
   type Tab,
+  type ToolActivity,
 } from './types';
 import { watch } from './watch';
 import { ApprovalPanel } from './ApprovalPanel';
@@ -48,6 +49,19 @@ type Props = {
   onChange: (job: Job) => void;
   fresh: () => void;
 };
+
+export function toolActivityStateLabel(state: ToolActivity['state']) {
+  switch (state) {
+    case 'running':
+      return '执行中';
+    case 'done':
+      return '工具已返回';
+    case 'failed':
+      return '失败';
+    case 'unknown':
+      return '结果未知';
+  }
+}
 
 function atEnd(output: HTMLElement) {
   return output.scrollHeight - output.scrollTop - output.clientHeight < 40;
@@ -328,21 +342,18 @@ export function JobDisplay({
           {latestActivity && (
             <button
               type="button"
+              data-latest-activity-state={latestActivity.state}
+              title={
+                latestActivity.state === 'done'
+                  ? '仅表示工具调用已返回，最终状态以任务与审批为准'
+                  : undefined
+              }
               onClick={() => onOpenControlPanel?.('activity')}
               className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground"
             >
               <Activity className="size-3.5 shrink-0 text-accent-foreground" aria-hidden="true" />
               <span className="truncate font-mono">{latestActivity.tool}</span>
-              <span className="shrink-0">
-                ·{' '}
-                {latestActivity.state === 'running'
-                  ? '执行中'
-                  : latestActivity.state === 'done'
-                    ? '完成'
-                    : latestActivity.state === 'failed'
-                      ? '失败'
-                      : '结果未知'}
-              </span>
+              <span className="shrink-0">· {toolActivityStateLabel(latestActivity.state)}</span>
             </button>
           )}
           {runningRemoteChildren > 0 && (

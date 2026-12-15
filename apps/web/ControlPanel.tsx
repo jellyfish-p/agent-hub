@@ -51,6 +51,7 @@ import {
   type ActivityPage,
   type ApprovalSummary,
   type BindingVerification,
+  type GitHead,
   type GitPage,
   type GitStatusEntry,
   type LoadedApproval,
@@ -135,17 +136,164 @@ function actionLabel(action: string) {
   }
 }
 
-function activityStateLabel(state: ToolActivity['state']) {
+export function activityStateLabel(state: ToolActivity['state']) {
   switch (state) {
     case 'running':
       return '执行中';
     case 'done':
-      return '完成';
+      return '工具已返回';
     case 'failed':
       return '失败';
     case 'unknown':
       return '结果未知';
   }
+}
+
+export type WorkspaceGitStatusResult = {
+  scope: string;
+  text: string;
+  nextCursor?: number;
+  limitation?: string;
+};
+
+export type WorkspaceGitStatusView = {
+  kind:
+    'offline' | 'error' | 'loading' | 'not_queried' | 'unavailable' | 'truncated' | 'dirty' | 'clean';
+  canShowClean: boolean;
+  notice?: string;
+};
+
+export function resolveWorkspaceGitStatus(input: {
+  targetOnline: boolean;
+  workspaceScope: string;
+  loading: boolean;
+  error: string;
+  result: WorkspaceGitStatusResult | null;
+  entryCount: number;
+}): WorkspaceGitStatusView {
+  const { targetOnline, workspaceScope, loading, error, result, entryCount } = input;
+  const current = result && result.scope === workspaceScope ? result : null;
+  if (!targetOnline) {
+    return {
+      kind: 'offline',
+      canShowClean: false,
+      notice: '目标设备离线，无法确认当前工作区 Git 状态，恢复在线后将自动查询。',
+    };
+  }
+  if (error) {
+    return { kind: 'error', canShowClean: false };
+  }
+  if (loading && !current) {
+    return {
+      kind: 'loading',
+      canShowClean: false,
+      notice: '正在读取当前工作区 Git 状态…',
+    };
+  }
+  if (!current) {
+    return {
+      kind: 'not_queried',
+      canShowClean: false,
+      notice: '尚未完成当前工作区 Git 状态查询。',
+    };
+  }
+  if (current.limitation) {
+    return {
+      kind: 'unavailable',
+      canShowClean: false,
+      notice: `限制说明：${formatLimitation(current.limitation)}`,
+    };
+  }
+  if (entryCount > 0) {
+    return { kind: 'dirty', canShowClean: false };
+  }
+  if (loading) {
+    return {
+      kind: 'loading',
+      canShowClean: false,
+      notice: '正在刷新当前工作区 Git 状态…',
+    };
+  }
+  if (current.nextCursor !== undefined) {
+    return {
+      kind: 'truncated',
+      canShowClean: false,
+      notice: '工作区 Git 状态输出已截断，尚未加载完整，无法确认是否干净。',
+    };
+  }
+  if (current.text.trim().length > 0) {
+    return {
+      kind: 'unavailable',
+      canShowClean: false,
+      notice: '工作区 Git 状态返回了无法解析的内容，无法确认是否干净。',
+    };
+  }
+  return {
+    kind: 'clean',
+    canShowClean: true,
+    notice: '当前目标工作区干净，无未提交变更。',
+  };
+}
+
+export type CommittedGitResult = {
+  scope: string;
+  jobId: string;
+  page: GitPage;
+};
+
+export function hasValidGitHead(head?: GitHead): boolean {
+  return Boolean(head && !head.error && (head.commit || head.branch));
+}
+
+export function formatGitHeadLabel(head?: GitHead, role: 'before' | 'after' = 'before'): string {
+  if (!hasValidGitHead(head)) return 'HEAD 不可用';
+  const branch = head!.branch || '分离 HEAD';
+  const commit = head!.commit ? head!.commit.slice(0, 7) : role === 'before' ? '空树' : '无提交';
+  return `${branch}@${commit}`;
+}
+
+export type CommittedDiffEmptyState = {
+  kind: 'no_changes' | 'truncated' | 'missing_head' | 'limited';
+  canShowNoChanges: boolean;
+  notice: string;
+};
+
+export function selectCommittedGitPage(
+  result: CommittedGitResult | null,
+  workspaceScope: string,
+  activeJobId: string,
+): GitPage | null {
+  if (!result || !activeJobId) return null;
+  return result.scope === workspaceScope && result.jobId === activeJobId ? result.page : null;
+}
+
+export function resolveCommittedDiffEmpty(page: GitPage): CommittedDiffEmptyState {
+  if (page.next_cursor !== undefined) {
+    return {
+      kind: 'truncated',
+      canShowNoChanges: false,
+      notice: '提交差异摘要尚未加载完整，请加载更多后再确认。',
+    };
+  }
+  if (!hasValidGitHead(page.before) || !hasValidGitHead(page.after)) {
+    return {
+      kind: 'missing_head',
+      canShowNoChanges: false,
+      notice: '缺少有效的前后 HEAD 快照，无法确认该子任务是否有提交变更。',
+    };
+  }
+  if (page.limitation) {
+    return {
+      kind: 'limited',
+      canShowNoChanges: false,
+      notice: '受上述限制影响，无法依据空内容判定该子任务无提交变更。',
+    };
+  }
+  return {
+    kind: 'no_changes',
+    canShowNoChanges: true,
+    notice: '该子任务运行前后 HEAD 提交树无变更。',
+  };
 }
 
 function DiffLines({ text }: { text: string }) {
@@ -254,11 +402,14 @@ export function ControlPanel({
   const [activityError, setActivityError] = useState('');
 
   // Git state
+  const workspaceQueryKey = `${binding.target}\0${binding.binding_id}\0${binding.workspace}`;
   const [gitSection, setGitSection] = useState<'workspace' | 'committed'>('workspace');
-  const [gitStatusText, setGitStatusText] = useState('');
-  const [gitStatusCursor, setGitStatusCursor] = useState<number | undefined>();
+  const [gitStatusResult, setGitStatusResult] = useState<WorkspaceGitStatusResult | null>(null);
   const [gitStatusLoading, setGitStatusLoading] = useState(false);
-  const [gitStatusError, setGitStatusError] = useState('');
+  const [gitStatusErrorState, setGitStatusErrorState] = useState<{
+    scope: string;
+    message: string;
+  } | null>(null);
   const [selectedGitFile, setSelectedGitFile] = useState<{
     path: string;
     staged: boolean;
@@ -270,14 +421,22 @@ export function ControlPanel({
 
   // Committed git diff state
   const [committedJobId, setCommittedJobId] = useState('');
-  const [committedPage, setCommittedPage] = useState<GitPage | null>(null);
+  const [committedResult, setCommittedResult] = useState<CommittedGitResult | null>(null);
   const [committedLoading, setCommittedLoading] = useState(false);
-  const [committedError, setCommittedError] = useState('');
+  const [committedErrorState, setCommittedErrorState] = useState<{
+    scope: string;
+    jobId: string;
+    message: string;
+  } | null>(null);
+  const [committedFileJobId, setCommittedFileJobId] = useState('');
   const [committedFilePath, setCommittedFilePath] = useState('');
   const [committedFileDiff, setCommittedFileDiff] = useState('');
   const [committedFileCursor, setCommittedFileCursor] = useState<number | undefined>();
   const [committedFileLoading, setCommittedFileLoading] = useState(false);
+  const [committedFileError, setCommittedFileError] = useState('');
   const gitReqRef = useRef({ status: 0, diff: 0, committed: 0, committedFile: 0 });
+  const activeWorkspaceKeyRef = useRef(workspaceQueryKey);
+  const activeCommittedJobIdRef = useRef('');
 
   // Tick every 5s to keep approval expiry countdowns fresh.
   useEffect(() => {
@@ -303,10 +462,6 @@ export function ControlPanel({
     activeBindingIdRef.current = binding.binding_id;
     loadedMoreJobsRef.current = false;
     approvalReqRef.current = {};
-    gitReqRef.current.status++;
-    gitReqRef.current.diff++;
-    gitReqRef.current.committed++;
-    gitReqRef.current.committedFile++;
     setChildJobs([]);
     setJobsCursor(undefined);
     setJobsMore(false);
@@ -321,26 +476,37 @@ export function ControlPanel({
     setTimeline(job.activity ?? []);
     setActivityCursor(0);
     setActivityMore(false);
-    setGitStatusText('');
-    setGitStatusCursor(undefined);
+    setUnknownOp(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [binding.binding_id, job.id]);
+
+  // Reset Git states and invalidate in-flight Git requests when workspace/binding changes.
+  useEffect(() => {
+    activeWorkspaceKeyRef.current = workspaceQueryKey;
+    const reqs = gitReqRef.current;
+    reqs.status++;
+    reqs.diff++;
+    reqs.committed++;
+    reqs.committedFile++;
+    setGitStatusResult(null);
     setGitStatusLoading(false);
-    setGitStatusError('');
+    setGitStatusErrorState(null);
     setSelectedGitFile(null);
     setGitDiffText('');
     setGitDiffCursor(undefined);
     setGitDiffLoading(false);
     setGitDiffError('');
     setCommittedJobId('');
-    setCommittedPage(null);
+    setCommittedResult(null);
     setCommittedLoading(false);
-    setCommittedError('');
+    setCommittedErrorState(null);
+    setCommittedFileJobId('');
     setCommittedFilePath('');
     setCommittedFileDiff('');
     setCommittedFileCursor(undefined);
     setCommittedFileLoading(false);
-    setUnknownOp(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [binding.binding_id, job.id]);
+    setCommittedFileError('');
+  }, [workspaceQueryKey]);
 
   // Invalidate any in-flight Git requests when switching Git sections or unmounting.
   useEffect(() => {
@@ -360,6 +526,20 @@ export function ControlPanel({
       reqs.committedFile++;
     };
   }, [gitSection]);
+
+  // Invalidate in-flight Git requests if target goes offline.
+  useEffect(() => {
+    if (targetOnline) return;
+    const reqs = gitReqRef.current;
+    reqs.status++;
+    reqs.diff++;
+    reqs.committed++;
+    reqs.committedFile++;
+    setGitStatusLoading(false);
+    setGitDiffLoading(false);
+    setCommittedLoading(false);
+    setCommittedFileLoading(false);
+  }, [targetOnline]);
 
   // Merge immediate snapshot activity from parent job status updates.
   useEffect(() => {
@@ -700,41 +880,67 @@ export function ControlPanel({
     async (cursor?: number) => {
       if (!targetOnline) return;
       const reqBindingId = binding.binding_id;
+      const reqScope = workspaceQueryKey;
       const seq = ++gitReqRef.current.status;
       setGitStatusLoading(true);
-      setGitStatusError('');
+      setGitStatusErrorState(null);
+      if (cursor === undefined) {
+        setGitStatusResult(null);
+      }
       try {
         const page = await remote.peer<GitPage>(binding.target, 'remote.git', {
           binding_id: reqBindingId,
           mode: 'status',
           ...(cursor !== undefined ? { cursor } : {}),
         });
-        if (gitReqRef.current.status !== seq || activeBindingIdRef.current !== reqBindingId) return;
-        setGitStatusText((prev) =>
-          cursor !== undefined ? prev + (page.text ?? '') : (page.text ?? ''),
+        if (gitReqRef.current.status !== seq || activeWorkspaceKeyRef.current !== reqScope) return;
+        if (!page || typeof page.text !== 'string') {
+          setGitStatusErrorState({ scope: reqScope, message: '工作区 Git 状态返回格式无效' });
+          if (cursor === undefined) setGitStatusResult(null);
+          return;
+        }
+        setGitStatusResult((prev) =>
+          cursor !== undefined && prev && prev.scope === reqScope
+            ? {
+                scope: reqScope,
+                text: prev.text + page.text,
+                nextCursor: page.next_cursor,
+                limitation: page.limitation || prev.limitation,
+              }
+            : {
+                scope: reqScope,
+                text: page.text,
+                nextCursor: page.next_cursor,
+                limitation: page.limitation,
+              },
         );
-        setGitStatusCursor(page.next_cursor);
       } catch (error) {
-        if (gitReqRef.current.status !== seq || activeBindingIdRef.current !== reqBindingId) return;
-        setGitStatusError(message(error));
+        if (gitReqRef.current.status !== seq || activeWorkspaceKeyRef.current !== reqScope) return;
+        setGitStatusErrorState({ scope: reqScope, message: message(error) });
+        if (cursor === undefined) setGitStatusResult(null);
       } finally {
-        if (gitReqRef.current.status === seq && activeBindingIdRef.current === reqBindingId) {
+        if (gitReqRef.current.status === seq && activeWorkspaceKeyRef.current === reqScope) {
           setGitStatusLoading(false);
         }
       }
     },
-    [targetOnline, remote, binding.target, binding.binding_id],
+    [targetOnline, remote, binding.target, binding.binding_id, workspaceQueryKey],
   );
 
   useEffect(() => {
-    if (activeTab === 'git' && gitSection === 'workspace' && targetOnline) {
-      void loadGitStatus();
-    }
+    if (activeTab !== 'git' || gitSection !== 'workspace' || !targetOnline) return;
+    void loadGitStatus();
+    const reqs = gitReqRef.current;
+    return () => {
+      reqs.status++;
+      setGitStatusLoading(false);
+    };
   }, [activeTab, gitSection, targetOnline, loadGitStatus, refreshTick]);
 
   async function loadGitFileDiff(path: string, staged: boolean, cursor?: number) {
     if (!targetOnline) return;
     const reqBindingId = binding.binding_id;
+    const reqScope = workspaceQueryKey;
     const seq = ++gitReqRef.current.diff;
     setSelectedGitFile({ path, staged });
     setGitDiffLoading(true);
@@ -751,14 +957,14 @@ export function ControlPanel({
         staged,
         ...(cursor !== undefined ? { cursor } : {}),
       });
-      if (gitReqRef.current.diff !== seq || activeBindingIdRef.current !== reqBindingId) return;
+      if (gitReqRef.current.diff !== seq || activeWorkspaceKeyRef.current !== reqScope) return;
       setGitDiffText((prev) => (cursor !== undefined ? prev + (page.text ?? '') : (page.text ?? '')));
       setGitDiffCursor(page.next_cursor);
     } catch (error) {
-      if (gitReqRef.current.diff !== seq || activeBindingIdRef.current !== reqBindingId) return;
+      if (gitReqRef.current.diff !== seq || activeWorkspaceKeyRef.current !== reqScope) return;
       setGitDiffError(message(error));
     } finally {
-      if (gitReqRef.current.diff === seq && activeBindingIdRef.current === reqBindingId) {
+      if (gitReqRef.current.diff === seq && activeWorkspaceKeyRef.current === reqScope) {
         setGitDiffLoading(false);
       }
     }
@@ -777,19 +983,27 @@ export function ControlPanel({
       ? committedJobId
       : (finishedChildren[0]?.id ?? '');
 
+  useEffect(() => {
+    activeCommittedJobIdRef.current = activeCommittedJobId;
+  }, [activeCommittedJobId]);
+
   const loadCommittedDiff = useCallback(
     async (jobId: string, cursor?: number) => {
       if (!targetOnline || !jobId) return;
       const reqBindingId = binding.binding_id;
+      const reqScope = workspaceQueryKey;
       const seq = ++gitReqRef.current.committed;
       setCommittedLoading(true);
-      setCommittedError('');
+      setCommittedErrorState(null);
       if (cursor === undefined) {
+        setCommittedResult(null);
         gitReqRef.current.committedFile++;
         setCommittedFileLoading(false);
+        setCommittedFileJobId('');
         setCommittedFilePath('');
         setCommittedFileDiff('');
         setCommittedFileCursor(undefined);
+        setCommittedFileError('');
       }
       try {
         const page = await remote.peer<GitPage>(binding.target, 'remote.git', {
@@ -798,35 +1012,79 @@ export function ControlPanel({
           job_id: jobId,
           ...(cursor !== undefined ? { cursor } : {}),
         });
-        if (gitReqRef.current.committed !== seq || activeBindingIdRef.current !== reqBindingId) return;
-        setCommittedPage((prev) =>
-          cursor !== undefined && prev ? { ...page, text: prev.text + (page.text ?? '') } : page,
+        if (
+          gitReqRef.current.committed !== seq ||
+          activeWorkspaceKeyRef.current !== reqScope ||
+          activeCommittedJobIdRef.current !== jobId
+        ) {
+          return;
+        }
+        if (!page || typeof page.text !== 'string') {
+          setCommittedErrorState({ scope: reqScope, jobId, message: '提交差异返回格式无效' });
+          if (cursor === undefined) setCommittedResult(null);
+          return;
+        }
+        setCommittedResult((prev) =>
+          cursor !== undefined && prev && prev.scope === reqScope && prev.jobId === jobId
+            ? {
+                scope: reqScope,
+                jobId,
+                page: {
+                  ...page,
+                  before: page.before ?? prev.page.before,
+                  after: page.after ?? prev.page.after,
+                  limitation: page.limitation || prev.page.limitation,
+                  text: prev.page.text + page.text,
+                },
+              }
+            : { scope: reqScope, jobId, page },
         );
       } catch (error) {
-        if (gitReqRef.current.committed !== seq || activeBindingIdRef.current !== reqBindingId) return;
-        setCommittedError(message(error));
-        if (cursor === undefined) setCommittedPage(null);
+        if (
+          gitReqRef.current.committed !== seq ||
+          activeWorkspaceKeyRef.current !== reqScope ||
+          activeCommittedJobIdRef.current !== jobId
+        ) {
+          return;
+        }
+        setCommittedErrorState({ scope: reqScope, jobId, message: message(error) });
+        if (cursor === undefined) setCommittedResult(null);
       } finally {
-        if (gitReqRef.current.committed === seq && activeBindingIdRef.current === reqBindingId) {
+        if (
+          gitReqRef.current.committed === seq &&
+          activeWorkspaceKeyRef.current === reqScope &&
+          activeCommittedJobIdRef.current === jobId
+        ) {
           setCommittedLoading(false);
         }
       }
     },
-    [targetOnline, remote, binding.target, binding.binding_id],
+    [targetOnline, remote, binding.target, binding.binding_id, workspaceQueryKey],
   );
 
   useEffect(() => {
-    if (activeTab === 'git' && gitSection === 'committed' && targetOnline && activeCommittedJobId) {
-      void loadCommittedDiff(activeCommittedJobId);
+    if (activeTab !== 'git' || gitSection !== 'committed' || !targetOnline || !activeCommittedJobId) {
+      return;
     }
+    void loadCommittedDiff(activeCommittedJobId);
+    const reqs = gitReqRef.current;
+    return () => {
+      reqs.committed++;
+      reqs.committedFile++;
+      setCommittedLoading(false);
+      setCommittedFileLoading(false);
+    };
   }, [activeTab, gitSection, targetOnline, activeCommittedJobId, loadCommittedDiff, refreshTick]);
 
   async function loadCommittedFileDiff(jobId: string, path: string, cursor?: number) {
     if (!targetOnline || !jobId || !path) return;
     const reqBindingId = binding.binding_id;
+    const reqScope = workspaceQueryKey;
     const seq = ++gitReqRef.current.committedFile;
+    setCommittedFileJobId(jobId);
     setCommittedFilePath(path);
     setCommittedFileLoading(true);
+    setCommittedFileError('');
     if (cursor === undefined) {
       setCommittedFileDiff('');
       setCommittedFileCursor(undefined);
@@ -839,26 +1097,89 @@ export function ControlPanel({
         path,
         ...(cursor !== undefined ? { cursor } : {}),
       });
-      if (gitReqRef.current.committedFile !== seq || activeBindingIdRef.current !== reqBindingId) return;
+      if (
+        gitReqRef.current.committedFile !== seq ||
+        activeWorkspaceKeyRef.current !== reqScope ||
+        activeCommittedJobIdRef.current !== jobId
+      ) {
+        return;
+      }
       setCommittedFileDiff((prev) =>
         cursor !== undefined ? prev + (page.text ?? '') : (page.text ?? ''),
       );
       setCommittedFileCursor(page.next_cursor);
     } catch (error) {
-      if (gitReqRef.current.committedFile !== seq || activeBindingIdRef.current !== reqBindingId) return;
-      toast(message(error));
+      if (
+        gitReqRef.current.committedFile !== seq ||
+        activeWorkspaceKeyRef.current !== reqScope ||
+        activeCommittedJobIdRef.current !== jobId
+      ) {
+        return;
+      }
+      const errMsg = message(error);
+      setCommittedFileError(errMsg);
+      toast(errMsg);
     } finally {
-      if (gitReqRef.current.committedFile === seq && activeBindingIdRef.current === reqBindingId) {
+      if (
+        gitReqRef.current.committedFile === seq &&
+        activeWorkspaceKeyRef.current === reqScope &&
+        activeCommittedJobIdRef.current === jobId
+      ) {
         setCommittedFileLoading(false);
       }
     }
   }
 
-  const parsedStatus = useMemo(() => parseGitStatusPorcelain(gitStatusText), [gitStatusText]);
-  const committedPaths = useMemo(
-    () => (committedPage?.text ? parseCommittedStatPaths(committedPage.text) : []),
-    [committedPage?.text],
+  const currentGitStatus =
+    gitStatusResult && gitStatusResult.scope === workspaceQueryKey ? gitStatusResult : null;
+  const currentGitStatusError =
+    gitStatusErrorState && gitStatusErrorState.scope === workspaceQueryKey
+      ? gitStatusErrorState.message
+      : '';
+  const parsedStatus = useMemo(
+    () => parseGitStatusPorcelain(currentGitStatus?.text ?? ''),
+    [currentGitStatus?.text],
   );
+  const workspaceEntryCount =
+    parsedStatus.staged.length + parsedStatus.unstaged.length + parsedStatus.untracked.length;
+  const workspaceGitView = resolveWorkspaceGitStatus({
+    targetOnline,
+    workspaceScope: workspaceQueryKey,
+    loading: gitStatusLoading,
+    error: currentGitStatusError,
+    result: gitStatusResult,
+    entryCount: workspaceEntryCount,
+  });
+  const currentCommittedPage = selectCommittedGitPage(
+    committedResult,
+    workspaceQueryKey,
+    activeCommittedJobId,
+  );
+  const currentCommittedError =
+    committedErrorState &&
+    committedErrorState.scope === workspaceQueryKey &&
+    committedErrorState.jobId === activeCommittedJobId
+      ? committedErrorState.message
+      : '';
+  const committedLimitation =
+    currentCommittedPage?.limitation ||
+    currentCommittedPage?.before?.error ||
+    currentCommittedPage?.after?.error ||
+    '';
+  const committedEmpty =
+    currentCommittedPage && !currentCommittedPage.text.trim()
+      ? resolveCommittedDiffEmpty(currentCommittedPage)
+      : null;
+  const committedPaths = useMemo(
+    () => (currentCommittedPage?.text ? parseCommittedStatPaths(currentCommittedPage.text) : []),
+    [currentCommittedPage?.text],
+  );
+  const currentCommittedFilePath = committedFileJobId === activeCommittedJobId ? committedFilePath : '';
+  const currentCommittedFileDiff = committedFileJobId === activeCommittedJobId ? committedFileDiff : '';
+  const currentCommittedFileCursor =
+    committedFileJobId === activeCommittedJobId ? committedFileCursor : undefined;
+  const currentCommittedFileError =
+    committedFileJobId === activeCommittedJobId ? committedFileError : '';
 
   const selectedChild = useMemo(
     () => childJobs.find((item) => item.id === selectedChildId),
@@ -1362,6 +1683,9 @@ export function ControlPanel({
                 </span>
                 <span className="text-[11px] tabular-nums">共 {timeline.length} 条</span>
               </div>
+              <p className="text-[11px] text-muted-foreground">
+                「工具已返回」仅表示收到调用回执，最终结果以子任务与审批状态为准。
+              </p>
 
               {activityError && (
                 <p
@@ -1389,7 +1713,7 @@ export function ControlPanel({
                     {item.state === 'running' ? (
                       <LoaderCircle className="size-3.5 shrink-0 text-emerald-700 motion-safe:animate-spin" />
                     ) : item.state === 'done' ? (
-                      <CheckCircle2 className="size-3.5 shrink-0 text-emerald-700" />
+                      <CheckCircle2 className="size-3.5 shrink-0 text-muted-foreground" />
                     ) : item.state === 'failed' ? (
                       <XCircle className="size-3.5 shrink-0 text-destructive" />
                     ) : (
@@ -1402,6 +1726,11 @@ export function ControlPanel({
                         </span>
                         <Badge
                           variant={item.state === 'failed' ? 'destructive' : 'secondary'}
+                          title={
+                            item.state === 'done'
+                              ? '仅表示工具调用已返回，最终结果以子任务与审批状态为准'
+                              : undefined
+                          }
                           className={cn(
                             'h-4 shrink-0 rounded-full px-1.5 text-[10px]',
                             item.state === 'unknown' && 'bg-amber-500/20 text-amber-900',
@@ -1497,53 +1826,112 @@ export function ControlPanel({
           <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
             {gitSection === 'workspace' ? (
               <div className="space-y-3 p-3 text-xs">
-                {gitStatusError && (
+                {workspaceGitView.kind === 'offline' && (
                   <p
-                    role="alert"
-                    className="rounded-xl border border-destructive/25 bg-destructive/8 p-2.5 text-destructive"
+                    data-git-status-state="offline"
+                    className="rounded-xl border border-amber-600/25 bg-amber-50 p-2.5 text-amber-900"
                   >
-                    读取工作区 Git 状态失败：{gitStatusError}
+                    {workspaceGitView.notice}
                   </p>
                 )}
 
-                {!gitStatusError &&
-                  !gitStatusLoading &&
-                  !parsedStatus.staged.length &&
-                  !parsedStatus.unstaged.length &&
-                  !parsedStatus.untracked.length && (
-                    <p className="py-6 text-center text-muted-foreground">
-                      当前目标工作区干净，无未提交变更。
-                    </p>
-                  )}
+                {targetOnline && currentGitStatusError && (
+                  <p
+                    role="alert"
+                    data-git-status-state="error"
+                    className="rounded-xl border border-destructive/25 bg-destructive/8 p-2.5 text-destructive"
+                  >
+                    读取工作区 Git 状态失败：{currentGitStatusError}
+                  </p>
+                )}
 
-                <GitStatusGroup
-                  title="已暂存"
-                  entries={parsedStatus.staged}
-                  selected={selectedGitFile?.staged ? selectedGitFile.path : ''}
-                  onSelect={(entry) => void loadGitFileDiff(entry.path, true)}
-                />
-                <GitStatusGroup
-                  title="未暂存"
-                  entries={parsedStatus.unstaged}
-                  selected={selectedGitFile && !selectedGitFile.staged ? selectedGitFile.path : ''}
-                  onSelect={(entry) => void loadGitFileDiff(entry.path, false)}
-                />
-                <GitStatusGroup title="未跟踪" entries={parsedStatus.untracked} />
+                {targetOnline && currentGitStatus?.limitation && (
+                  <div
+                    role="status"
+                    data-git-limitation="true"
+                    data-git-status-state="unavailable"
+                    className="flex items-start gap-1.5 rounded-xl border border-amber-600/30 bg-amber-50 p-2 text-[11px] text-amber-900"
+                  >
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                    <span>限制说明：{formatLimitation(currentGitStatus.limitation)}</span>
+                  </div>
+                )}
 
-                {gitStatusCursor !== undefined && (
+                {workspaceGitView.kind === 'loading' && (
+                  <div
+                    data-git-status-state="loading"
+                    className="flex items-center gap-1.5 py-4 text-muted-foreground"
+                  >
+                    <LoaderCircle className="size-3.5 motion-safe:animate-spin" />
+                    <span>{workspaceGitView.notice}</span>
+                  </div>
+                )}
+
+                {workspaceGitView.kind === 'not_queried' && (
+                  <p
+                    data-git-status-state="not_queried"
+                    className="py-6 text-center text-muted-foreground"
+                  >
+                    {workspaceGitView.notice}
+                  </p>
+                )}
+
+                {workspaceGitView.kind === 'truncated' && (
+                  <p
+                    data-git-status-state="truncated"
+                    className="rounded-xl border border-amber-600/25 bg-amber-50 p-2.5 text-amber-900"
+                  >
+                    {workspaceGitView.notice}
+                  </p>
+                )}
+
+                {workspaceGitView.kind === 'unavailable' && !currentGitStatus?.limitation && (
+                  <p
+                    data-git-status-state="unavailable"
+                    className="rounded-xl border border-amber-600/25 bg-amber-50 p-2.5 text-amber-900"
+                  >
+                    {workspaceGitView.notice}
+                  </p>
+                )}
+
+                {workspaceGitView.canShowClean && (
+                  <p data-git-status-state="clean" className="py-6 text-center text-muted-foreground">
+                    {workspaceGitView.notice}
+                  </p>
+                )}
+
+                {targetOnline && currentGitStatus && (
+                  <>
+                    <GitStatusGroup
+                      title="已暂存"
+                      entries={parsedStatus.staged}
+                      selected={selectedGitFile?.staged ? selectedGitFile.path : ''}
+                      onSelect={(entry) => void loadGitFileDiff(entry.path, true)}
+                    />
+                    <GitStatusGroup
+                      title="未暂存"
+                      entries={parsedStatus.unstaged}
+                      selected={selectedGitFile && !selectedGitFile.staged ? selectedGitFile.path : ''}
+                      onSelect={(entry) => void loadGitFileDiff(entry.path, false)}
+                    />
+                    <GitStatusGroup title="未跟踪" entries={parsedStatus.untracked} />
+                  </>
+                )}
+
+                {targetOnline && currentGitStatus?.nextCursor !== undefined && (
                   <Button
                     type="button"
                     variant="outline"
                     size="xs"
-                    disabled={gitStatusLoading}
+                    disabled={gitStatusLoading || !targetOnline}
                     className="w-full rounded-xl"
-                    onClick={() => void loadGitStatus(gitStatusCursor)}
+                    onClick={() => void loadGitStatus(currentGitStatus.nextCursor)}
                   >
                     加载更多文件状态
                   </Button>
                 )}
 
-                {selectedGitFile && (
+                {targetOnline && selectedGitFile && (
                   <div className="space-y-2 border-t border-border/70 pt-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex min-w-0 items-center gap-1.5 font-mono text-[11px] font-medium text-foreground">
@@ -1576,9 +1964,9 @@ export function ControlPanel({
                         <LoaderCircle className="size-3.5 motion-safe:animate-spin" />
                         <span>正在加载 Diff…</span>
                       </div>
-                    ) : (
+                    ) : !gitDiffError || gitDiffText ? (
                       <DiffLines text={gitDiffText} />
-                    )}
+                    ) : null}
                     {gitDiffCursor !== undefined && (
                       <Button
                         type="button"
@@ -1608,10 +1996,18 @@ export function ControlPanel({
               </div>
             ) : (
               <div className="space-y-3 p-3 text-xs">
-                {finishedChildren.length === 0 ? (
-                  <p className="py-6 text-center text-muted-foreground">
-                    暂无已完成的目标子任务提交记录。任务结束后将自动比对前后 HEAD 差异。
+                {!targetOnline && (
+                  <p className="rounded-xl border border-amber-600/25 bg-amber-50 p-2.5 text-amber-900">
+                    目标设备离线，恢复在线后可读取子任务提交差异。
                   </p>
+                )}
+
+                {finishedChildren.length === 0 ? (
+                  targetOnline && (
+                    <p className="py-6 text-center text-muted-foreground">
+                      暂无已完成的目标子任务提交记录。任务结束后将自动比对前后 HEAD 差异。
+                    </p>
+                  )
                 ) : (
                   <>
                     <div className="space-y-1">
@@ -1627,12 +2023,14 @@ export function ControlPanel({
                         onChange={(e) => {
                           gitReqRef.current.committed++;
                           gitReqRef.current.committedFile++;
-                          setCommittedPage(null);
-                          setCommittedError('');
+                          setCommittedResult(null);
+                          setCommittedErrorState(null);
+                          setCommittedFileJobId('');
                           setCommittedFilePath('');
                           setCommittedFileDiff('');
                           setCommittedFileCursor(undefined);
                           setCommittedFileLoading(false);
+                          setCommittedFileError('');
                           setCommittedJobId(e.target.value);
                         }}
                         className="h-8 w-full rounded-xl border border-input bg-background px-2.5 text-xs"
@@ -1645,64 +2043,77 @@ export function ControlPanel({
                       </select>
                     </div>
 
-                    {committedError && (
+                    {targetOnline && currentCommittedError && (
                       <p
                         role="alert"
                         className="rounded-xl border border-destructive/25 bg-destructive/8 p-2.5 text-destructive"
                       >
-                        读取提交差异失败：{committedError}
+                        读取提交差异失败：{currentCommittedError}
                       </p>
                     )}
 
-                    {committedLoading && !committedPage && (
+                    {targetOnline && committedLoading && !currentCommittedPage && (
                       <div className="flex items-center gap-1.5 py-4 text-muted-foreground">
                         <LoaderCircle className="size-3.5 motion-safe:animate-spin" />
                         <span>正在读取任务提交差异…</span>
                       </div>
                     )}
 
-                    {committedPage && (
-                      <div className="space-y-2.5">
-                        {(committedPage.before || committedPage.after) && (
+                    {targetOnline &&
+                      !committedLoading &&
+                      !currentCommittedError &&
+                      !currentCommittedPage && (
+                        <p className="py-4 text-center text-muted-foreground">
+                          尚未加载该子任务的提交差异。
+                        </p>
+                      )}
+
+                    {targetOnline && currentCommittedPage && (
+                      <div data-committed-job={activeCommittedJobId} className="space-y-2.5">
+                        {(currentCommittedPage.before || currentCommittedPage.after) && (
                           <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border/80 bg-background p-2 font-mono text-[11px]">
                             <GitBranch className="size-3.5 shrink-0 text-accent-foreground" />
-                            <span>
-                              {committedPage.before?.branch || '无分支'}@
-                              {committedPage.before?.commit?.slice(0, 7) || '空树'}
-                            </span>
+                            <span>{formatGitHeadLabel(currentCommittedPage.before, 'before')}</span>
                             <span className="text-muted-foreground">→</span>
-                            <span>
-                              {committedPage.after?.branch || '无分支'}@
-                              {committedPage.after?.commit?.slice(0, 7) || '无提交'}
-                            </span>
+                            <span>{formatGitHeadLabel(currentCommittedPage.after, 'after')}</span>
                           </div>
                         )}
 
-                        {committedPage.limitation && (
+                        {committedLimitation && (
                           <div
                             role="status"
                             data-git-limitation="true"
                             className="flex items-start gap-1.5 rounded-xl border border-amber-600/30 bg-amber-50 p-2 text-[11px] text-amber-900"
                           >
                             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-                            <span>限制说明：{formatLimitation(committedPage.limitation)}</span>
+                            <span>限制说明：{formatLimitation(committedLimitation)}</span>
                           </div>
                         )}
 
-                        {committedPage.text ? (
+                        {currentCommittedPage.text.trim() ? (
                           <pre
                             dir="ltr"
                             className="overflow-x-auto rounded-xl border border-border/80 bg-background p-2.5 font-mono text-[11px] leading-5 whitespace-pre-wrap wrap-anywhere"
                           >
-                            {committedPage.text}
+                            {currentCommittedPage.text}
                           </pre>
                         ) : (
-                          <p className="py-3 text-center text-muted-foreground">
-                            该子任务运行前后 HEAD 提交树无变更。
-                          </p>
+                          committedEmpty && (
+                            <p
+                              data-committed-empty-state={committedEmpty.kind}
+                              className={cn(
+                                'py-3 text-center',
+                                committedEmpty.canShowNoChanges
+                                  ? 'text-muted-foreground'
+                                  : 'text-amber-900',
+                              )}
+                            >
+                              {committedEmpty.notice}
+                            </p>
+                          )
                         )}
 
-                        {committedPage.next_cursor !== undefined && (
+                        {currentCommittedPage.next_cursor !== undefined && (
                           <Button
                             type="button"
                             variant="outline"
@@ -1710,7 +2121,10 @@ export function ControlPanel({
                             disabled={committedLoading}
                             className="w-full rounded-xl"
                             onClick={() =>
-                              void loadCommittedDiff(activeCommittedJobId, committedPage.next_cursor)
+                              void loadCommittedDiff(
+                                activeCommittedJobId,
+                                currentCommittedPage.next_cursor,
+                              )
                             }
                           >
                             加载更多提交摘要
@@ -1733,7 +2147,7 @@ export function ControlPanel({
                                   }
                                   className={cn(
                                     'flex items-center gap-1.5 rounded-lg border px-2 py-1 text-left font-mono text-[11px] transition-colors',
-                                    committedFilePath === filePath
+                                    currentCommittedFilePath === filePath
                                       ? 'border-primary/40 bg-secondary text-foreground'
                                       : 'border-border/75 bg-background hover:bg-muted/60',
                                   )}
@@ -1746,10 +2160,10 @@ export function ControlPanel({
                           </div>
                         )}
 
-                        {committedFilePath && (
+                        {currentCommittedFilePath && (
                           <div className="space-y-2 border-t border-border/70 pt-2">
                             <div className="flex items-center justify-between gap-2 font-mono text-[11px] font-medium">
-                              <span className="truncate">{committedFilePath}</span>
+                              <span className="truncate">{currentCommittedFilePath}</span>
                               <Button
                                 type="button"
                                 variant="ghost"
@@ -1758,23 +2172,28 @@ export function ControlPanel({
                                 onClick={() => {
                                   gitReqRef.current.committedFile++;
                                   setCommittedFileLoading(false);
+                                  setCommittedFileJobId('');
                                   setCommittedFilePath('');
                                   setCommittedFileDiff('');
                                   setCommittedFileCursor(undefined);
+                                  setCommittedFileError('');
                                 }}
                               >
                                 <X className="size-3.5" />
                               </Button>
                             </div>
-                            {committedFileLoading && !committedFileDiff ? (
+                            {currentCommittedFileError && (
+                              <p className="text-destructive">{currentCommittedFileError}</p>
+                            )}
+                            {committedFileLoading && !currentCommittedFileDiff ? (
                               <div className="flex items-center gap-1.5 py-3 text-muted-foreground">
                                 <LoaderCircle className="size-3.5 motion-safe:animate-spin" />
                                 <span>正在加载提交 Diff…</span>
                               </div>
-                            ) : (
-                              <DiffLines text={committedFileDiff} />
-                            )}
-                            {committedFileCursor !== undefined && (
+                            ) : !currentCommittedFileError || currentCommittedFileDiff ? (
+                              <DiffLines text={currentCommittedFileDiff} />
+                            ) : null}
+                            {currentCommittedFileCursor !== undefined && (
                               <Button
                                 type="button"
                                 variant="outline"
@@ -1784,8 +2203,8 @@ export function ControlPanel({
                                 onClick={() =>
                                   void loadCommittedFileDiff(
                                     activeCommittedJobId,
-                                    committedFilePath,
-                                    committedFileCursor,
+                                    currentCommittedFilePath,
+                                    currentCommittedFileCursor,
                                   )
                                 }
                               >
