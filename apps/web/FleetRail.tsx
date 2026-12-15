@@ -2,6 +2,7 @@ import { ShieldAlert, Zap } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
+import { canWebApproveJob } from './control';
 import { useFleet } from './fleet';
 import { live } from './types';
 
@@ -66,9 +67,7 @@ export function FleetRail({ onNavigate }: Props) {
               const running = device.online
                 ? (info?.jobs ?? []).filter((job) => live(job) && !job.interactive)
                 : [];
-              const approvals = running.filter(
-                (job) => job.owner === remote.cfg.name && !!job.approval_id,
-              );
+              const approvals = running.filter((job) => canWebApproveJob(job, remote.cfg.name));
               const label = device.alias || device.name;
               const fullTitle = [
                 device.alias ? `${device.alias} (${device.name})` : device.name,

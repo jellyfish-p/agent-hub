@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
+import { canWebApproveJob } from './control';
 import { useFleet } from './fleet';
 import { HarnessIcon } from './HarnessSelect';
 import { harnessName } from './harnesses';
@@ -132,7 +133,7 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
       const st = status(device.name);
       for (const job of st?.jobs ?? []) {
         if (!live(job) && !job.approval_id) continue;
-        const mineApproval = job.owner === accountName && !!job.approval_id;
+        const mineApproval = canWebApproveJob(job, accountName);
         const entry: DeviceJobItem = { device, job, mineApproval };
         running.push(entry);
         if (mineApproval) approvals.push(entry);
@@ -1019,7 +1020,7 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
                 {recentTasks.map(({ device, job }) => {
                   const started = formatRelativePast(job.started, nowMs);
                   const usageInfo = analyzeTokenUsage(job.usage);
-                  const mineApproval = job.owner === accountName && !!job.approval_id;
+                  const mineApproval = canWebApproveJob(job, accountName);
                   const isCommand = job.kind === 'terminal' && !job.interactive;
 
                   return (

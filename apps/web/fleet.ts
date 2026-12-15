@@ -12,6 +12,7 @@ import {
   type UsageSummary,
 } from '../../packages/protocol/jobs.js';
 import type { Remote } from '../../packages/protocol/remote.js';
+import { canWebApproveJob } from './control';
 import { settingsText, type Catalog, type Device, type Job } from './types';
 import { dispatchJob, forwardFile, type DispatchRequest, type TransferFile } from './dispatch';
 import type { QuickIntent } from './QuickPanel';
@@ -215,7 +216,7 @@ function useApprovals(
       const status = snapshots.get(device.name)?.status;
       if (!status) continue;
       for (const job of status.jobs) {
-        if (!job.approval_id || job.owner !== remote.cfg.name) continue;
+        if (!canWebApproveJob(job, remote.cfg.name)) continue;
         const id = device.name + '/' + job.approval_id;
         pending.add(id);
         if (notified.current.has(id)) continue;
