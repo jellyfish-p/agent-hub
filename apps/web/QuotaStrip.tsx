@@ -39,7 +39,7 @@ function QuotaDetailRow({
       : info.tone === 'warn'
         ? 'bg-amber-500'
         : info.tone === 'healthy'
-          ? 'bg-emerald-600'
+          ? 'bg-primary'
           : 'bg-muted-foreground/40';
   const textColor =
     info.tone === 'critical'
@@ -208,7 +208,7 @@ export function QuotaStrip({
             maxHeight:
               'min(32rem, var(--radix-popover-content-available-height, calc(100dvh - 24px)), calc(100dvh - 24px))',
           }}
-          className="flex max-h-[calc(100dvh-24px)] w-[min(22rem,calc(100vw-24px))] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border border-border/90 bg-popover p-0 shadow-lg"
+          className="max-h-[calc(100dvh-24px)] w-[min(22rem,calc(100vw-24px))] overflow-hidden p-0"
         >
           <div className="flex shrink-0 items-start justify-between gap-2 border-b border-border/70 px-3.5 py-2.5">
             <div className="min-w-0">
@@ -446,7 +446,7 @@ export function QuotaStrip({
                 : info.tone === 'warn'
                   ? 'bg-amber-500'
                   : info.tone === 'healthy'
-                    ? 'bg-emerald-600'
+                    ? 'bg-primary'
                     : 'bg-muted-foreground/40';
             const valueTone =
               info.tone === 'critical'

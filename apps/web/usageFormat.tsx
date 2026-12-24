@@ -330,7 +330,7 @@ export function QuotaWindowRow({
       : info.tone === 'warn'
         ? 'bg-amber-500'
         : info.tone === 'healthy'
-          ? 'bg-emerald-600'
+          ? 'bg-primary'
           : 'bg-muted-foreground/40';
   const textColor =
     info.tone === 'critical'

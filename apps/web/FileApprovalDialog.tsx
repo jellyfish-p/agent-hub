@@ -263,7 +263,7 @@ export function FileApprovalReviewCard({
           ) : verifiedBinding ? (
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-medium text-emerald-800">
+                <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
                   <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
                   目标设备绑定已核验
                 </span>
@@ -350,7 +350,7 @@ export function FileApprovalReviewCard({
         {!loading && currentLoaded?.complete && parsed && (
           <div className="space-y-2">
             {currentLoaded.pages > 1 && (
-              <p className="text-[11px] text-emerald-800">
+              <p className="text-[11px] text-foreground">
                 已完整加载 {currentLoaded.pages} 页审批材料并完成摘要校验。
               </p>
             )}
@@ -578,7 +578,7 @@ export function FileApprovalDialog() {
         <Dialog.Overlay className="fixed inset-0 z-[60] bg-black/25 duration-100 supports-backdrop-filter:backdrop-blur-[2px] data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0" />
         <Dialog.Content
           aria-describedby="fileApprovalDialogDesc"
-          className="fixed top-[max(1rem,5dvh)] left-1/2 z-[60] flex max-h-[calc(100dvh_-_max(1rem,5dvh)_-_1rem)] w-[min(40rem,calc(100vw-1rem))] -translate-x-1/2 flex-col overflow-hidden rounded-2xl border border-border bg-popover text-popover-foreground shadow-[0_20px_50px_-14px_rgba(19,47,40,0.28),0_4px_14px_rgba(19,47,40,0.08)] duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+          className="fixed top-[max(1rem,5dvh)] left-1/2 z-[60] flex max-h-[calc(100dvh_-_max(1rem,5dvh)_-_1rem)] w-[min(40rem,calc(100vw-1rem))] -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-lg ring-1 ring-foreground/10 duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
         >
           <Dialog.Title className="sr-only">
             {active ? `${fileApprovalActionLabel(active.approval.action)}审批` : '文件操作审批'}

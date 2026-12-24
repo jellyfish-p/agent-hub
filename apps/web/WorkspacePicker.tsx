@@ -276,7 +276,7 @@ export function WorkspacePicker({
           maxHeight:
             'min(32rem, var(--radix-popover-content-available-height, calc(100dvh - 24px)), calc(100dvh - 24px))',
         }}
-        className="flex w-[min(24rem,calc(100vw-20px))] max-w-[calc(100vw-20px)] flex-col gap-0 overflow-hidden rounded-2xl border border-border/90 bg-popover p-0 shadow-[0_14px_38px_-10px_rgba(19,47,40,0.18),0_2px_8px_rgba(19,47,40,0.06)]"
+        className="w-[min(24rem,calc(100vw-20px))] gap-0 overflow-hidden p-0"
       >
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3.5 py-2.5">
           <div className="min-w-0">
@@ -408,7 +408,7 @@ export function WorkspacePicker({
                     />
                   ) : (
                     selected && (
-                      <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full bg-primary text-highlight">
+                      <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
                         <Check className="size-2.5" strokeWidth={3} aria-hidden="true" />
                       </span>
                     )

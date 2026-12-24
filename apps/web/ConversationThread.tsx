@@ -41,9 +41,7 @@ export function MessageItem({
           compact
             ? 'px-2.5 py-1.5 text-[13px] leading-snug'
             : 'px-2.5 py-1.5 text-[13px] leading-snug sm:px-3.5 sm:py-2 sm:text-sm sm:leading-relaxed',
-          isUser
-            ? 'border-border/80 bg-secondary/70'
-            : 'border-border/75 bg-background shadow-[0_1px_2px_rgba(19,47,40,0.04)]',
+          isUser ? 'border-border/80 bg-secondary/70' : 'border-border/75 bg-background shadow-2xs',
         )}
       >
         <div

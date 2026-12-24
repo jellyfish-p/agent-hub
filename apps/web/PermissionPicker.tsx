@@ -92,7 +92,7 @@ export function PermissionPicker({ triggerId, agent, modes, value, disabled, onC
         title={name + ' · ' + label}
         aria-label={'权限模式，' + name + '，' + label}
         className={cn(
-          'shrink-0 rounded-full border-0 px-2 text-[13px] font-medium hover:bg-muted aria-expanded:bg-muted data-[size=default]:h-9 max-sm:w-9 max-sm:justify-center max-sm:px-0 max-sm:[&>svg:last-child]:hidden',
+          'shrink-0 border-0 px-2 text-[13px] font-medium hover:bg-muted aria-expanded:bg-muted data-[size=default]:h-9 max-sm:w-9 max-sm:justify-center max-sm:px-0 max-sm:[&>svg:last-child]:hidden',
           Icon === ShieldAlert ? 'text-amber-800' : 'text-accent-foreground',
         )}
       >
@@ -106,7 +106,7 @@ export function PermissionPicker({ triggerId, agent, modes, value, disabled, onC
         align="start"
         sideOffset={8}
         collisionPadding={10}
-        className="w-[21rem] max-w-[calc(100vw-20px)] rounded-2xl border border-border/80 p-0.5 shadow-xl"
+        className="w-[21rem] max-w-[calc(100vw-20px)] p-0.5"
       >
         <SelectGroup>
           <SelectLabel className="px-3 py-2 font-medium">{name} · 权限</SelectLabel>
@@ -118,7 +118,7 @@ export function PermissionPicker({ triggerId, agent, modes, value, disabled, onC
                 value={mode}
                 data-value={mode}
                 textValue={label}
-                className="rounded-xl py-2.5 pl-3 data-[state=checked]:bg-secondary/80"
+                className="py-2.5 pl-3 data-[state=checked]:bg-accent"
               >
                 <ModeIcon
                   className={cn(

@@ -19,21 +19,21 @@ export function Login({ onLogin, pending, error }: Props) {
   const [visible, setVisible] = useState(false);
   const [remember, setRemember] = useState(false);
   return (
-    <main id="login" className="grid min-h-dvh place-items-center bg-muted p-4 sm:p-8">
-      <Card className="grid w-full max-w-md grid-cols-1 gap-0 rounded-3xl py-0 shadow-xl shadow-primary/5 md:max-w-4xl md:grid-cols-2">
-        <div className="flex flex-col justify-between gap-10 bg-primary p-6 text-primary-foreground md:p-8">
-          <div className="flex items-center gap-3 text-xl font-semibold tracking-tight">
-            <img src="/icon.svg" className="size-9 rounded-xl ring-1 ring-white/40" alt="" />
+    <main id="login" className="grid min-h-dvh place-items-center bg-muted/50 p-4 sm:p-8">
+      <Card className="grid w-full max-w-md grid-cols-1 gap-0 py-0 md:max-w-3xl md:grid-cols-2">
+        <div className="flex flex-col justify-between gap-8 p-6 pb-0 md:bg-muted md:p-8">
+          <div className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+            <img src="/icon.svg" className="size-7" alt="" />
             Agent Hub
           </div>
           <svg className="hidden w-full md:block" viewBox="0 0 450 330" aria-hidden="true">
             <defs>
               <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
-                <circle r="1" cx="2" cy="2" fill="#9ec7af" opacity=".35" />
+                <circle r="1" cx="2" cy="2" className="fill-muted-foreground/30" />
               </pattern>
             </defs>
             <rect width="450" height="330" fill="url(#dots)" />
-            <g stroke="#90c5ae" fill="#143e34" strokeWidth="2">
+            <g className="fill-background stroke-muted-foreground" strokeWidth="2">
               <rect x="162" y="122" width="126" height="94" rx="14" />
               <path d="M183 146h84M183 170h84M183 194h84" />
               <path
@@ -48,11 +48,11 @@ export function Login({ onLogin, pending, error }: Props) {
               <rect x="158" y="235" width="134" height="80" rx="8" />
               <path d="M158 254h134M196 254v61" />
             </g>
-            <g stroke="#dcfb78" fill="none" strokeLinejoin="round" strokeWidth="3">
+            <g stroke="currentColor" fill="none" strokeLinejoin="round" strokeWidth="3">
               <path d="m56 75 10 10-10 10m19 0h28m241-22h45m-45 11h32m-32 11h18" />
               <path d="M168 245h4m6 0h4m6 0h4M168 267h18m-18 11h13m-13 11h15M209 269h54m-54 11h35" />
             </g>
-            <g fill="#dcfb78">
+            <g fill="currentColor">
               <circle cx="114" cy="169" r="5" />
               <circle cx="344" cy="169" r="5" />
               <rect x="209" y="293" width="70" height="10" rx="3" />
@@ -62,8 +62,8 @@ export function Login({ onLogin, pending, error }: Props) {
             </g>
           </svg>
         </div>
-        <CardContent className="min-w-0 self-center space-y-3 px-6 py-9 sm:p-9 lg:p-12">
-          <h1 className="pb-3 text-2xl font-semibold tracking-tight sm:text-3xl">连接你的设备</h1>
+        <CardContent className="min-w-0 self-center space-y-5 p-6 md:p-8">
+          <h1 className="text-2xl font-semibold tracking-tight">连接你的设备</h1>
           <form
             className="space-y-4"
             autoComplete="off"
@@ -76,37 +76,39 @@ export function Login({ onLogin, pending, error }: Props) {
               onLogin(key, remember);
             }}
           >
-            <InputGroup className="h-11">
-              <InputGroupAddon>
-                <KeyRound aria-hidden="true" />
-              </InputGroupAddon>
-              <InputGroupInput
-                id="accessKey"
-                aria-label="账号 Key"
-                ref={input}
-                type={visible ? 'text' : 'password'}
-                placeholder="粘贴管理员签发的 Key"
-                autoComplete="off"
-                autoCapitalize="off"
-                spellCheck={false}
-                maxLength={100}
-                required
-                disabled={pending}
-                aria-invalid={!!error}
-                aria-describedby={error ? 'loginError' : undefined}
-              />
-              <InputGroupAddon align="inline-end">
-                <InputGroupButton
-                  size="icon-sm"
-                  aria-label={visible ? '隐藏 Key' : '显示 Key'}
-                  aria-pressed={visible}
+            <div className="grid gap-2">
+              <Label htmlFor="accessKey">账号 Key</Label>
+              <InputGroup className="h-9">
+                <InputGroupAddon>
+                  <KeyRound aria-hidden="true" />
+                </InputGroupAddon>
+                <InputGroupInput
+                  id="accessKey"
+                  ref={input}
+                  type={visible ? 'text' : 'password'}
+                  placeholder="粘贴管理员签发的 Key"
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  maxLength={100}
+                  required
                   disabled={pending}
-                  onClick={() => setVisible(!visible)}
-                >
-                  {visible ? <EyeOff /> : <Eye />}
-                </InputGroupButton>
-              </InputGroupAddon>
-            </InputGroup>
+                  aria-invalid={!!error}
+                  aria-describedby={error ? 'loginError' : undefined}
+                />
+                <InputGroupAddon align="inline-end">
+                  <InputGroupButton
+                    size="icon-sm"
+                    aria-label={visible ? '隐藏 Key' : '显示 Key'}
+                    aria-pressed={visible}
+                    disabled={pending}
+                    onClick={() => setVisible(!visible)}
+                  >
+                    {visible ? <EyeOff /> : <Eye />}
+                  </InputGroupButton>
+                </InputGroupAddon>
+              </InputGroup>
+            </div>
             <div className="flex items-center gap-2">
               <Checkbox
                 id="rememberMe"
@@ -118,7 +120,7 @@ export function Login({ onLogin, pending, error }: Props) {
                 保持登录
               </Label>
             </div>
-            <Button type="submit" id="loginButton" disabled={pending} className="h-11 w-full text-base">
+            <Button type="submit" id="loginButton" size="lg" disabled={pending} className="w-full">
               {pending ? (
                 <>
                   正在验证

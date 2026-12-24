@@ -35,13 +35,11 @@ export default function ShellScreen({ session, id, onChange }: Props) {
       fontSize: 14,
       lineHeight: 1.25,
       theme: {
-        background: '#10241f',
-        foreground: '#e9f6ef',
-        cursor: '#defa85',
-        selectionBackground: '#415f55',
-        green: '#9de6b3',
-        blue: '#83bcff',
-        red: '#fe9185',
+        background: '#0a0a0a',
+        foreground: '#fafafa',
+        cursor: '#fafafa',
+        cursorAccent: '#0a0a0a',
+        selectionBackground: '#404040',
       },
     });
     const fit = new FitAddon();
@@ -164,7 +162,7 @@ export default function ShellScreen({ session, id, onChange }: Props) {
   }, [id, available, remote, target, toast, onChange]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-[#10241f] text-white">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-neutral-950 text-neutral-50">
       <div className="relative min-h-0 flex-1">
         <div
           id="shellScreen"

@@ -39,7 +39,7 @@ export function TokenUsageBar({ job }: { job: Job }) {
       : data.contextTone === 'warn'
         ? 'bg-amber-500'
         : data.contextTone === 'healthy'
-          ? 'bg-emerald-600'
+          ? 'bg-primary'
           : 'bg-muted-foreground/40';
 
   const ratioToneClass =
@@ -160,7 +160,7 @@ export function TokenUsageBar({ job }: { job: Job }) {
             maxHeight:
               'min(32rem, var(--radix-popover-content-available-height, calc(100dvh - 24px)), calc(100dvh - 24px))',
           }}
-          className="flex max-h-[calc(100dvh-24px)] w-[min(22rem,calc(100vw-24px))] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border border-border/90 bg-popover p-0 shadow-lg"
+          className="max-h-[calc(100dvh-24px)] w-[min(22rem,calc(100vw-24px))] overflow-hidden p-0"
         >
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3.5">
             {/* Section 1: Current Context Window */}

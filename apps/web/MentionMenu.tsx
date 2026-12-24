@@ -168,7 +168,7 @@ export function MentionMenu({
     <div
       ref={menuRef}
       id="mentionMenu"
-      className="absolute bottom-full left-0 z-50 mb-1.5 flex w-full max-w-[23rem] flex-col overflow-hidden rounded-2xl border border-border/90 bg-popover text-popover-foreground shadow-[0_14px_38px_-10px_rgba(19,47,40,0.18),0_2px_8px_rgba(19,47,40,0.06)]"
+      className="absolute bottom-full left-0 z-50 mb-1.5 flex w-full max-w-[23rem] flex-col overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10"
       onMouseDown={(e) => e.preventDefault()}
     >
       <div className="flex items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
@@ -217,7 +217,7 @@ export function MentionMenu({
                       aria-hidden="true"
                       className={cn(
                         'absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-popover',
-                        item.online ? 'bg-emerald-600' : 'bg-muted-foreground/45',
+                        item.online ? 'bg-primary' : 'bg-muted-foreground/45',
                       )}
                     />
                   </span>

@@ -1147,7 +1147,7 @@ export function AgentForm({
             onPick={pickMention}
           />
         )}
-        <InputGroup className={compactComposer ? 'rounded-2xl sm:rounded-3xl' : 'rounded-3xl'}>
+        <InputGroup>
           <InputGroupAddon
             id="chips"
             align="block-start"
@@ -1306,7 +1306,6 @@ export function AgentForm({
               variant="ghost"
               title={strictNoFiles ? '跨设备严格远程模式不支持上传本机附件' : '添加附件'}
               aria-label={strictNoFiles ? '跨设备严格远程模式不支持上传本机附件' : '添加附件'}
-              className="rounded-full"
               disabled={waiting || isCommand || strictNoFiles}
               onChange={(e) => {
                 add(e.target.files);
@@ -1366,7 +1365,7 @@ export function AgentForm({
                   <span className="shrink-0 text-muted-foreground">无需选模型</span>
                 </span>
               ) : (
-                <div className="inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-full border border-border/80 bg-muted/75 p-0.5 transition-colors hover:border-input">
+                <div className="inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-lg bg-muted p-0.5">
                   <HarnessSelect
                     agent={agent}
                     agents={agents}
@@ -1414,7 +1413,7 @@ export function AgentForm({
               type="submit"
               id="delegate"
               size="icon-lg"
-              className={compactComposer ? 'rounded-full' : 'rounded-full sm:size-10'}
+              className={compactComposer ? undefined : 'sm:size-10'}
               disabled={!enabled}
               aria-label={action}
               title={action}

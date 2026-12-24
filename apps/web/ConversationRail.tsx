@@ -505,7 +505,7 @@ export function ConversationRail({
                           aria-hidden="true"
                           className={cn(
                             'size-2 shrink-0 rounded-full bg-muted-foreground/50',
-                            liveJob.state === 'running' && 'bg-emerald-600',
+                            liveJob.state === 'running' && 'bg-primary',
                             liveJob.approval_id && 'bg-amber-600',
                             (liveJob.state === 'queued' || liveJob.state === 'stopping') &&
                               'bg-amber-600',
@@ -597,7 +597,7 @@ export function ConversationRail({
                         aria-hidden="true"
                         className={cn(
                           'size-2 shrink-0 rounded-full bg-muted-foreground/50',
-                          row.state === 'running' && 'bg-emerald-600',
+                          row.state === 'running' && 'bg-primary',
                           row.approval_id && 'bg-amber-600',
                           (row.state === 'queued' || row.state === 'stopping') && 'bg-amber-600',
                           (row.state === 'failed' || row.state === 'interrupted') && 'bg-destructive',

@@ -119,7 +119,7 @@ export function QuickPanel() {
         <Dialog.Content
           aria-describedby="quickPanelDesc"
           onOpenAutoFocus={(e) => e.preventDefault()}
-          className="fixed top-[max(1rem,6dvh)] left-1/2 z-50 flex max-h-[calc(100dvh_-_max(1rem,6dvh)_-_1rem)] w-[min(36rem,calc(100vw-1rem))] -translate-x-1/2 flex-col overflow-hidden rounded-2xl border border-border bg-popover text-popover-foreground shadow-[0_20px_50px_-14px_rgba(19,47,40,0.28),0_4px_14px_rgba(19,47,40,0.08)] duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+          className="fixed top-[max(1rem,6dvh)] left-1/2 z-50 flex max-h-[calc(100dvh_-_max(1rem,6dvh)_-_1rem)] w-[min(36rem,calc(100vw-1rem))] -translate-x-1/2 flex-col overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-lg ring-1 ring-foreground/10 duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
         >
           <Dialog.Title className="sr-only">
             {panel?.kind === 'handoff'
@@ -625,7 +625,7 @@ function QuickPalette({ onDraft }: { onDraft: (deviceName: string) => void }) {
                         aria-hidden="true"
                         className={cn(
                           'size-1.5 shrink-0 rounded-full',
-                          item.job.state === 'running' ? 'bg-emerald-600' : 'bg-amber-600',
+                          item.job.state === 'running' ? 'bg-primary' : 'bg-amber-600',
                         )}
                       />
                       <span className="truncate">{deviceLabel(item.device)}</span>
@@ -695,7 +695,7 @@ function QuickPalette({ onDraft }: { onDraft: (deviceName: string) => void }) {
                           aria-hidden="true"
                           className={cn(
                             'size-1.5 shrink-0 rounded-full',
-                            item.device.online ? 'bg-emerald-600' : 'bg-muted-foreground/45',
+                            item.device.online ? 'bg-primary' : 'bg-muted-foreground/45',
                           )}
                         />
                         <span className="truncate text-sm font-medium text-foreground">
@@ -1054,7 +1054,7 @@ function QuickTargetPicker({
                         aria-hidden="true"
                         className={cn(
                           'size-1.5 shrink-0 rounded-full',
-                          device.online ? 'bg-emerald-600' : 'bg-muted-foreground/45',
+                          device.online ? 'bg-primary' : 'bg-muted-foreground/45',
                         )}
                       />
                       <span className="truncate text-sm font-medium text-foreground">

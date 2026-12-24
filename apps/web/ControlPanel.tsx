@@ -497,7 +497,7 @@ function DiffLines({ text }: { text: string }) {
             : line.startsWith('@@')
               ? 'bg-secondary/70 text-accent-foreground'
               : line.startsWith('+')
-                ? 'bg-emerald-500/10 text-emerald-900'
+                ? 'bg-primary/10 text-primary'
                 : line.startsWith('-')
                   ? 'bg-destructive/10 text-destructive'
                   : 'text-foreground/85';
@@ -1492,7 +1492,7 @@ export function ControlPanel({
               aria-hidden="true"
               className={cn(
                 'size-2 shrink-0 rounded-full',
-                targetOnline ? 'bg-emerald-600' : 'bg-muted-foreground/50',
+                targetOnline ? 'bg-primary' : 'bg-muted-foreground/50',
               )}
             />
             <h2 className="truncate text-sm font-semibold text-foreground">{targetLabel} · 联动面板</h2>
@@ -1556,7 +1556,7 @@ export function ControlPanel({
             variant="outline"
             className={cn(
               'h-5 rounded-full px-2 text-[10px]',
-              effectiveStatus === 'valid' && 'border-emerald-600/30 bg-emerald-500/10 text-emerald-800',
+              effectiveStatus === 'valid' && 'bg-secondary text-secondary-foreground',
               (effectiveStatus === 'invalid' || effectiveStatus === 'revoked') &&
                 'border-destructive/30 bg-destructive/10 text-destructive',
               (effectiveStatus === 'offline' || effectiveStatus === 'revoke_unconfirmed') &&
@@ -1993,7 +1993,7 @@ export function ControlPanel({
                     className="flex min-w-0 items-center gap-2 rounded-xl border border-border/80 bg-background px-2.5 py-2 text-xs"
                   >
                     {item.state === 'running' ? (
-                      <LoaderCircle className="size-3.5 shrink-0 text-emerald-700 motion-safe:animate-spin" />
+                      <LoaderCircle className="size-3.5 shrink-0 text-primary motion-safe:animate-spin" />
                     ) : item.state === 'done' ? (
                       <CheckCircle2 className="size-3.5 shrink-0 text-muted-foreground" />
                     ) : item.state === 'failed' ? (
@@ -2553,7 +2553,7 @@ function ChildJobRow({
             aria-hidden="true"
             className={cn(
               'size-1.5 rounded-full bg-muted-foreground/50',
-              child.state === 'running' && 'bg-emerald-600',
+              child.state === 'running' && 'bg-primary',
               (child.approval_id ||
                 child.reviewing ||
                 child.state === 'queued' ||
@@ -3099,7 +3099,7 @@ function ApprovalMaterialCard({
       {!loading && currentLoaded?.complete && parsed && (
         <div className="space-y-2">
           {currentLoaded.pages > 1 && (
-            <p className="text-[11px] text-emerald-800">
+            <p className="text-[11px] text-foreground">
               已完整加载 {currentLoaded.pages} 页审批材料并完成摘要校验。
             </p>
           )}

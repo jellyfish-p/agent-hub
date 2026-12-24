@@ -110,7 +110,7 @@ export function ShellView({
       {!shell ? (
         <Empty className="px-1">
           <EmptyHeader>
-            <EmptyMedia variant="icon" className="size-12 bg-highlight text-primary sm:size-14">
+            <EmptyMedia variant="icon" className="size-12 sm:size-14">
               <SquareTerminal className="size-7" />
             </EmptyMedia>
             <EmptyTitle className="max-w-full text-xl font-semibold wrap-anywhere">
@@ -163,7 +163,7 @@ export function ShellView({
                 <span
                   className={cn(
                     'size-2 shrink-0 rounded-full bg-muted-foreground/45',
-                    available && shell.state === 'running' && 'bg-emerald-600',
+                    available && shell.state === 'running' && 'bg-primary',
                   )}
                 />
                 <span className="truncate">
@@ -218,7 +218,7 @@ export function ShellView({
               {shell.error}
             </p>
           )}
-          <Suspense fallback={<div className="flex-1 rounded-xl bg-[#10241f]" />}>
+          <Suspense fallback={<div className="flex-1 rounded-xl bg-neutral-950" />}>
             <ShellScreen key={shell.id} session={session} id={shell.id} onChange={onChange} />
           </Suspense>
         </>

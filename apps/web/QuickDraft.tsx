@@ -231,7 +231,7 @@ export function QuickDraft({
               aria-hidden="true"
               className={cn(
                 'size-2 shrink-0 rounded-full',
-                online ? 'bg-emerald-600' : 'bg-muted-foreground/45',
+                online ? 'bg-primary' : 'bg-muted-foreground/45',
               )}
             />
             <span className="truncate text-sm font-semibold text-foreground">
@@ -446,7 +446,7 @@ export function QuickDraft({
                             className={cn(
                               'flex size-4 shrink-0 items-center justify-center rounded border',
                               picked
-                                ? 'border-primary bg-primary text-highlight'
+                                ? 'border-primary bg-primary text-primary-foreground'
                                 : 'border-input bg-background',
                             )}
                           >
@@ -480,7 +480,7 @@ export function QuickDraft({
             void handleSubmit();
           }}
         >
-          <InputGroup className="rounded-2xl bg-background">
+          <InputGroup className="bg-background">
             {totalAttached > 0 && (
               <InputGroupAddon
                 align="block-start"
@@ -561,7 +561,7 @@ export function QuickDraft({
               )}
 
               <div className="@container flex min-w-0 flex-1 items-center justify-end">
-                <div className="inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-full border border-border/80 bg-muted/75 p-0.5 transition-colors hover:border-input">
+                <div className="inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-lg bg-muted p-0.5">
                   <HarnessSelect
                     triggerId="quick-agent"
                     agent={agent}
@@ -611,7 +611,7 @@ export function QuickDraft({
                 disabled={!canSubmit}
                 aria-label="派发任务"
                 title="派发任务 (Enter / Ctrl+Enter)"
-                className="size-9 shrink-0 rounded-full"
+                className="size-9 shrink-0"
               >
                 {busy ? (
                   <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />

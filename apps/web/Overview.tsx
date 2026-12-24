@@ -354,7 +354,7 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
       <header className="sticky top-0 z-30 border-b border-border/80 bg-background/88 backdrop-blur-md">
         <div className="mx-auto flex max-w-[84rem] items-center gap-2 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
           <div className="flex min-w-0 items-center gap-2.5">
-            <img className="size-7 shrink-0" src="/icon.svg" alt="" />
+            <img className="hidden size-7 shrink-0 min-[360px]:block" src="/icon.svg" alt="" />
             <div className="flex min-w-0 items-center gap-2">
               <span className="truncate text-base font-semibold tracking-tight sm:text-lg">
                 Agent Hub
@@ -369,15 +369,15 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
             variant="secondary"
             role="status"
             className={cn(
-              'h-6 shrink-0 gap-1.5 rounded-full border border-border/80 bg-muted/75 px-2.5 text-xs font-medium text-muted-foreground tabular-nums',
-              connected && onlineCount > 0 && 'border-emerald-600/20 bg-emerald-500/10 text-emerald-800',
+              'h-6 gap-1.5 px-2.5 tabular-nums',
+              !(connected && onlineCount > 0) && 'text-muted-foreground',
             )}
           >
             <span
               aria-hidden="true"
               className={cn(
-                'size-1.5 rounded-full bg-muted-foreground',
-                connected && onlineCount > 0 && 'bg-emerald-600',
+                'size-1.5 rounded-full bg-muted-foreground/50',
+                connected && onlineCount > 0 && 'bg-primary',
               )}
             />
             {!connected ? '已断开' : `${onlineCount}/${devices.length} 在线`}
@@ -397,7 +397,7 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
               variant="outline"
               size="sm"
               aria-label="打开快捷面板"
-              className="h-8 gap-1.5 rounded-xl bg-background px-2.5 text-xs max-[420px]:size-8 max-[420px]:px-0"
+              className="h-8 gap-1.5 text-xs max-[420px]:size-8 max-[420px]:px-0"
               onClick={() => openPanel({ kind: 'palette' })}
             >
               <Zap className="size-3.5 text-accent-foreground" aria-hidden="true" />
@@ -413,7 +413,7 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
               size="sm"
               disabled={refreshingAll}
               aria-label="刷新全部设备与用量"
-              className="h-8 gap-1.5 rounded-xl bg-background px-2.5 text-xs max-[480px]:size-8 max-[480px]:px-0"
+              className="h-8 gap-1.5 text-xs max-[480px]:size-8 max-[480px]:px-0"
               onClick={() => void handleRefreshAll()}
             >
               <RefreshCw
@@ -428,7 +428,7 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
               variant="ghost"
               size="sm"
               aria-label="退出登录"
-              className="h-8 gap-1.5 rounded-xl px-2.5 text-xs text-muted-foreground hover:text-foreground max-[560px]:size-8 max-[560px]:px-0"
+              className="h-8 gap-1.5 text-xs text-muted-foreground max-[560px]:size-8 max-[560px]:px-0"
               onClick={logout}
             >
               <LogOut className="size-3.5" aria-hidden="true" />
@@ -567,7 +567,6 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
                     ? `${offlineCount} 台离线`
                     : '全部在线就绪'
             }
-            accent={connected && onlineCount > 0 ? 'emerald' : 'neutral'}
           />
           <KpiTile
             label="运行中任务"
@@ -577,7 +576,6 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
                 ? `分布在 ${new Set(runningJobs.map((r) => r.device.name)).size} 台设备`
                 : '当前全部空闲'
             }
-            accent={runningJobs.length > 0 ? 'emerald' : 'neutral'}
           />
           <KpiTile
             label="待本人审批"
@@ -591,7 +589,7 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
                     ? `${pendingFileApprovals.length} 项文件写入/编辑待确认`
                     : '需要你的确认'
             }
-            accent={totalPendingApprovals > 0 ? 'amber' : 'neutral'}
+            warning={totalPendingApprovals > 0}
           />
           <KpiTile
             label="近 7 天已上报用量"
@@ -614,7 +612,6 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
                   ? `已计量 ${globalSevenDay.measured}/${globalSevenDay.tasks} 个任务`
                   : '近 7 天无任务记录'
             }
-            accent={globalSevenDay.tokens !== undefined ? 'primary' : 'neutral'}
           />
         </section>
 
@@ -662,7 +659,7 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
           </div>
 
           {!sortedDevices.length ? (
-            <Card className="rounded-2xl border-dashed py-10 text-center">
+            <Card className="py-10 text-center">
               <CardContent className="space-y-1.5">
                 <p className="text-sm font-medium text-foreground">
                   {connected ? '还没有已配对的设备' : '正在连接中继服务…'}
@@ -673,7 +670,7 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
               </CardContent>
             </Card>
           ) : !filteredDevices.length ? (
-            <Card className="rounded-2xl py-8 text-center">
+            <Card className="py-8 text-center">
               <CardContent className="text-sm text-muted-foreground">当前筛选条件下没有设备</CardContent>
             </Card>
           ) : (
@@ -702,7 +699,7 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
         {/* Section 2: 7-Day Token Usage Trend + Running Tasks */}
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
           {/* 7-Day Token Trend */}
-          <Card className="rounded-2xl border border-border/80 bg-background py-0 shadow-2xs ring-0 xl:col-span-7">
+          <Card className="py-0 xl:col-span-7">
             <CardHeader className="gap-2.5 border-b border-border/70 px-4 py-3.5 sm:px-5">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0">
@@ -767,7 +764,7 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
                         aria-hidden="true"
                         className={cn(
                           'size-1.5 rounded-full',
-                          device.online ? 'bg-emerald-500' : 'bg-muted-foreground/50',
+                          device.online ? 'bg-current' : 'bg-current/35',
                         )}
                       />
                       <span className="max-w-28 truncate">{deviceLabel(device)}</span>
@@ -864,12 +861,12 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
                                 'w-full max-w-8 rounded-t-lg transition-all duration-300',
                                 selected
                                   ? 'bg-primary shadow-xs'
-                                  : 'bg-emerald-700/75 group-hover:bg-primary/90',
+                                  : 'bg-primary/55 group-hover:bg-primary/90',
                               )}
                               style={{ height: `${heightPct}%` }}
                             />
                           ) : isRealZero ? (
-                            <div className="h-1 w-6 rounded-full bg-emerald-600" />
+                            <div className="h-1 w-6 rounded-full bg-primary" />
                           ) : isUnmeasured ? (
                             <div
                               className="flex h-10 w-full max-w-8 flex-col items-center justify-center rounded-t-lg border border-dashed border-amber-600/50 bg-amber-500/8 px-0.5"
@@ -892,7 +889,7 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
                           >
                             {label.short}
                             {label.isToday && (
-                              <span aria-label="今天" className="size-1.5 rounded-full bg-emerald-600" />
+                              <span aria-label="今天" className="size-1.5 rounded-full bg-primary" />
                             )}
                           </span>
                           <span className="text-[10px] leading-none text-muted-foreground/80 tabular-nums">
@@ -951,8 +948,8 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
           </Card>
 
           {/* Running Tasks across Fleet */}
-          <Card className="flex flex-col rounded-2xl border border-border/80 bg-background py-0 shadow-2xs ring-0 xl:col-span-5">
-            <CardHeader className="flex-row items-center justify-between border-b border-border/70 px-4 py-3.5 sm:px-5">
+          <Card className="py-0 xl:col-span-5">
+            <CardHeader className="flex items-center justify-between border-b border-border/70 px-4 py-3.5 sm:px-5">
               <CardTitle className="flex items-center gap-2 text-sm font-semibold sm:text-base">
                 <Activity className="size-4 shrink-0 text-accent-foreground" aria-hidden="true" />
                 运行中任务
@@ -976,7 +973,7 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="mt-1 rounded-xl"
+                    className="mt-1"
                     onClick={() => openPanel({ kind: 'palette' })}
                   >
                     <Zap className="size-3.5 text-accent-foreground" aria-hidden="true" />
@@ -1008,7 +1005,7 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
                             mineApproval || job.approval_id
                               ? 'bg-amber-600'
                               : job.state === 'running'
-                                ? 'bg-emerald-600'
+                                ? 'bg-primary'
                                 : 'bg-amber-500',
                           )}
                         />
@@ -1065,8 +1062,8 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
         </div>
 
         {/* Section 3: Recent Tasks */}
-        <Card className="rounded-2xl border border-border/80 bg-background py-0 shadow-2xs ring-0">
-          <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-3.5 sm:px-5">
+        <Card className="py-0">
+          <CardHeader className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-3.5 sm:px-5">
             <div className="flex items-center gap-2">
               <CardTitle className="flex items-center gap-2 text-sm font-semibold sm:text-base">
                 <History className="size-4 shrink-0 text-accent-foreground" aria-hidden="true" />
@@ -1115,10 +1112,10 @@ export function Overview({ connected, refreshDevices, logout }: Props) {
                             aria-hidden="true"
                             className={cn(
                               'size-2 shrink-0 rounded-full bg-muted-foreground/45',
-                              job.state === 'running' && 'bg-emerald-600',
+                              job.state === 'running' && 'bg-primary',
                               (job.approval_id || job.state === 'queued' || job.state === 'stopping') &&
                                 'bg-amber-600',
-                              job.state === 'done' && 'bg-emerald-600/80',
+                              job.state === 'done' && 'bg-muted-foreground',
                               (job.state === 'failed' || job.state === 'interrupted') &&
                                 'bg-destructive',
                             )}
@@ -1230,19 +1227,19 @@ function KpiTile({
   value,
   valueTitle,
   sub,
-  accent,
+  warning,
 }: {
   label: string;
   value: string;
   valueTitle?: string;
   sub: string;
-  accent: 'emerald' | 'amber' | 'primary' | 'neutral';
+  warning?: boolean;
 }) {
   return (
-    <div
+    <Card
       className={cn(
-        'flex min-w-0 flex-col justify-between gap-1.5 rounded-2xl border bg-background px-3.5 py-3 shadow-2xs sm:px-4 sm:py-3.5',
-        accent === 'amber' ? 'border-amber-600/30 bg-amber-50/40' : 'border-border/80',
+        'min-w-0 justify-between gap-1.5 px-3.5 py-3 sm:px-4 sm:py-3.5',
+        warning && 'bg-amber-50/40 ring-amber-600/30',
       )}
     >
       <span className="truncate text-xs font-medium text-muted-foreground">{label}</span>
@@ -1250,19 +1247,13 @@ function KpiTile({
         title={valueTitle}
         className={cn(
           'truncate text-xl font-semibold tracking-tight tabular-nums sm:text-2xl',
-          accent === 'amber'
-            ? 'text-amber-900'
-            : accent === 'emerald'
-              ? 'text-accent-foreground'
-              : accent === 'primary'
-                ? 'text-primary'
-                : 'text-foreground',
+          warning && 'text-amber-900',
         )}
       >
         {value}
       </span>
       <span className="truncate text-[11px] text-muted-foreground">{sub}</span>
-    </div>
+    </Card>
   );
 }
 
@@ -1321,7 +1312,7 @@ function DeviceOverviewCard({
   }, [catalog, quotas]);
 
   return (
-    <Card className="flex flex-col gap-0 rounded-2xl border border-border/80 bg-background py-0 shadow-2xs ring-0">
+    <Card className="gap-0 py-0">
       {/* Card Header */}
       <div className="flex items-start justify-between gap-2 border-b border-border/70 px-4 py-3.5">
         <div className="min-w-0 flex-1 space-y-1">
@@ -1330,7 +1321,7 @@ function DeviceOverviewCard({
               aria-hidden="true"
               className={cn(
                 'size-2 shrink-0 rounded-full',
-                device.online ? 'bg-emerald-600' : 'bg-muted-foreground/45',
+                device.online ? 'bg-primary' : 'bg-muted-foreground/45',
               )}
             />
             <h3 className="truncate text-base font-semibold text-foreground">{label}</h3>
@@ -1343,7 +1334,7 @@ function DeviceOverviewCard({
               variant="secondary"
               className={cn(
                 'h-5 shrink-0 px-1.5 text-[10px]',
-                device.online ? 'bg-emerald-500/12 text-emerald-800' : 'bg-muted text-muted-foreground',
+                !device.online && 'text-muted-foreground',
               )}
             >
               {device.online ? '在线' : '离线'}
@@ -1402,7 +1393,7 @@ function DeviceOverviewCard({
             variant={device.online ? 'default' : 'outline'}
             data-open-device={device.name}
             onClick={onOpenDevice}
-            className="h-8 gap-1 rounded-xl px-2.5 text-xs"
+            className="h-8 gap-1 text-xs"
           >
             进入工作区
             <ArrowUpRight className="size-3.5" aria-hidden="true" />
@@ -1436,7 +1427,7 @@ function DeviceOverviewCard({
                       aria-hidden="true"
                       className={cn(
                         'size-1.5 shrink-0 rounded-full',
-                        mine || job.approval_id ? 'bg-amber-600' : 'bg-emerald-600',
+                        mine || job.approval_id ? 'bg-amber-600' : 'bg-primary',
                       )}
                     />
                     <span className="max-w-40 truncate">{job.title}</span>
@@ -1503,7 +1494,7 @@ function DeviceOverviewCard({
               return (
                 <div
                   key={agentId}
-                  className="flex min-w-0 flex-col gap-2 rounded-xl border border-border/75 bg-sidebar/35 p-2.5"
+                  className="flex min-w-0 flex-col gap-2 rounded-lg border bg-muted/30 p-2.5"
                 >
                   <div className="flex min-w-0 items-center justify-between gap-1.5">
                     <div className="flex min-w-0 items-center gap-1.5">

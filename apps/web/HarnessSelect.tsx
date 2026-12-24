@@ -85,13 +85,13 @@ export function HarnessSelect({ triggerId, agent, agents, catalog, disabled, onC
         <Button
           id={triggerId ?? 'agent'}
           type="button"
-          variant="ghost"
+          variant="outline"
           disabled={disabled || !agents.length}
           data-value={agent}
           aria-label={'选择 Harness，当前为' + name}
           title={name}
           className={cn(
-            'group/agent h-8 min-w-0 shrink-0 gap-1.5 rounded-full bg-background px-2.5 text-[13px] font-medium text-foreground shadow-[0_1px_2px_rgba(19,47,40,0.07)] ring-1 ring-border/70 transition-all hover:bg-background hover:ring-primary/25 aria-expanded:bg-secondary/80 aria-expanded:ring-primary/35',
+            'group/agent min-w-0 text-[13px]',
             '@max-[18rem]:size-8 @max-[18rem]:justify-center @max-[18rem]:px-0 @max-[18rem]:[&>svg]:hidden',
           )}
         >
@@ -110,7 +110,7 @@ export function HarnessSelect({ triggerId, agent, agents, catalog, disabled, onC
         align="start"
         sideOffset={10}
         collisionPadding={10}
-        className="flex max-h-(--radix-popover-content-available-height) w-64 max-w-[calc(100vw-20px)] flex-col gap-0 overflow-hidden rounded-2xl border border-border/90 bg-popover p-0 shadow-[0_14px_38px_-10px_rgba(19,47,40,0.18),0_2px_8px_rgba(19,47,40,0.06)]"
+        className="max-h-(--radix-popover-content-available-height) w-64 max-w-[calc(100vw-20px)] gap-0 overflow-hidden p-0"
       >
         <div className="flex shrink-0 items-center justify-between px-3.5 pt-2.5 pb-2">
           <span className="text-xs font-medium text-muted-foreground">运行环境</span>
@@ -138,7 +138,7 @@ export function HarnessSelect({ triggerId, agent, agents, catalog, disabled, onC
                 onFocus={() => setPreview(id)}
                 onClick={() => choose(id)}
                 className={cn(
-                  'flex h-9 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  'flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
                   selected
                     ? 'bg-secondary/85 font-medium text-foreground'
                     : 'font-normal text-foreground/90 hover:bg-muted/80',
@@ -147,7 +147,7 @@ export function HarnessSelect({ triggerId, agent, agents, catalog, disabled, onC
                 <HarnessIcon agent={id} className="size-4.5" />
                 <span className="min-w-0 flex-1 truncate">{harnessName(id)}</span>
                 {selected && (
-                  <span className="flex size-4.5 shrink-0 items-center justify-center rounded-full bg-primary text-highlight">
+                  <span className="flex size-4.5 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
                     <Check className="size-2.5" strokeWidth={3} aria-hidden="true" />
                   </span>
                 )}

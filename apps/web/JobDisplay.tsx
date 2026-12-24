@@ -178,7 +178,7 @@ export function JobDisplay({
           <EmptyHeader className="w-full max-w-sm">
             <EmptyMedia
               variant="icon"
-              className="mb-2 size-12 bg-highlight text-primary sm:size-14 [@media(max-height:680px)]:hidden"
+              className="mb-2 size-12 sm:size-14 [@media(max-height:680px)]:hidden"
             >
               <Icon className="size-7" aria-hidden="true" />
             </EmptyMedia>

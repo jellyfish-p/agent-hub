@@ -197,16 +197,16 @@ export function ModelPicker(props: Props) {
           data-swarm={swarmActive ? 'true' : 'false'}
           title={summary}
           aria-label={'选择模型和思考强度，' + summary}
-          className="group/model h-8 min-w-0 shrink gap-1.5 rounded-full px-2.5 text-[13px] font-medium text-foreground transition-all hover:bg-background/85 aria-expanded:bg-background aria-expanded:shadow-[0_1px_2px_rgba(19,47,40,0.07)] max-[380px]:gap-1 max-[380px]:px-1.5"
+          className="group/model min-w-0 shrink text-[13px] hover:bg-background aria-expanded:bg-background max-[380px]:gap-1 max-[380px]:px-1.5"
         >
           <ModelLabel className="min-w-0">{name}</ModelLabel>
           {accelerated && (
             <span
               className={cn(
-                'inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full px-1.5 text-[11px] leading-none font-semibold text-primary ring-1 transition-colors',
+                'inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full px-1.5 text-[11px] leading-none font-semibold ring-1 transition-colors',
                 accelerated === 'ultrafast'
-                  ? 'bg-highlight ring-primary/20'
-                  : 'bg-highlight/65 ring-primary/15',
+                  ? 'bg-primary text-primary-foreground ring-primary'
+                  : 'bg-background text-foreground ring-border',
               )}
             >
               <Zap aria-hidden="true" className="size-3 shrink-0 fill-current" />
@@ -222,7 +222,7 @@ export function ModelPicker(props: Props) {
             </span>
           )}
           {persistent ? (
-            <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-primary px-1.5 text-[11px] leading-none font-semibold text-highlight shadow-2xs">
+            <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-primary px-1.5 text-[11px] leading-none font-semibold text-primary-foreground shadow-2xs">
               <InfinityIcon aria-hidden="true" className="size-3.5 shrink-0" />
               <span
                 className={cn(
@@ -255,7 +255,7 @@ export function ModelPicker(props: Props) {
             )
           )}
           {swarmActive && (
-            <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-primary px-1.5 text-[11px] leading-none font-semibold text-highlight shadow-2xs @max-[20rem]:px-1">
+            <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-primary px-1.5 text-[11px] leading-none font-semibold text-primary-foreground shadow-2xs @max-[20rem]:px-1">
               <Network aria-hidden="true" className="size-3 shrink-0" />
               <span className="@max-[20rem]:hidden">Swarm</span>
             </span>
@@ -269,7 +269,7 @@ export function ModelPicker(props: Props) {
         align="end"
         sideOffset={10}
         collisionPadding={10}
-        className="flex max-h-[min(35rem,var(--radix-popover-content-available-height,calc(100dvh-20px)))] w-[22rem] max-w-[calc(100vw-20px)] flex-col gap-0 overflow-hidden rounded-3xl border border-border/90 bg-popover p-0 shadow-[0_14px_38px_-10px_rgba(19,47,40,0.18),0_2px_8px_rgba(19,47,40,0.06)]"
+        className="max-h-[min(35rem,var(--radix-popover-content-available-height,calc(100dvh-20px)))] w-[22rem] max-w-[calc(100vw-20px)] gap-0 overflow-hidden p-0"
       >
         <CommandSheet {...props} />
       </PopoverContent>
@@ -399,7 +399,7 @@ function CommandSheet(props: Props) {
               submitQuery();
             }}
             className={cn(
-              'h-8 rounded-xl border-border/75 bg-muted/50 pl-8 text-xs shadow-none',
+              'h-8 rounded-lg border-border/75 bg-muted/50 pl-8 text-xs shadow-none',
               trimmed ? 'pr-20' : 'pr-3',
             )}
           />
@@ -452,7 +452,7 @@ function CommandSheet(props: Props) {
                 setQuery(model);
                 inputRef.current?.focus();
               }}
-              className="flex w-full items-center gap-2.5 rounded-xl bg-secondary/80 px-2.5 py-2 text-left ring-1 ring-primary/15 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex w-full items-center gap-2.5 rounded-lg bg-secondary/80 px-2.5 py-2 text-left ring-1 ring-primary/15 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span className="min-w-0 flex-1">
                 <span className="flex items-center gap-1.5">
@@ -465,7 +465,7 @@ function CommandSheet(props: Props) {
                 </span>
               </span>
               <PencilLine className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary text-highlight">
+              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
                 <Check className="size-3" strokeWidth={3} aria-hidden="true" />
               </span>
             </button>
@@ -489,7 +489,7 @@ function CommandSheet(props: Props) {
                 data-value={row.id}
                 onClick={() => choose(row.id)}
                 className={cn(
-                  'flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
                   selected
                     ? 'bg-secondary/80 text-foreground ring-1 ring-primary/15'
                     : 'text-foreground hover:bg-muted/75',
@@ -529,7 +529,7 @@ function CommandSheet(props: Props) {
                   <span className="shrink-0 text-[10px] text-muted-foreground/75">固定强度</span>
                 )}
                 {selected && (
-                  <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary text-highlight">
+                  <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
                     <Check className="size-3" strokeWidth={3} aria-hidden="true" />
                   </span>
                 )}
@@ -544,7 +544,7 @@ function CommandSheet(props: Props) {
               aria-selected={false}
               data-value="@@custom@@"
               onClick={() => choose(trimmed)}
-              className="flex w-full items-center gap-2 rounded-xl border border-dashed border-primary/30 bg-secondary/35 px-2.5 py-2 text-left text-xs text-foreground transition-colors hover:bg-secondary/70"
+              className="flex w-full items-center gap-2 rounded-lg border border-dashed border-primary/30 bg-secondary/35 px-2.5 py-2 text-left text-xs text-foreground transition-colors hover:bg-secondary/70"
             >
               <PencilLine className="size-3.5 shrink-0 text-accent-foreground" aria-hidden="true" />
               <span className="min-w-0 flex-1 truncate">
@@ -670,7 +670,7 @@ function EffortDeck({
                 className={cn(
                   'inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-90',
                   persistentActive
-                    ? 'border-primary bg-primary text-highlight shadow-2xs'
+                    ? 'border-primary bg-primary text-primary-foreground shadow-2xs'
                     : 'border-border/85 bg-background text-muted-foreground hover:border-primary/30 hover:bg-secondary/50 hover:text-foreground',
                 )}
               >
@@ -686,7 +686,7 @@ function EffortDeck({
               aria-label="思考强度"
               onKeyDown={(e) => handleOptionKeyDown(e, options, onEffortChange)}
               className={cn(
-                'flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-x-auto rounded-xl bg-background/95 p-0.5 ring-1 ring-border/80 transition-opacity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+                'flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-x-auto rounded-lg bg-background/95 p-0.5 ring-1 ring-border/80 transition-opacity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
                 persistentActive && 'opacity-65 hover:opacity-100 focus-within:opacity-100',
               )}
             >
@@ -713,7 +713,7 @@ function EffortDeck({
                     title={effortName(value)}
                     onClick={() => onEffortChange(value)}
                     className={cn(
-                      'relative flex h-8 min-w-0 shrink-0 flex-col items-center justify-center gap-0.5 rounded-[10px] text-[11px] font-medium whitespace-nowrap transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      'relative flex h-8 min-w-0 shrink-0 flex-col items-center justify-center gap-0.5 rounded-md text-[11px] font-medium whitespace-nowrap transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring',
                       compactLabels ? 'flex-auto px-1' : 'flex-1 px-1.5',
                       selected
                         ? 'bg-primary text-primary-foreground shadow-xs'
@@ -726,7 +726,7 @@ function EffortDeck({
                       className={cn(
                         'h-0.5 rounded-full transition-all',
                         barWidth,
-                        selected ? 'bg-highlight' : remembered ? 'bg-primary/35' : 'bg-border',
+                        selected ? 'bg-primary-foreground' : remembered ? 'bg-primary/35' : 'bg-border',
                       )}
                     />
                   </button>
@@ -762,7 +762,7 @@ function EffortDeck({
             role="group"
             aria-label="生成速度"
             onKeyDown={(e) => handleOptionKeyDown(e, speeds, onSpeedChange)}
-            className="flex min-w-0 items-center gap-0.5 rounded-xl bg-background/95 p-0.5 ring-1 ring-border/80"
+            className="flex min-w-0 items-center gap-0.5 rounded-lg bg-background/95 p-0.5 ring-1 ring-border/80"
           >
             {speeds.map((value) => {
               const active = speed === value;
@@ -775,7 +775,7 @@ function EffortDeck({
                   data-speed-option={value}
                   onClick={() => onSpeedChange(value)}
                   className={cn(
-                    'relative flex h-8 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-[10px] px-1.5 text-[11px] font-medium whitespace-nowrap transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    'relative flex h-8 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-1.5 text-[11px] font-medium whitespace-nowrap transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring',
                     active
                       ? 'bg-primary text-primary-foreground shadow-xs'
                       : 'text-muted-foreground hover:bg-muted/85 hover:text-foreground',
@@ -787,7 +787,7 @@ function EffortDeck({
                         aria-hidden="true"
                         className={cn(
                           'size-2.5 shrink-0',
-                          active ? 'fill-current text-highlight' : 'text-accent-foreground/70',
+                          active ? 'fill-current text-primary-foreground' : 'text-accent-foreground/70',
                         )}
                       />
                     )}
@@ -798,7 +798,11 @@ function EffortDeck({
                     className={cn(
                       'h-0.5 rounded-full transition-all',
                       speedBars[value],
-                      active ? (boosted ? 'bg-highlight' : 'bg-primary-foreground/55') : 'bg-border',
+                      active
+                        ? boosted
+                          ? 'bg-primary-foreground'
+                          : 'bg-primary-foreground/55'
+                        : 'bg-border',
                     )}
                   />
                 </button>
@@ -837,7 +841,7 @@ function EffortDeck({
               className={cn(
                 'inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-semibold transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring',
                 swarmActive
-                  ? 'border-primary bg-primary text-highlight shadow-2xs'
+                  ? 'border-primary bg-primary text-primary-foreground shadow-2xs'
                   : 'border-border/85 bg-background text-muted-foreground hover:border-primary/30 hover:bg-secondary/50 hover:text-foreground',
               )}
             >

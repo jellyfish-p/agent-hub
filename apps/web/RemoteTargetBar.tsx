@@ -290,11 +290,7 @@ function TargetWorkspacePicker({
             <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           </Button>
         </PopoverTrigger>
-        <PopoverContent
-          align="start"
-          sideOffset={6}
-          className="w-[min(23rem,calc(100vw-20px))] rounded-2xl p-3"
-        >
+        <PopoverContent align="start" sideOffset={6} className="w-[min(23rem,calc(100vw-20px))] p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-foreground">
               {targetDevice?.alias || draftTarget} · 目标工作区
@@ -525,7 +521,7 @@ export function RemoteTargetBar({
             variant="outline"
             className={cn(
               'h-5 gap-1 rounded-full px-2 text-[11px]',
-              status === 'valid' && 'border-emerald-600/30 bg-emerald-500/10 text-emerald-800',
+              status === 'valid' && 'bg-secondary text-secondary-foreground',
               (status === 'invalid' || status === 'revoked') &&
                 'border-destructive/30 bg-destructive/10 text-destructive',
               (status === 'offline' || status === 'revoke_unconfirmed') &&
@@ -784,7 +780,7 @@ export function RemoteTargetBar({
                       return (
                         <SelectItem key={device.name} value={device.name} data-value={device.name}>
                           <span className="flex min-w-0 items-center gap-1.5">
-                            <span className="size-1.5 shrink-0 rounded-full bg-emerald-600" />
+                            <span className="size-1.5 shrink-0 rounded-full bg-primary" />
                             <span className="truncate font-medium">{deviceTitle(device)}</span>
                             {caps?.system_user && (
                               <span className="shrink-0 font-mono text-[11px] text-muted-foreground">

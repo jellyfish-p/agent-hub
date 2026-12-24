@@ -798,7 +798,7 @@ export function Workspace({
                         aria-hidden="true"
                         className={cn(
                           'size-2 shrink-0 rounded-full bg-muted-foreground/50',
-                          row.state === 'running' && 'bg-emerald-600',
+                          row.state === 'running' && 'bg-primary',
                           row.approval_id && 'bg-amber-600',
                           (row.state === 'queued' || row.state === 'stopping') && 'bg-amber-600',
                           (row.state === 'failed' || row.state === 'interrupted') && 'bg-destructive',
@@ -912,14 +912,11 @@ export function Workspace({
               id="connection"
               variant="secondary"
               role="status"
-              className={cn(
-                'h-6 shrink-0 gap-1.5 rounded-full border border-border/80 bg-muted/70 px-2.5 text-xs font-medium text-muted-foreground',
-                online && 'border-emerald-600/20 bg-emerald-500/10 text-emerald-800',
-              )}
+              className={cn('h-6 gap-1.5 px-2.5', !online && 'text-muted-foreground')}
             >
               <span
                 aria-hidden="true"
-                className={cn('size-1.5 rounded-full bg-muted-foreground', online && 'bg-emerald-600')}
+                className={cn('size-1.5 rounded-full bg-muted-foreground/50', online && 'bg-primary')}
               />
               {!connected ? '已断开' : online ? '在线' : '离线'}
             </Badge>

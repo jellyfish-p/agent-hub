@@ -41,7 +41,7 @@ export function FleetRail({ onNavigate }: Props) {
           id="quickPalette"
           type="button"
           variant="outline"
-          className="h-9 w-full justify-between rounded-xl border-border/90 bg-background/85 px-2.5 text-left text-xs font-medium text-foreground shadow-2xs hover:bg-background"
+          className="h-9 w-full justify-between text-left text-xs"
           onClick={() => {
             onNavigate?.();
             openPanel({ kind: 'palette' });
@@ -156,7 +156,7 @@ export function FleetRail({ onNavigate }: Props) {
                         aria-hidden="true"
                         className={cn(
                           'size-2 shrink-0 rounded-full bg-muted-foreground/45',
-                          device.online && 'bg-emerald-600',
+                          device.online && 'bg-primary',
                         )}
                       />
                       <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">

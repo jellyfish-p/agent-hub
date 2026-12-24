@@ -64,13 +64,16 @@ export function DeviceName({ devices, selected, connected, choose, rename }: Pro
                   aria-hidden="true"
                   className="hidden size-4 shrink-0 text-muted-foreground min-[420px]:block"
                 />
-                <span className="max-w-[60%] shrink-0 truncate font-medium text-foreground min-[480px]:max-w-44">
+                <span className="max-w-full shrink-0 truncate font-medium text-foreground min-[420px]:max-w-[60%] min-[480px]:max-w-44">
                   {selected.alias || selected.name}
                 </span>
-                <span aria-hidden="true" className="shrink-0 text-xs text-muted-foreground/60">
+                <span
+                  aria-hidden="true"
+                  className="hidden shrink-0 text-xs text-muted-foreground/60 min-[420px]:inline"
+                >
                   ·
                 </span>
-                <span className="min-w-0 truncate text-xs text-muted-foreground">
+                <span className="min-w-0 truncate text-xs text-muted-foreground max-[420px]:sr-only">
                   {system(selected)}
                 </span>
               </span>
@@ -82,7 +85,7 @@ export function DeviceName({ devices, selected, connected, choose, rename }: Pro
           align="start"
           sideOffset={6}
           collisionPadding={10}
-          className="w-[min(22rem,calc(100vw-20px))] rounded-xl border border-border/80 p-1 shadow-lg"
+          className="w-[min(22rem,calc(100vw-20px))] p-1"
         >
           <SelectGroup>
             <SelectLabel className="px-2.5 py-1.5 text-xs font-medium text-muted-foreground">
@@ -101,7 +104,7 @@ export function DeviceName({ devices, selected, connected, choose, rename }: Pro
                       aria-hidden="true"
                       className={cn(
                         'size-1.5 shrink-0 rounded-full bg-muted-foreground/45',
-                        device.online && 'bg-emerald-600',
+                        device.online && 'bg-primary',
                       )}
                     />
                     <span className="truncate">{device.alias || device.name}</span>
