@@ -43,7 +43,7 @@ export function DeviceName({ devices, selected, connected, choose, rename }: Pro
     <div
       role="group"
       aria-label="目标设备"
-      className="inline-flex h-9 min-w-0 max-w-full items-center rounded-lg border border-border bg-background transition-colors sm:max-w-[28rem] sm:shrink-0"
+      className="inline-flex h-8 min-w-0 max-w-full items-center rounded-full border border-border/70 bg-muted/40 transition-colors hover:border-border sm:h-8 sm:max-w-[24rem] sm:shrink-0 sm:rounded-lg sm:bg-transparent sm:border-transparent sm:hover:bg-muted/60"
     >
       <Select value={selected?.name ?? ''} disabled={!devices.length} onValueChange={choose}>
         <SelectTrigger
@@ -51,10 +51,8 @@ export function DeviceName({ devices, selected, connected, choose, rename }: Pro
           aria-label="目标电脑"
           data-value={selected?.name ?? ''}
           className={cn(
-            'h-full min-w-0 flex-1 border-0 bg-transparent px-2.5 py-0 text-left shadow-none hover:bg-muted/70 focus-visible:z-10 data-[size=default]:h-full *:data-[slot=select-value]:flex *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:items-center',
-            selected
-              ? 'rounded-l-[calc(var(--radius-lg)-1px)] rounded-r-none'
-              : 'rounded-[calc(var(--radius-lg)-1px)]',
+            'h-full min-w-0 flex-1 border-0 bg-transparent px-2.5 py-0 text-left text-[13px] shadow-none hover:bg-muted/60 focus-visible:z-10 data-[size=default]:h-full sm:px-2 sm:text-sm *:data-[slot=select-value]:flex *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:items-center',
+            selected ? 'rounded-l-full rounded-r-none sm:rounded-l-lg' : 'rounded-full sm:rounded-lg',
           )}
         >
           <SelectValue placeholder="选择电脑">
@@ -62,14 +60,14 @@ export function DeviceName({ devices, selected, connected, choose, rename }: Pro
               <span className="flex min-w-0 items-center gap-1.5">
                 <Laptop
                   aria-hidden="true"
-                  className="hidden size-4 shrink-0 text-muted-foreground min-[420px]:block"
+                  className="hidden size-3.5 shrink-0 text-muted-foreground min-[480px]:block"
                 />
-                <span className="max-w-full shrink-0 truncate font-medium text-foreground min-[420px]:max-w-[60%] min-[480px]:max-w-44">
+                <span className="max-w-full shrink-0 truncate font-semibold text-foreground min-[420px]:max-w-[60%] min-[480px]:max-w-44">
                   {selected.alias || selected.name}
                 </span>
                 <span
                   aria-hidden="true"
-                  className="hidden shrink-0 text-xs text-muted-foreground/60 min-[420px]:inline"
+                  className="hidden shrink-0 text-xs text-muted-foreground/55 min-[420px]:inline"
                 >
                   ·
                 </span>
@@ -123,7 +121,7 @@ export function DeviceName({ devices, selected, connected, choose, rename }: Pro
       </Select>
       {selected && (
         <>
-          <span aria-hidden="true" className="w-px self-stretch bg-border" />
+          <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border/75" />
           <RenameDevice device={selected} connected={connected} rename={rename} />
         </>
       )}
@@ -181,10 +179,10 @@ function RenameDevice({
               variant="ghost"
               aria-label="重命名设备"
               disabled={!connected}
-              className="h-full shrink-0 gap-1 rounded-l-none rounded-r-[calc(var(--radius-lg)-1px)] px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:z-10 max-sm:w-9 max-sm:px-0"
+              className="h-full w-7 shrink-0 rounded-l-none rounded-r-full px-0 text-xs font-medium text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:z-10 sm:w-7 sm:rounded-r-lg"
             >
               <Pencil className="size-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">重命名</span>
+              <span className="sr-only">重命名</span>
             </Button>
           </AlertDialogTrigger>
         </TooltipTrigger>

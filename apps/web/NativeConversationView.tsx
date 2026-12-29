@@ -151,11 +151,11 @@ export function NativeConversationView({
 
   return (
     <>
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
         <h2
           id="jobTitle"
           data-native-title="true"
-          className="line-clamp-2 min-w-0 flex-1 text-base font-semibold wrap-anywhere sm:text-xl"
+          className="line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold tracking-tight wrap-anywhere sm:text-lg"
           title={conversation.title || conversation.id}
         >
           {conversation.title || conversation.id}
@@ -169,20 +169,21 @@ export function NativeConversationView({
           title="刷新原生会话"
           disabled={!available || loading}
           onClick={() => setReloadTick((n) => n + 1)}
-          className="size-8 shrink-0 sm:size-9"
+          className="size-8 shrink-0 rounded-full sm:rounded-lg"
         >
           <RefreshCw
-            className={cn('size-4', loading && 'motion-safe:animate-spin')}
+            className={cn('size-3.5', loading && 'motion-safe:animate-spin')}
             aria-hidden="true"
           />
         </Button>
         <Button
           id="fresh"
+          size="sm"
           variant="outline"
           onClick={fresh}
-          className="h-8 shrink-0 px-2.5 text-xs sm:h-9 sm:px-3 sm:text-sm"
+          className="h-8 shrink-0 rounded-full px-2.5 text-xs sm:rounded-lg sm:px-3"
         >
-          <Plus aria-hidden="true" />
+          <Plus className="size-3.5" aria-hidden="true" />
           新任务
         </Button>
       </div>
@@ -193,7 +194,7 @@ export function NativeConversationView({
         data-native-id={id}
         className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-4 wrap-anywhere text-muted-foreground sm:gap-x-2 sm:gap-y-1 sm:text-xs"
       >
-        <Badge variant="secondary" className="h-5 gap-1 px-1.5 text-[11px] sm:h-auto sm:px-2 sm:text-xs">
+        <Badge variant="secondary" className="h-5 gap-1 rounded-full px-2 text-[11px]">
           <HarnessIcon agent={source} className="size-3.5" />
           <span>原生会话 · {harnessName(source)}</span>
         </Badge>
@@ -206,7 +207,7 @@ export function NativeConversationView({
           variant="ghost"
           title={id}
           aria-label="复制原生会话 ID"
-          className="h-5 px-1.5 text-[11px] sm:h-6 sm:px-2 sm:text-xs"
+          className="h-5 rounded-full px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
           onClick={() =>
             navigator.clipboard
               .writeText(id)
@@ -214,7 +215,7 @@ export function NativeConversationView({
               .catch((e) => toast(message(e)))
           }
         >
-          <Copy aria-hidden="true" />
+          <Copy className="size-3" aria-hidden="true" />
           复制 ID
         </Button>
         {conversation.turns != null && conversation.turns > 0 && <span>{conversation.turns} 轮</span>}
@@ -234,7 +235,7 @@ export function NativeConversationView({
           </span>
         )}
         {(displayModel || displayEffort) && (
-          <span className="basis-full truncate text-primary sm:basis-auto">
+          <span className="basis-full truncate text-foreground/80 sm:basis-auto">
             {[displayModel && '模型 ' + displayModel, displayEffort && '思考强度 ' + displayEffort]
               .filter(Boolean)
               .join(' · ')}
@@ -249,7 +250,7 @@ export function NativeConversationView({
           aria-label="原生会话历史消息"
           tabIndex={0}
           onScroll={(event) => setShowTail(!atEnd(event.currentTarget))}
-          className="absolute inset-0 flex flex-col gap-1.5 overflow-y-auto overflow-x-hidden overscroll-contain rounded-2xl border border-border/75 bg-sidebar/30 p-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:gap-2.5 sm:p-4"
+          className="absolute inset-0 flex flex-col gap-2 overflow-y-auto overflow-x-hidden overscroll-contain rounded-2xl border border-border/60 bg-muted/20 p-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:gap-3 sm:p-4"
         >
           {cursor && (
             <div className="flex justify-center pb-1">
@@ -323,7 +324,7 @@ export function NativeConversationView({
           type="button"
           size="sm"
           variant="outline"
-          className="absolute bottom-2 left-1/2 -translate-x-1/2 shadow-md"
+          className="absolute bottom-2.5 left-1/2 h-8 -translate-x-1/2 rounded-full bg-background/95 px-3 text-xs shadow-md backdrop-blur-sm"
           hidden={!showTail}
           onClick={() => {
             if (scrollerRef.current) scrollerRef.current.scrollTop = scrollerRef.current.scrollHeight;
@@ -331,7 +332,7 @@ export function NativeConversationView({
           }}
         >
           回到最新
-          <ArrowDown aria-hidden="true" />
+          <ArrowDown className="size-3.5" aria-hidden="true" />
         </Button>
       </div>
     </>

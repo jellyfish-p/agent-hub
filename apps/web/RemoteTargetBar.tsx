@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   ShieldOff,
   SlidersHorizontal,
+  SquareTerminal,
   Unlink2,
   UserRound,
 } from 'lucide-react';
@@ -534,6 +535,17 @@ export function RemoteTargetBar({
             {bindingStatusLabel(status)}
           </Badge>
 
+          {liveBinding.control_mode === 'workspace' && liveBinding.workspace_exec === true && (
+            <Badge
+              data-workspace-exec-badge="true"
+              variant="outline"
+              className="h-5 gap-1 rounded-full border-border/80 bg-background/80 px-2 text-[11px] font-normal text-foreground"
+            >
+              <SquareTerminal className="size-3 shrink-0 text-accent-foreground" aria-hidden="true" />
+              <span>工作区命令</span>
+            </Badge>
+          )}
+
           {supportsNativeDev && (
             <Badge
               data-native-dev-badge={nativeDevActive ? 'true' : 'false'}
@@ -728,7 +740,7 @@ export function RemoteTargetBar({
     <section
       id="remoteControlConfig"
       aria-label="跨设备控制设置"
-      className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border/85 bg-sidebar/55 px-3 py-2.5 text-xs"
+      className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border/70 bg-muted/30 px-3 py-2 text-xs"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
@@ -1042,6 +1054,22 @@ export function RemoteTargetBar({
           Hub 直接执行命令请在「高级设置」选用跨目录访问。
         </p>
       )}
+
+      {targetSelected &&
+        showScopeChoice &&
+        draft.scope === 'workspace' &&
+        targetCaps?.workspace_exec === true && (
+          <p
+            data-workspace-exec-enabled="true"
+            className="flex items-center gap-1.5 text-[11px] text-muted-foreground"
+          >
+            <SquareTerminal className="size-3.5 shrink-0 text-accent-foreground" aria-hidden="true" />
+            <span>
+              目标机已开启工作区命令：Hub 直接读写、删除、移动与工作区命令（含交互输入）均按「
+              {controlModeLabel(currentMode)}」执行。
+            </span>
+          </p>
+        )}
 
       {targetSelected && advancedOpen && (
         <div

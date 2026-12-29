@@ -9,6 +9,14 @@ import { Operations, type Fields } from '../../packages/storage/operations.js';
 import type { Profile } from '../../packages/transport/profile.js';
 import { Reviews } from './review.js';
 
+export function permitsCommand(binding: Binding) {
+  return (
+    binding.control_mode === 'full' ||
+    binding.control_mode === 'yolo' ||
+    (binding.control_mode === 'workspace' && binding.workspace_exec === true)
+  );
+}
+
 export function boundPermission(binding: Binding, review: boolean, previous?: string) {
   if (review || previous === 'read-only' || binding.control_mode === 'read-only') return 'read-only';
   if (binding.control_mode === 'yolo') return 'full';
@@ -64,6 +72,7 @@ export class Bindings {
       const prefs = load(this.config);
       if (
         prefs.remote_control !== true ||
+        (prefs.workspace_exec !== undefined && typeof prefs.workspace_exec !== 'boolean') ||
         (prefs.allow_yolo !== undefined && typeof prefs.allow_yolo !== 'boolean')
       )
         return caps;
@@ -72,6 +81,7 @@ export class Bindings {
       return {
         ...caps,
         enabled: true,
+        workspace_exec: prefs.workspace_exec === true,
         workspace_roots: roots.map(rootPath),
         allow_yolo: prefs.allow_yolo === true,
         review_v1: this.reviews.service,
@@ -80,8 +90,7 @@ export class Bindings {
       return caps;
     }
   }
-  private verify(binding: Binding) {
-    const caps = this.capabilities();
+  private verify(binding: Binding, caps = this.capabilities()) {
     check(
       caps.enabled && caps.system_user === binding.system_user && binding.target === this.cfg.name,
       'Remote control unavailable',
@@ -89,6 +98,8 @@ export class Bindings {
     check(binding.expires_at > now(), 'Binding expired');
     const cwd = rootPath(binding.workspace);
     check(cwd === binding.workspace, 'Workspace changed');
+    if (binding.workspace_exec === true)
+      check(caps.workspace_exec === true, 'Workspace execution disabled');
     if (binding.control_mode === 'yolo') check(caps.allow_yolo, 'YOLO disabled');
     else if (binding.control_mode !== 'full')
       check(
@@ -122,12 +133,14 @@ export class Bindings {
         (['read-only', 'yolo'].includes(control_mode) && reviewer === 'none'),
       'Invalid permissions',
     );
+    const caps = this.capabilities();
     const binding: Binding = {
       binding_id: id(),
       target: this.cfg.name,
       orchestrator,
       workspace,
       control_mode,
+      ...(control_mode === 'workspace' && { workspace_exec: caps.workspace_exec === true }),
       reviewer,
       ...((control_mode === 'workspace' || control_mode === 'full') && {
         allow_native_dev: args.allow_native_dev === true,
@@ -137,7 +150,7 @@ export class Bindings {
       expires_at: now() + 7 * 86400,
       ...(reviewer === 'server' && { fingerprint: args.fingerprint }),
     };
-    this.verify(binding);
+    this.verify(binding, caps);
     this.operations.db
       .prepare('INSERT INTO bindings (id,relay,peer,body) VALUES (?,?,?,?)')
       .run(binding.binding_id, this.relay, sha(this.cfg.peers[orchestrator]), JSON.stringify(binding));

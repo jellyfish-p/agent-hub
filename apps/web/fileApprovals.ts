@@ -28,6 +28,12 @@ export function fileApprovalActionLabel(action: string) {
       return '写入文件';
     case 'remote.edit':
       return '编辑文件';
+    case 'remote.delete':
+      return '删除文件';
+    case 'remote.move':
+      return '移动 / 重命名';
+    case 'job.input':
+      return '发送进程输入';
     default:
       return action;
   }

@@ -60,9 +60,11 @@ import { cn } from '@/lib/utils';
 import {
   Bot,
   FileBox,
-  History,
   LayoutGrid,
   LogOut,
+  PanelLeft,
+  PanelRight,
+  Plus,
   UserRound,
   RefreshCw,
   Search,
@@ -76,7 +78,6 @@ const tabs = [
 ] as const;
 const wideScreen = window.matchMedia('(min-width: 900px)');
 const panelScreen = window.matchMedia('(min-width: 1120px)');
-const smScreen = window.matchMedia('(min-width: 640px)');
 
 type JobListCursor = { id: string; started: number };
 type JobListPage = { items: Job[]; more: boolean; cursor?: JobListCursor };
@@ -155,7 +156,6 @@ export function Workspace({
   const [drawer, setDrawer] = useState(false);
   const [wide, setWide] = useState(wideScreen.matches);
   const [panelWide, setPanelWide] = useState(panelScreen.matches);
-  const [sm, setSm] = useState(smScreen.matches);
   const [controlDrawer, setControlDrawer] = useState(false);
   const [panelCollapsed, setPanelCollapsed] = useState(false);
   const [panelTab, setPanelTab] = useState<ControlPanelTab>('jobs');
@@ -173,14 +173,11 @@ export function Workspace({
       setPanelWide(panelScreen.matches);
       if (panelScreen.matches) setControlDrawer(false);
     };
-    const resizeSm = () => setSm(smScreen.matches);
     wideScreen.addEventListener('change', resize);
     panelScreen.addEventListener('change', resizePanel);
-    smScreen.addEventListener('change', resizeSm);
     return () => {
       wideScreen.removeEventListener('change', resize);
       panelScreen.removeEventListener('change', resizePanel);
-      smScreen.removeEventListener('change', resizeSm);
     };
   }, []);
 
@@ -674,22 +671,37 @@ export function Workspace({
       aria-label={historyName}
       className="flex h-full min-h-0 flex-col bg-sidebar text-sidebar-foreground"
     >
-      <div className="flex h-14 shrink-0 items-center gap-2.5 px-4 text-lg font-semibold tracking-tight">
+      <div
+        className={cn('flex h-12 shrink-0 items-center justify-between gap-2 px-3.5', !wide && 'pr-12')}
+      >
         <button
           type="button"
           onClick={() => {
             setDrawer(false);
             fleet.showOverview();
           }}
-          className="flex min-w-0 items-center gap-2.5 rounded-lg py-1 text-left transition-opacity outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-w-0 items-center gap-2 rounded-lg py-1 text-left text-[15px] font-semibold tracking-tight transition-opacity outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
           title="返回跨设备总览"
         >
-          <img className="size-7" src="/icon.svg" alt="" />
-          Agent Hub
+          <img className="size-6" src="/icon.svg" alt="" />
+          <span className="truncate">Agent Hub</span>
         </button>
+        {!terminal && hasActiveThread && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="size-7 rounded-lg text-muted-foreground hover:bg-background/80 hover:text-foreground"
+            aria-label="新建任务"
+            title="新建任务"
+            onClick={() => select()}
+          >
+            <Plus className="size-4" aria-hidden="true" />
+          </Button>
+        )}
       </div>
       <FleetRail onNavigate={() => setDrawer(false)} />
-      <Separator />
+      <Separator className="bg-border/70" />
       {hasWorkspaceHistory && !terminal ? (
         <ConversationRail
           key={activeWorkspace}
@@ -714,35 +726,36 @@ export function Workspace({
         />
       ) : (
         <>
-          <div className="flex items-center justify-between px-4 pt-2 pb-1">
-            <h2 className="text-sm font-medium">{historyName}</h2>
+          <div className="flex items-center justify-between px-3.5 pt-2.5 pb-1">
+            <h2 className="text-xs font-medium text-muted-foreground">{historyName}</h2>
             <Button
               id="refresh"
-              size="sm"
+              size="xs"
               variant="ghost"
-              className="text-muted-foreground"
+              className="h-6 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
               aria-label="刷新设备和历史"
               onClick={() => refreshAll().catch((e) => toast(message(e)))}
             >
-              <RefreshCw />
+              <RefreshCw className="size-3" />
               刷新
             </Button>
           </div>
           <form
             id="lookup"
-            className="px-3 pb-3"
+            className="px-3 pb-2"
             onSubmit={(e) => {
               e.preventDefault();
               void find();
             }}
           >
-            <InputGroup className="h-10 bg-background/80">
+            <InputGroup className="h-8 rounded-lg border-border/70 bg-background/80">
               <InputGroupInput
                 id="jobID"
                 aria-label={terminal ? '窗口 ID' : '任务 ID'}
                 placeholder={terminal ? '输入窗口 ID 或前几位' : '粘贴完整任务 ID'}
                 maxLength={32}
                 required
+                className="text-xs"
                 value={lookup}
                 onChange={(e) => setLookup(e.target.value)}
               />
@@ -750,7 +763,7 @@ export function Workspace({
                 <InputGroupButton
                   type="submit"
                   aria-label={terminal ? '查找窗口' : '查找任务'}
-                  size="icon-sm"
+                  size="icon-xs"
                   disabled={!available}
                 >
                   <Search />
@@ -762,9 +775,9 @@ export function Workspace({
             id="history"
             className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block"
           >
-            <div className="flex flex-col gap-1.5 px-3 py-1">
+            <div className="flex flex-col gap-0.5 px-2.5 py-1">
               {!history.length && (
-                <p className="py-8 text-center text-sm text-muted-foreground">
+                <p className="py-8 text-center text-xs text-muted-foreground">
                   {terminal ? '还没有终端窗口' : '还没有任务'}
                 </p>
               )}
@@ -777,27 +790,27 @@ export function Workspace({
                     key={row.id}
                     data-id={row.id}
                     aria-current={currentJob?.id === row.id ? 'true' : undefined}
-                    className="h-auto w-full flex-col items-start gap-1.5 rounded-xl p-3 text-left aria-current:bg-background aria-current:shadow-xs"
+                    className="h-auto w-full flex-col items-start gap-1 rounded-lg px-2.5 py-2 text-left hover:bg-background/60 aria-current:bg-background aria-current:shadow-2xs aria-current:ring-1 aria-current:ring-border/60"
                     onClick={() => select(row)}
                   >
-                    <span className="flex w-full items-center gap-2 font-semibold">
+                    <span className="flex w-full items-center gap-1.5 text-[13px] font-medium">
                       {(row.interactive || isCommand) && (
                         <SquareTerminal className="size-3.5 shrink-0 text-muted-foreground" />
                       )}
-                      <span className={cn('truncate', isCommand && 'font-mono text-[13px]')}>
+                      <span className={cn('truncate', isCommand && 'font-mono text-xs')}>
                         {row.title}
                       </span>
                       {row.interactive && (
-                        <code className="ml-auto text-[11px] font-normal text-muted-foreground">
+                        <code className="ml-auto text-[10px] font-normal text-muted-foreground">
                           {row.id.slice(0, 7)}
                         </code>
                       )}
                     </span>
-                    <span className="flex w-full items-center gap-1.5 text-xs text-muted-foreground">
+                    <span className="flex w-full items-center gap-1.5 text-[11px] text-muted-foreground">
                       <span
                         aria-hidden="true"
                         className={cn(
-                          'size-2 shrink-0 rounded-full bg-muted-foreground/50',
+                          'size-1.5 shrink-0 rounded-full bg-muted-foreground/50',
                           row.state === 'running' && 'bg-primary',
                           row.approval_id && 'bg-amber-600',
                           (row.state === 'queued' || row.state === 'stopping') && 'bg-amber-600',
@@ -812,14 +825,14 @@ export function Workspace({
                             (row.approval_id ? '等待审批' : labels[row.state])}
                       </span>
                       {row.interactive ? (
-                        <span className="ml-auto">{shellTime(row)}</span>
+                        <span className="ml-auto tabular-nums">{shellTime(row)}</span>
                       ) : (
-                        <code className="ml-auto text-[11px]">{row.id.slice(0, 7)}</code>
+                        <code className="ml-auto text-[10px]">{row.id.slice(0, 7)}</code>
                       )}
                     </span>
                     {row.kind === 'agent' && (
                       <ModelLabel
-                        className="w-full text-left text-xs text-accent-foreground"
+                        className="w-full text-left text-[11px] text-muted-foreground"
                         title={settingsText(row)}
                       >
                         {settingsText(row, true)}
@@ -832,43 +845,157 @@ export function Workspace({
           </ScrollArea>
         </>
       )}
-      <Separator />
-      <div className="flex items-center justify-between gap-2 p-3 pb-[max(.75rem,env(safe-area-inset-bottom))]">
-        <span id="identity" className="flex min-w-0 items-center gap-2 pl-2 text-sm">
-          <UserRound className="size-4 shrink-0 text-muted-foreground" />
-          <span className="truncate" title={remote.cfg.name}>
+      <Separator className="bg-border/70" />
+      <div className="flex items-center justify-between gap-2 px-3 py-2 pb-[max(.5rem,env(safe-area-inset-bottom))]">
+        <span
+          id="identity"
+          className="flex min-w-0 items-center gap-2 pl-1 text-xs text-muted-foreground"
+        >
+          <UserRound className="size-3.5 shrink-0" />
+          <span className="truncate font-medium text-foreground/85" title={remote.cfg.name}>
             账号 · {remote.cfg.name}
           </span>
         </span>
-        <Button id="logout" variant="ghost" size="sm" onClick={logout}>
-          <LogOut />
+        <Button
+          id="logout"
+          variant="ghost"
+          size="xs"
+          className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+          onClick={logout}
+        >
+          <LogOut className="size-3.5" />
           退出登录
         </Button>
       </div>
     </aside>
   );
 
+  const connectionBadge = (
+    <Badge
+      id="connection"
+      variant="secondary"
+      role="status"
+      className={cn(
+        'h-6 shrink-0 gap-1.5 rounded-full bg-muted/70 px-2 text-[11px] font-medium',
+        !online && 'text-muted-foreground',
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className={cn('size-1.5 rounded-full bg-muted-foreground/45', online && 'bg-emerald-600')}
+      />
+      {!connected ? '已断开' : online ? '在线' : '离线'}
+    </Badge>
+  );
+
+  const workspacePicker = (
+    <WorkspacePicker
+      session={session}
+      enabled={hasWorkspaceHistory}
+      defaultProject={defaultProject}
+      activeWorkspace={activeWorkspace}
+      onSelectWorkspace={handleSelectWorkspace}
+    />
+  );
+
   return (
-    <main id="work" className="flex h-dvh overflow-hidden">
-      {wide && <div className="w-64 shrink-0 border-r xl:w-70">{rail}</div>}
+    <main id="work" className="flex h-dvh overflow-hidden bg-background">
+      {wide && <div className="w-64 shrink-0 border-r border-border/75 xl:w-[17rem]">{rail}</div>}
       <Tabs
         value={tab}
         onValueChange={(next) => switchTab(next as Tab)}
         className="min-w-0 flex-1 gap-0"
       >
-        <header className="shrink-0 border-b">
-          <div className="flex items-center gap-2 px-3 py-3 sm:gap-3 sm:px-7 sm:py-4">
-            {!wide && (
+        {wide ? (
+          /* Wide desktop layout: Codex / Claude Code App single unified top bar */
+          <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border/75 bg-background/95 px-4 backdrop-blur-sm xl:px-5">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              <Button
+                id="showOverview"
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label="返回总览"
+                title="返回总览"
+                className="h-8 shrink-0 gap-1.5 rounded-lg px-2 text-xs font-medium text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+                onClick={() => fleet.showOverview()}
+              >
+                <LayoutGrid className="size-3.5" aria-hidden="true" />
+                <span>总览</span>
+              </Button>
+              <span aria-hidden="true" className="select-none text-xs text-border">
+                /
+              </span>
+              <DeviceName
+                devices={devices}
+                selected={selected}
+                connected={connected}
+                choose={choose}
+                rename={async (alias) => {
+                  await remote.request('device.rename', { to: target, alias });
+                  refreshDevices();
+                }}
+              />
+              {connectionBadge}
+              {workspacePicker}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              <TabsList
+                variant="default"
+                aria-label="工作区"
+                className="h-8 rounded-lg bg-muted/70 p-0.5"
+              >
+                {tabs.map(([key, name, Icon]) => (
+                  <TabsTrigger
+                    key={key}
+                    value={key}
+                    data-tab={key}
+                    className="h-7 gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground data-active:bg-background data-active:text-foreground data-active:shadow-2xs"
+                  >
+                    <Icon className="size-3.5" />
+                    {name}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+              {remoteSnapshot && tab === 'agent' && panelWide && panelCollapsed && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={cn(
+                    'h-8 gap-1.5 rounded-lg px-2.5 text-xs',
+                    panelCounts.pendingApprovals > 0 &&
+                      'border-amber-600/40 bg-amber-500/12 text-amber-900 hover:bg-amber-500/20',
+                  )}
+                  onClick={() => setPanelCollapsed(false)}
+                >
+                  <PanelRight className="size-3.5" aria-hidden="true" />
+                  <span>联动</span>
+                  {panelCounts.pendingApprovals > 0 && (
+                    <span className="rounded-full bg-amber-600 px-1.5 py-0.25 text-[10px] font-semibold text-white tabular-nums">
+                      {panelCounts.pendingApprovals}
+                    </span>
+                  )}
+                </Button>
+              )}
+            </div>
+          </header>
+        ) : (
+          /* Narrow / Mobile layout: ChatGPT Mobile Remote Control slim header + pill switcher */
+          <header className="shrink-0 border-b border-border/70 bg-background/95 backdrop-blur-md">
+            <div className="flex h-12 items-center gap-1.5 px-2.5 sm:px-4">
               <Sheet open={drawer} onOpenChange={setDrawer}>
                 <SheetTrigger asChild>
                   <Button
                     id="historyButton"
-                    variant="outline"
+                    variant="ghost"
+                    size="icon"
                     aria-label={hasApproval ? `${historyName}（有待审批任务）` : historyName}
-                    className="relative h-9 max-[420px]:w-9 max-[420px]:px-0"
+                    className="relative size-9 shrink-0 rounded-full text-foreground/80 hover:bg-muted/70"
                   >
-                    <History />
-                    <span className="max-[420px]:sr-only">历史</span>
+                    <PanelLeft className="size-4.5" aria-hidden="true" />
+                    <span className="sr-only">历史</span>
                     {hasApproval && (
                       <span
                         aria-hidden="true"
@@ -877,7 +1004,7 @@ export function Workspace({
                     )}
                   </Button>
                 </SheetTrigger>
-                <SheetContent side="left" className="gap-0 data-[side=left]:w-[min(90vw,20rem)]">
+                <SheetContent side="left" className="gap-0 p-0 data-[side=left]:w-[min(88vw,20rem)]">
                   <SheetTitle className="sr-only">{historyName}</SheetTitle>
                   <SheetDescription className="sr-only">
                     {terminal ? '查看历史窗口或连接运行中的终端' : '查找或选择要继续查看的任务'}
@@ -885,80 +1012,72 @@ export function Workspace({
                   {rail}
                 </SheetContent>
               </Sheet>
-            )}
-            <Button
-              id="showOverview"
-              type="button"
-              variant="outline"
-              aria-label="返回总览"
-              title="返回总览"
-              className="h-9 shrink-0 gap-1.5 px-2.5 max-[460px]:w-9 max-[460px]:px-0"
-              onClick={() => fleet.showOverview()}
-            >
-              <LayoutGrid className="size-4" aria-hidden="true" />
-              <span className="max-[460px]:sr-only">总览</span>
-            </Button>
-            <DeviceName
-              devices={devices}
-              selected={selected}
-              connected={connected}
-              choose={choose}
-              rename={async (alias) => {
-                await remote.request('device.rename', { to: target, alias });
-                refreshDevices();
-              }}
-            />
-            <Badge
-              id="connection"
-              variant="secondary"
-              role="status"
-              className={cn('h-6 gap-1.5 px-2.5', !online && 'text-muted-foreground')}
-            >
-              <span
-                aria-hidden="true"
-                className={cn('size-1.5 rounded-full bg-muted-foreground/50', online && 'bg-primary')}
-              />
-              {!connected ? '已断开' : online ? '在线' : '离线'}
-            </Badge>
-            {sm && (
-              <WorkspacePicker
-                session={session}
-                enabled={hasWorkspaceHistory}
-                defaultProject={defaultProject}
-                activeWorkspace={activeWorkspace}
-                onSelectWorkspace={handleSelectWorkspace}
-              />
-            )}
-          </div>
-          {!sm && hasWorkspaceHistory && available && defaultProject && (
-            <div className="px-3 pb-2">
-              <WorkspacePicker
-                session={session}
-                enabled={hasWorkspaceHistory}
-                defaultProject={defaultProject}
-                activeWorkspace={activeWorkspace}
-                onSelectWorkspace={handleSelectWorkspace}
-              />
-            </div>
-          )}
-          <TabsList
-            variant="line"
-            aria-label="工作区"
-            className="flex w-full px-3 group-data-horizontal/tabs:h-11 sm:w-fit sm:gap-4 sm:px-7"
-          >
-            {tabs.map(([key, name, Icon]) => (
-              <TabsTrigger
-                key={key}
-                value={key}
-                data-tab={key}
-                className="px-2 font-semibold data-active:text-accent-foreground after:bg-accent-foreground group-data-horizontal/tabs:after:-bottom-1"
+
+              <div className="flex min-w-0 flex-1 items-center justify-center gap-1.5">
+                <DeviceName
+                  devices={devices}
+                  selected={selected}
+                  connected={connected}
+                  choose={choose}
+                  rename={async (alias) => {
+                    await remote.request('device.rename', { to: target, alias });
+                    refreshDevices();
+                  }}
+                />
+                {connectionBadge}
+              </div>
+
+              <Button
+                id="showOverview"
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="返回总览"
+                title="返回总览"
+                className="size-9 shrink-0 rounded-full text-foreground/80 hover:bg-muted/70"
+                onClick={() => fleet.showOverview()}
               >
-                <Icon />
-                {name}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </header>
+                <LayoutGrid className="size-4.5" aria-hidden="true" />
+                <span className="sr-only">总览</span>
+              </Button>
+            </div>
+
+            <div className="flex h-10 items-center justify-between gap-2 px-2.5 pb-1.5 sm:px-4">
+              <TabsList
+                variant="default"
+                aria-label="工作区"
+                className={cn(
+                  'h-8 shrink-0 rounded-full bg-muted/75 p-0.5',
+                  !(hasWorkspaceHistory && available && defaultProject) &&
+                    'mx-auto w-full max-w-xs sm:mx-0 sm:w-fit',
+                )}
+              >
+                {tabs.map(([key, name, Icon]) => (
+                  <TabsTrigger
+                    key={key}
+                    value={key}
+                    data-tab={key}
+                    className="h-7 gap-1 rounded-full px-2.5 text-xs font-medium text-muted-foreground data-active:bg-background data-active:text-foreground data-active:shadow-2xs min-[400px]:px-3"
+                  >
+                    <Icon className="hidden size-3.5 min-[400px]:block" />
+                    {name}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+              {available && defaultProject && (
+                <div
+                  className={cn(
+                    'min-w-0 flex-1 justify-end',
+                    hasWorkspaceHistory ? 'flex' : 'hidden sm:flex',
+                  )}
+                >
+                  {workspacePicker}
+                </div>
+              )}
+            </div>
+          </header>
+        )}
+
         <div className="body min-h-0 flex-1 overflow-auto overscroll-contain">
           {resolving ? (
             <div role="status" className="grid h-full place-items-center text-sm text-muted-foreground">
@@ -982,10 +1101,15 @@ export function Workspace({
                   <section
                     id="jobsView"
                     className={cn(
-                      'mx-auto flex min-w-0 w-full max-w-5xl flex-col',
+                      'mx-auto flex min-w-0 w-full flex-col',
+                      wide ? 'max-w-3xl xl:max-w-[52rem]' : 'max-w-2xl',
                       hasActiveThread
-                        ? 'gap-1.5 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:gap-2 sm:px-8 sm:pt-3.5 sm:pb-3.5'
-                        : 'gap-2 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:gap-3 sm:px-8 sm:pt-6 sm:pb-6',
+                        ? wide
+                          ? 'gap-2 px-6 pt-3.5 pb-4'
+                          : 'gap-1.5 px-2.5 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-5'
+                        : wide
+                          ? 'justify-center gap-5 px-8 py-10'
+                          : 'gap-2 px-2.5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5',
                     )}
                   >
                     {!job && hasWorkspaceHistory && nativeConv ? (
@@ -1004,6 +1128,7 @@ export function Workspace({
                         job={job}
                         displayName={displayName}
                         tab={tab}
+                        wide={wide}
                         hasWorkspaceHistory={hasWorkspaceHistory}
                         workspace={activeWorkspace}
                         defaultProject={defaultProject}
@@ -1025,6 +1150,7 @@ export function Workspace({
                         }
                         session={session}
                         hidden={tab !== 'agent'}
+                        wide={wide}
                         catalog={catalog}
                         job={job}
                         hasWorkspaceHistory={hasWorkspaceHistory}
@@ -1064,7 +1190,7 @@ export function Workspace({
                 </div>
 
                 {showDesktopControlPanel && job?.remote_target && (
-                  <div className="h-full w-[24rem] shrink-0 border-l xl:w-[27rem]">
+                  <div className="h-full w-[24rem] shrink-0 border-l border-border/75 bg-sidebar/30 xl:w-[27rem]">
                     <ControlPanel
                       key={job.id}
                       session={session}

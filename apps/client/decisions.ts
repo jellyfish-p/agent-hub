@@ -6,6 +6,7 @@ import type { Fields, Operation } from '../../packages/storage/operations.js';
 import { type Bindings, permitsBoundAgent } from './bindings.js';
 
 type Owner = { job_id?: string; turn_id?: string; request_id?: string; operation?: Operation };
+type Commit = () => Fields | Promise<Fields>;
 type Pending = Owner & {
   id: string;
   binding_id: string;
@@ -14,7 +15,7 @@ type Pending = Owner & {
   expires_at: number;
   state: 'pending' | 'reviewing' | 'allow';
   text: string;
-  commit?: () => Fields;
+  commit?: Commit;
 };
 
 // A suspected credential or environment dump stays on the encrypted Web route.
@@ -25,7 +26,9 @@ function shareable(material: Fields) {
     Buffer.byteLength(raw) <= 16384 &&
     !/authorization|bearer\s|cookie|api[_-]?key|password|passwd|secret|token|private key|\.env\b|\benv(?:ironment)?\b|printenv|sk-[\w-]{8,}|gh[pousr]_|github_pat_|AKIA[A-Z0-9]{16}|:\/\/[^/\s]+:[^/\s]+@|\b[A-Za-z\d_+-]{40,}={0,2}\b/i.test(
       JSON.stringify(material, (key, value) =>
-        key === 'expected_sha256' || key === 'sha256' ? undefined : value,
+        key === 'expected_sha256' || key === 'dest_expected_sha256' || key === 'sha256'
+          ? undefined
+          : value,
       ),
     )
   );
@@ -33,6 +36,25 @@ function shareable(material: Fields) {
 
 export class Decisions {
   private queue = new Map<string, Pending>();
+  private waiters = new Map<string, Set<() => void>>();
+
+  waitFor(id: string, ms: number) {
+    return new Promise<void>((resolve) => {
+      const waiting = this.waiters.get(id) ?? new Set<() => void>();
+      const finish = () => {
+        clearTimeout(timer);
+        waiting.delete(finish);
+        if (!waiting.size) this.waiters.delete(id);
+        resolve();
+      };
+      const timer = setTimeout(finish, ms);
+      waiting.add(finish);
+      this.waiters.set(id, waiting);
+    });
+  }
+  private notify(id: string) {
+    this.waiters.get(id)?.forEach((finish) => finish());
+  }
   constructor(
     private store: Bindings,
     private jobs: Jobs,
@@ -56,10 +78,11 @@ export class Decisions {
     }
   }
   private settle(p: Pending, status: string, result: Fields = {}) {
-    this.queue.delete(p.id);
+    if (!this.queue.delete(p.id)) return { status: 'interrupted' };
     this.store.reviews.cancel(p.id);
     const value = { binding_id: p.binding_id, job_id: p.job_id, status, ...result };
     if (p.operation) this.store.operations.save(p.operation, value);
+    this.notify(p.id);
     return value;
   }
   private decide(p: Pending, allow: boolean) {
@@ -71,7 +94,14 @@ export class Decisions {
     p.text = '';
     if (!p.commit) return { status: 'approved', job_id: p.job_id };
     try {
-      return this.settle(p, 'done', p.commit());
+      const result = p.commit();
+      if (result instanceof Promise) {
+        return result.then(
+          (value) => this.settle(p, 'done', value),
+          (error) => this.settle(p, 'failed', { error: errorText(error) }),
+        );
+      }
+      return this.settle(p, 'done', result);
     } catch (error) {
       return this.settle(p, 'failed', { error: errorText(error) });
     }
@@ -94,8 +124,9 @@ export class Decisions {
     else if (outcome === 'needs_user') {
       p.state = 'pending';
       if (p.operation) this.store.operations.save(p.operation, this.receipt(p));
+      this.notify(p.id);
     } else if (outcome === 'failed') this.settle(p, 'failed', { error: 'Server review failed' });
-    else this.decide(p, outcome === 'allow');
+    else await this.decide(p, outcome === 'allow');
   }
   private receipt(p: Pending) {
     return { binding_id: p.binding_id, job_id: p.job_id, approval_id: p.id, status: p.state };
@@ -105,7 +136,7 @@ export class Decisions {
     action: string,
     parameters: Fields,
     owner: Owner,
-    commit?: () => Fields,
+    commit?: Commit,
     manual = false,
   ) {
     check(
@@ -143,17 +174,19 @@ export class Decisions {
     return this.receipt(p);
   }
   sweep(close = false) {
-    for (const p of this.queue.values()) if (close || !this.current(p)) this.settle(p, 'interrupted');
+    for (const p of this.queue.values())
+      if (close || (!(p.commit && p.state === 'allow') && !this.current(p)))
+        this.settle(p, 'interrupted');
   }
   stop(job: string) {
-    for (const p of this.queue.values()) if (p.job_id === job) this.settle(p, 'interrupted');
+    for (const p of this.queue.values())
+      if (p.job_id === job && !(p.commit && p.state === 'allow')) this.settle(p, 'interrupted');
   }
-  // Direct file operations have no Job. Web clients fetch the frozen material
-  // only after opening a pending approval, even when its parent has exited.
+  // Operation approvals (files and stdin) are owned by the worker, not polled by the runner.
   fileApprovals(): FileApproval[] {
     this.sweep();
     return [...this.queue.values()]
-      .filter((p) => !p.job_id && p.state === 'pending')
+      .filter((p) => p.operation && p.state === 'pending')
       .map(({ id, binding_id, action, action_digest, expires_at }) => ({
         id,
         binding_id,
@@ -201,8 +234,11 @@ export class Decisions {
       'Invalid approval decision',
     );
     const result = this.decide(p, args.allow);
-    if ('error' in result) throw Error(String(result.error));
-    return result;
+    function checked(value: Fields) {
+      if (value.error) throw Error(String(value.error));
+      return value;
+    }
+    return result instanceof Promise ? result.then(checked) : checked(result);
   }
   runner(args: Fields) {
     const job = this.jobs.status(args.id);
@@ -233,7 +269,7 @@ export class Decisions {
     }
     const command = job.kind === 'terminal';
     const p = command
-      ? [...this.queue.values()].find((item) => item.job_id === job.id)
+      ? [...this.queue.values()].find((item) => item.job_id === job.id && item.action === 'remote.exec')
       : this.queue.get(args.approval_id);
     if (!p || p.job_id !== job.id || p.request_id !== args.request_id) return { state: 'deny' };
     if (!this.current(p) || args.op.endsWith('.cancel')) {

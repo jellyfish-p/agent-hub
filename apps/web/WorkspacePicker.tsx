@@ -182,7 +182,7 @@ export function WorkspacePicker({
 
   if (!available || !defaultProject) return null;
 
-  // Legacy device: preserve exact original read-only tooltip button.
+  // Legacy device: preserve read-only tooltip button cleanly in header.
   if (!enabled) {
     return (
       <Tooltip>
@@ -191,9 +191,10 @@ export function WorkspacePicker({
             id="project"
             variant="ghost"
             size="sm"
-            className="ml-auto hidden min-w-0 max-w-[55%] shrink font-mono text-xs text-muted-foreground sm:flex"
+            className="hidden h-7 min-w-0 max-w-[14rem] shrink rounded-full px-2 font-mono text-[11px] text-muted-foreground hover:bg-muted/70 sm:flex lg:max-w-[18rem] lg:rounded-lg"
           >
-            <span className="truncate">{defaultProject}</span>
+            <Folder className="size-3.5 shrink-0 opacity-70" aria-hidden="true" />
+            <span className="truncate">{basenameOf(defaultProject) || defaultProject}</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent side="bottom" className="wrap-anywhere">
@@ -229,17 +230,16 @@ export function WorkspacePicker({
         <Button
           id="project"
           type="button"
-          variant="outline"
+          variant="ghost"
           size="sm"
           data-workspace={currentPath}
           data-workspace-default={isDefault ? 'true' : 'false'}
           aria-label={`切换工作区，当前为 ${currentName}`}
           title={currentPath}
           className={cn(
-            'group/ws h-8 min-w-0 gap-1.5 rounded-lg border-border/85 bg-muted/45 px-2.5 text-xs font-medium text-foreground shadow-none hover:bg-muted/80',
-            'max-sm:order-last max-sm:w-full max-sm:basis-full max-sm:justify-between',
-            'sm:ml-auto sm:max-w-[44%] sm:shrink',
-            !isDefault && 'border-accent-foreground/30 bg-secondary/55 hover:bg-secondary/80',
+            'group/ws h-7 min-w-0 max-w-full shrink gap-1.5 rounded-full border border-border/70 bg-muted/40 px-2.5 text-xs font-medium text-foreground shadow-none hover:bg-muted/80 lg:h-7.5 lg:max-w-[16rem] lg:rounded-lg lg:border-transparent lg:bg-muted/45 lg:hover:border-border/70',
+            !isDefault &&
+              'border-accent-foreground/30 bg-secondary/65 hover:bg-secondary/90 lg:border-accent-foreground/30',
           )}
         >
           <span className="flex min-w-0 items-center gap-1.5">
@@ -248,10 +248,10 @@ export function WorkspacePicker({
             ) : (
               <FolderOpen className="size-3.5 shrink-0 text-accent-foreground" aria-hidden="true" />
             )}
-            <span className="truncate font-mono text-xs">{currentName}</span>
+            <span className="truncate font-mono text-[11px] lg:text-xs">{currentName}</span>
             {!isDefault && (
               <span
-                className="hidden shrink-0 rounded-full bg-background/85 px-1.5 py-0.5 text-[10px] leading-none font-medium text-accent-foreground ring-1 ring-border/70 min-[420px]:inline"
+                className="hidden shrink-0 rounded-full bg-background/85 px-1.5 py-0.5 text-[10px] leading-none font-medium text-accent-foreground ring-1 ring-border/70 min-[520px]:inline"
                 aria-label="非默认工作区"
               >
                 已切换
@@ -260,7 +260,7 @@ export function WorkspacePicker({
           </span>
           <ChevronDown
             aria-hidden="true"
-            className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-aria-expanded/ws:rotate-180"
+            className="size-3 shrink-0 text-muted-foreground transition-transform duration-150 group-aria-expanded/ws:rotate-180"
           />
         </Button>
       </PopoverTrigger>

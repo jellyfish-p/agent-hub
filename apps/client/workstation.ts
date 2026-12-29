@@ -10,18 +10,19 @@ import { initialPermission, type FleetStatus, type UsageSummary } from '../../pa
 import type { Profile } from '../../packages/transport/profile.js';
 import type { Binding } from '../../packages/protocol/jobs.js';
 import { Control, checkBoundArgs, checkRunnerJob } from './control.js';
-import { boundPermission, permitsBoundAgent } from './bindings.js';
+import { boundPermission, permitsBoundAgent, permitsCommand } from './bindings.js';
 import { quickSelection } from '../../packages/protocol/jobs.js';
 import { validId } from '../../packages/storage/common.js';
 import { History } from './history.js';
 import { Quotas } from './quotas.js';
 import { atomic, check, directory, errorText, load } from '../../packages/storage/common.js';
 import { Files } from '../../packages/storage/files.js';
-import { Jobs, live, now, safeSession, type Status } from '../../packages/storage/jobs.js';
+import { filePath } from '../../packages/storage/remote-path.js';
+import { Jobs, commandInput, live, now, safeSession, type Status } from '../../packages/storage/jobs.js';
 import { contact } from '../../packages/transport/ipc.js';
 
 type Args = Record<string, any>;
-type Context = { binding: Binding; tools?: string[]; parent_job?: string };
+type Context = { binding: Binding; tools?: string[]; workspace_context?: string; parent_job?: string };
 const runner = fileURLToPath(new URL('../runner/index.js', import.meta.url));
 
 export function defaults(): Record<string, string[]> {
@@ -46,6 +47,14 @@ function executable(cmd: string) {
       return false;
     }
   });
+}
+
+function loginShell() {
+  const shell = [process.env.SHELL, userInfo().shell, '/bin/sh'].find(
+    (path): path is string => !!path && isAbsolute(path) && executable(path),
+  );
+  check(shell, 'No local shell available');
+  return shell;
 }
 
 function message(value: unknown) {
@@ -196,7 +205,7 @@ export class Workstation {
       checkBoundArgs(args);
       if (tools) {
         status.remote_target = binding;
-        spec.remote_mcp = this.control!.mcp(jid, binding, tools);
+        spec.remote_mcp = this.control!.mcp(jid, binding, tools, context.workspace_context);
         spec.strict_remote = true;
       } else {
         status.binding_id = spec.binding_id = binding.binding_id;
@@ -208,10 +217,7 @@ export class Workstation {
     }
     status.workspace = workspace;
     if (kind === 'shell') {
-      const shell = [process.env.SHELL, userInfo().shell, '/bin/sh'].find(
-        (path): path is string => !!path && isAbsolute(path) && executable(path),
-      );
-      check(shell, 'No local shell available');
+      const shell = loginShell();
       Object.assign(spec, { shell, ...dimensions(args) });
       status.title = basename(shell);
       status.interactive = true;
@@ -230,12 +236,18 @@ export class Workstation {
         'Invalid run_limit_sec',
       );
       const { binding } = context;
-      check(
-        binding.control_mode === 'full' || binding.control_mode === 'yolo',
-        'Workspace commands unavailable without isolation',
-      );
+      check(permitsCommand(binding), 'Workspace commands unavailable without isolation');
       status.title = 'Remote command';
-      spec.argv = ['/bin/sh', '-c', command];
+      check(
+        args.login_shell === undefined || typeof args.login_shell === 'boolean',
+        'Invalid login_shell',
+      );
+      if (args.cwd !== undefined) {
+        spec.cwd = filePath(binding, args.cwd);
+        check(statSync(spec.cwd).isDirectory(), 'Expected cwd directory');
+      }
+      spec.login_shell = args.login_shell === true;
+      spec.argv = spec.login_shell ? [loginShell(), '-lc', command] : ['/bin/sh', '-c', command];
       spec.run_limit_sec = run_limit_sec;
       spec.wait_for_approval = binding.reviewer !== 'none';
     } else if (kind === 'terminal') {
@@ -407,7 +419,12 @@ export class Workstation {
         const pending = this.control!.decisions.open(
           context.binding,
           'remote.exec',
-          { argv: spec.argv, cwd: workspace, run_limit_sec: spec.run_limit_sec },
+          {
+            argv: spec.argv,
+            cwd: spec.cwd,
+            login_shell: spec.login_shell,
+            run_limit_sec: spec.run_limit_sec,
+          },
           { job_id: jid },
         );
         if (pending.status === 'pending') status.approval_id = pending.approval_id;
@@ -497,17 +514,27 @@ export class Workstation {
     }
     if (action === 'control.operation.get') {
       check(control && typeof args.action === 'string', 'Missing action');
-      const receipt = control.store.operations.get({
-        actor,
-        action: args.action,
-        operation_id: args.operation_id,
-      });
+      const { wait_ms = 0 } = args;
+      check(Number.isSafeInteger(wait_ms) && wait_ms >= 0 && wait_ms <= 12000, 'Invalid wait_ms');
+      const operation = { actor, action: args.action, operation_id: args.operation_id };
+      const receipt = control.store.operations.get(operation);
       if (
         !web &&
         (!['agent.review', 'agent.resume-review'].includes(args.action) || args.binding_id !== undefined)
       ) {
         const binding = control.store.get(receipt.binding_id, actor);
         check(!args.binding_id || args.binding_id === binding.binding_id, 'Wrong operation binding');
+      }
+      // Review can hand off to a user between the previous response and this
+      // request. Never wait on a different stage than the caller observed.
+      if (
+        wait_ms &&
+        receipt.approval_id &&
+        ['reviewing', 'pending'].includes(receipt.status) &&
+        (args.wait_status === undefined || args.wait_status === receipt.status)
+      ) {
+        await control.decisions.waitFor(receipt.approval_id, wait_ms);
+        return control.store.operations.get(operation);
       }
       return receipt;
     }
@@ -549,6 +576,40 @@ export class Workstation {
         const job = checkRunnerJob(this.jobs, key, args.id);
         if (binding && action === 'agent.steer')
           check(permitsBoundAgent(binding, job), 'Codex permission outside binding');
+      }
+      if (binding && action === 'job.input') {
+        return control.store.operations.run(actor, action, args, async (operation) => {
+          const job_id = validId(args.id);
+          const input = commandInput(args.data, args.eof);
+          const runnerSocket = () => {
+            check(permitsCommand(control.store.get(key)), 'Command input unavailable');
+            const job = checkRunnerJob(this.jobs, key, job_id, true);
+            const socket = this.jobs.socket(job_id);
+            check(
+              job.kind === 'terminal' &&
+                !job.interactive &&
+                job.state === 'running' &&
+                job.pid &&
+                !this.jobs.stopRequested(job_id) &&
+                socket,
+              'Command is not running',
+            );
+            return socket;
+          };
+          const commit = async () => {
+            await contact(runnerSocket(), { op: 'input', ...input });
+            return { job_id, bytes: Buffer.byteLength(input.data), eof: input.eof };
+          };
+          if (binding.reviewer === 'none') return commit();
+          runnerSocket();
+          return control.decisions.open(
+            binding,
+            action,
+            { id: job_id, ...input },
+            { job_id, operation },
+            commit,
+          );
+        });
       }
       if (binding && action === 'remote.exec') {
         return control.store.operations.run(actor, action, args, async () => {

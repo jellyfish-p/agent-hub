@@ -35,6 +35,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { UnknownOperation } from '../../packages/protocol/remote.js';
 import { selectionFor } from './agentSelection';
+import { ApprovalMaterialDetails } from './ApprovalMaterialDetails';
 import {
   bindingModeLabel,
   bindingStatusLabel,
@@ -48,6 +49,7 @@ import {
   mergeToolActivities,
   parseCommittedStatPaths,
   parseGitStatusPorcelain,
+  remoteToolLabel,
   type ActivityPage,
   type ApprovalSummary,
   type BindingVerification,
@@ -258,10 +260,16 @@ export function shouldClearChildDraftOnSettle(
 
 function actionLabel(action: string) {
   switch (action) {
+    case 'remote.list':
+      return '列出目录';
     case 'remote.write':
       return '写入文件';
     case 'remote.edit':
       return '编辑文件';
+    case 'remote.delete':
+      return '删除文件';
+    case 'remote.move':
+      return '移动 / 重命名';
     case 'remote.exec':
       return '执行命令';
     case 'job.input':
@@ -1485,17 +1493,19 @@ export function ControlPanel({
       className="flex h-full min-h-0 flex-col bg-sidebar/35 text-foreground"
     >
       {/* Panel Header */}
-      <div className="shrink-0 space-y-2 border-b border-border/80 bg-background/85 px-3.5 py-3">
+      <div className="shrink-0 space-y-2 border-b border-border/75 bg-background/90 px-3.5 py-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <span
               aria-hidden="true"
               className={cn(
                 'size-2 shrink-0 rounded-full',
-                targetOnline ? 'bg-primary' : 'bg-muted-foreground/50',
+                targetOnline ? 'bg-emerald-600' : 'bg-muted-foreground/50',
               )}
             />
-            <h2 className="truncate text-sm font-semibold text-foreground">{targetLabel} · 联动面板</h2>
+            <h2 className="truncate text-[13px] font-semibold text-foreground">
+              {targetLabel} · 联动面板
+            </h2>
           </div>
           <div className="flex shrink-0 items-center gap-1">
             <Button
@@ -1661,6 +1671,7 @@ export function ControlPanel({
               onUpdated={handleChildUpdated}
               onCreated={handleChildCreated}
               onUnknownOp={handleUnknownOp}
+              onOpenApprovals={() => onTabChange('approvals')}
               toast={toast}
             />
           ) : (
@@ -1985,49 +1996,57 @@ export function ControlPanel({
               )}
 
               <ol className="space-y-1.5" aria-label="工具调用记录">
-                {timeline.map((item) => (
-                  <li
-                    key={item.tool_use_id}
-                    data-activity-id={item.tool_use_id}
-                    data-activity-state={item.state}
-                    className="flex min-w-0 items-center gap-2 rounded-xl border border-border/80 bg-background px-2.5 py-2 text-xs"
-                  >
-                    {item.state === 'running' ? (
-                      <LoaderCircle className="size-3.5 shrink-0 text-primary motion-safe:animate-spin" />
-                    ) : item.state === 'done' ? (
-                      <CheckCircle2 className="size-3.5 shrink-0 text-muted-foreground" />
-                    ) : item.state === 'failed' ? (
-                      <XCircle className="size-3.5 shrink-0 text-destructive" />
-                    ) : (
-                      <AlertTriangle className="size-3.5 shrink-0 text-amber-700" />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate font-mono font-medium text-foreground">
-                          {item.tool}
-                        </span>
-                        <Badge
-                          variant={item.state === 'failed' ? 'destructive' : 'secondary'}
-                          title={
-                            item.state === 'done'
-                              ? '仅表示工具调用已返回，最终结果以子任务与审批状态为准'
-                              : undefined
-                          }
-                          className={cn(
-                            'h-4 shrink-0 rounded-full px-1.5 text-[10px]',
-                            item.state === 'unknown' && 'bg-amber-500/20 text-amber-900',
+                {timeline.map((item) => {
+                  const friendly = remoteToolLabel(item.tool);
+                  return (
+                    <li
+                      key={item.tool_use_id}
+                      data-activity-id={item.tool_use_id}
+                      data-activity-state={item.state}
+                      className="flex min-w-0 items-center gap-2 rounded-xl border border-border/80 bg-background px-2.5 py-2 text-xs"
+                    >
+                      {item.state === 'running' ? (
+                        <LoaderCircle className="size-3.5 shrink-0 text-primary motion-safe:animate-spin" />
+                      ) : item.state === 'done' ? (
+                        <CheckCircle2 className="size-3.5 shrink-0 text-emerald-600" />
+                      ) : item.state === 'failed' ? (
+                        <XCircle className="size-3.5 shrink-0 text-destructive" />
+                      ) : (
+                        <AlertTriangle className="size-3.5 shrink-0 text-amber-700" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate font-mono font-medium text-foreground">
+                            {item.tool}
+                          </span>
+                          {friendly && (
+                            <span className="shrink-0 text-[10px] text-muted-foreground">
+                              {friendly}
+                            </span>
                           )}
-                        >
-                          {activityStateLabel(item.state)}
-                        </Badge>
+                          <Badge
+                            variant={item.state === 'failed' ? 'destructive' : 'secondary'}
+                            title={
+                              item.state === 'done'
+                                ? '仅表示工具调用已返回，最终结果以子任务与审批状态为准'
+                                : undefined
+                            }
+                            className={cn(
+                              'ml-auto h-4 shrink-0 rounded-full px-1.5 text-[10px]',
+                              item.state === 'unknown' && 'bg-amber-500/20 text-amber-900',
+                            )}
+                          >
+                            {activityStateLabel(item.state)}
+                          </Badge>
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-2 text-[10px] text-muted-foreground">
+                          <code className="font-mono">{item.tool_use_id.slice(0, 12)}</code>
+                          <span className="ml-auto tabular-nums">{formatMessageTime(item.at)}</span>
+                        </div>
                       </div>
-                      <div className="mt-0.5 flex items-center gap-2 text-[10px] text-muted-foreground">
-                        <code className="font-mono">{item.tool_use_id.slice(0, 12)}</code>
-                        <span className="ml-auto tabular-nums">{formatMessageTime(item.at)}</span>
-                      </div>
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ol>
 
               {activityMore && (
@@ -2616,6 +2635,7 @@ function ChildJobDetail({
   onUpdated,
   onCreated,
   onUnknownOp,
+  onOpenApprovals,
   toast,
 }: {
   binding: Binding;
@@ -2632,6 +2652,7 @@ function ChildJobDetail({
   onUpdated: (job: Job) => void;
   onCreated: (job: Job, origin?: ChildCreationOrigin) => boolean | void;
   onUnknownOp: (op: { id: string; text: string } | null, bindingId?: string) => boolean | void;
+  onOpenApprovals?: () => void;
   toast: (msg: string) => void;
 }) {
   const outputRef = useRef<HTMLPreElement>(null);
@@ -2644,8 +2665,11 @@ function ChildJobDetail({
   const [steeringIds, setSteeringIds] = useState<Set<string>>(() => new Set());
   const [resumeInput, setResumeInput] = useState('');
   const [resumingIds, setResumingIds] = useState<Set<string>>(() => new Set());
+  const [stdinInput, setStdinInput] = useState('');
+  const [sendingStdinIds, setSendingStdinIds] = useState<Set<string>>(() => new Set());
   const steering = steeringIds.has(child.id);
   const resuming = resumingIds.has(child.id);
+  const sendingStdin = sendingStdinIds.has(child.id);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -2715,6 +2739,82 @@ function ChildJobDetail({
 
   const canResumeReview =
     isCompletedBoundCodexReview && bindingValid && targetOnline && codexAvailable && !sessionRunning;
+
+  const isRunningBoundCommand =
+    child.kind === 'terminal' &&
+    !child.interactive &&
+    child.state === 'running' &&
+    Boolean(child.pid) &&
+    child.binding_id === binding.binding_id;
+
+  const canSendCommandInput =
+    isRunningBoundCommand &&
+    bindingValid &&
+    targetOnline &&
+    (binding.control_mode === 'full' ||
+      binding.control_mode === 'yolo' ||
+      (binding.control_mode === 'workspace' && binding.workspace_exec === true));
+
+  async function sendCommandInput(eofOnly = false) {
+    const requestChildId = child.id;
+    const requestBindingId = binding.binding_id;
+    if (!canSendCommandInput || sendingStdinIds.has(requestChildId)) return;
+    if (!eofOnly && !stdinInput) return;
+    setSendingStdinIds((prev) => new Set(prev).add(requestChildId));
+    onUnknownOp(null, requestBindingId);
+    try {
+      const result = await remote.mutate<{
+        approval_id?: string;
+        status?: string;
+        bytes?: number;
+        eof?: boolean;
+      }>(binding.target, 'job.input', {
+        binding_id: requestBindingId,
+        id: requestChildId,
+        ...(eofOnly ? { eof: true } : { data: stdinInput + '\n' }),
+      });
+      if (
+        !eofOnly &&
+        shouldClearChildDraftOnSettle(
+          mountedRef.current,
+          activeBindingIdRef.current,
+          requestBindingId,
+          activeChildIdRef.current,
+          requestChildId,
+        )
+      ) {
+        setStdinInput('');
+      }
+      if (mountedRef.current && activeBindingIdRef.current === requestBindingId) {
+        if (result?.status === 'pending' && result.approval_id) {
+          toast('已提交进程输入审批，请在「审批」标签确认');
+          onOpenApprovals?.();
+        } else if (result?.status === 'reviewing') {
+          toast('进程输入已提交，正在由代审评估…');
+        } else {
+          toast(eofOnly ? '已发送 EOF 关闭进程标准输入' : '已向运行中命令发送输入');
+        }
+      }
+    } catch (error) {
+      if (error instanceof UnknownOperation) {
+        const hint = formatUnknownOperationHint(error);
+        if (onUnknownOp({ id: error.operation_id, text: hint }, requestBindingId) !== false) {
+          toast(hint);
+        }
+      } else if (mountedRef.current && activeBindingIdRef.current === requestBindingId) {
+        toast(message(error));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSendingStdinIds((prev) => {
+          if (!prev.has(requestChildId)) return prev;
+          const next = new Set(prev);
+          next.delete(requestChildId);
+          return next;
+        });
+      }
+    }
+  }
 
   async function sendSteer() {
     const text = steerInput.trim();
@@ -2876,6 +2976,60 @@ function ChildJobDetail({
         aria-label="子任务日志输出"
         className="min-h-0 flex-1 overflow-auto overscroll-contain bg-background p-3 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere text-foreground"
       />
+
+      {isRunningBoundCommand && (
+        <form
+          id="childCommandInputForm"
+          data-command-input={child.id}
+          className="flex shrink-0 items-center gap-1.5 border-t border-border/75 bg-background p-2.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void sendCommandInput(false);
+          }}
+        >
+          <Input
+            id="childCommandInput"
+            aria-label="向运行中命令发送标准输入"
+            placeholder={
+              !targetOnline
+                ? '目标设备离线，无法发送输入'
+                : !bindingValid
+                  ? '绑定已失效或已解除，不可发送输入'
+                  : '输入内容并按回车发送（自动换行）…'
+            }
+            disabled={!canSendCommandInput || sendingStdin}
+            value={stdinInput}
+            onChange={(e) => setStdinInput(e.target.value)}
+            className="h-8 font-mono text-xs"
+          />
+          <Button
+            type="submit"
+            id="childCommandInputSend"
+            size="sm"
+            disabled={!canSendCommandInput || !stdinInput || sendingStdin}
+            className="h-8 shrink-0 gap-1 px-2.5 text-xs"
+          >
+            {sendingStdin ? (
+              <LoaderCircle className="size-3.5 motion-safe:animate-spin" />
+            ) : (
+              <Send className="size-3.5" />
+            )}
+            发送
+          </Button>
+          <Button
+            type="button"
+            id="childCommandInputEof"
+            size="sm"
+            variant="outline"
+            title="发送 EOF 关闭标准输入流"
+            disabled={!canSendCommandInput || sendingStdin}
+            className="h-8 shrink-0 px-2 font-mono text-[11px]"
+            onClick={() => void sendCommandInput(true)}
+          >
+            EOF
+          </Button>
+        </form>
+      )}
 
       {child.kind === 'agent' && child.state === 'running' && (
         <form
@@ -3103,19 +3257,7 @@ function ApprovalMaterialCard({
               已完整加载 {currentLoaded.pages} 页审批材料并完成摘要校验。
             </p>
           )}
-          <div className="space-y-1.5 rounded-xl border border-border/80 bg-muted/35 p-2.5">
-            {Object.entries(parsed).map(([key, value]) => (
-              <div key={key} className="space-y-0.5">
-                <div className="font-mono text-[10px] font-semibold text-muted-foreground">{key}</div>
-                <pre
-                  dir="ltr"
-                  className="max-h-40 overflow-auto rounded-lg bg-background px-2 py-1 font-mono text-[11px] leading-5 whitespace-pre-wrap wrap-anywhere text-foreground"
-                >
-                  {typeof value === 'string' ? value : JSON.stringify(value, null, 2)}
-                </pre>
-              </div>
-            ))}
-          </div>
+          <ApprovalMaterialDetails action={item.action} parsed={parsed} compact />
         </div>
       )}
 

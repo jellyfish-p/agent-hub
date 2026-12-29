@@ -12,8 +12,11 @@ let ModeConfirmDetails;
 let modeConfirmTitle;
 let ControlPanel;
 let ApprovalPanel;
+let ApprovalMaterialDetails;
 let AgentForm;
 let JobDisplay;
+let fileApprovalActionLabel;
+let remoteToolLabel;
 
 test.before(async () => {
   server = await createServer({
@@ -28,8 +31,11 @@ test.before(async () => {
     await server.ssrLoadModule('/RemoteTargetBar.tsx'));
   ({ ControlPanel } = await server.ssrLoadModule('/ControlPanel.tsx'));
   ({ ApprovalPanel } = await server.ssrLoadModule('/ApprovalPanel.tsx'));
+  ({ ApprovalMaterialDetails } = await server.ssrLoadModule('/ApprovalMaterialDetails.tsx'));
   ({ AgentForm } = await server.ssrLoadModule('/AgentForm.tsx'));
   ({ JobDisplay } = await server.ssrLoadModule('/JobDisplay.tsx'));
+  ({ fileApprovalActionLabel } = await server.ssrLoadModule('/fileApprovals.ts'));
+  ({ remoteToolLabel } = await server.ssrLoadModule('/control.ts'));
 });
 
 test.after(async () => {
@@ -961,5 +967,170 @@ test('JobDisplay surfaces inline pending remote approvals, activity pill, and ch
   assert.match(html, /id="remoteProgressStrip"/);
   assert.match(html, /目标机有 1 项操作待审批/);
   assert.match(html, /remote_edit/);
+  assert.match(html, /编辑文件/);
   assert.match(html, /2 个子任务运行中/);
+});
+
+test('ApprovalMaterialDetails, workspace_exec badges, and native tool labels render cleanly', () => {
+  assert.equal(fileApprovalActionLabel('remote.delete'), '删除文件');
+  assert.equal(fileApprovalActionLabel('remote.move'), '移动 / 重命名');
+  assert.equal(fileApprovalActionLabel('job.input'), '发送进程输入');
+  assert.equal(remoteToolLabel('remote_list'), '列目录');
+  assert.equal(remoteToolLabel('remote_delete'), '删除文件');
+  assert.equal(remoteToolLabel('remote_move'), '移动文件');
+  assert.equal(remoteToolLabel('job_input'), '进程输入');
+
+  const editHtml = renderToStaticMarkup(
+    React.createElement(ApprovalMaterialDetails, {
+      action: 'remote.edit',
+      parsed: {
+        action: 'remote.edit',
+        goal: '修复构建',
+        workspace: '/Users/dev/project',
+        parameters: {
+          path: '/Users/dev/project/src/app.ts',
+          edits: [{ old_text: 'const a = 1;', new_text: 'const a = 2;' }],
+        },
+      },
+    }),
+  );
+  assert.match(editHtml, /data-approval-preview="remote.edit"/);
+  assert.match(editHtml, /1 处替换/);
+  assert.match(editHtml, /- const a = 1;/);
+  assert.match(editHtml, /\+ const a = 2;/);
+
+  const deleteHtml = renderToStaticMarkup(
+    React.createElement(ApprovalMaterialDetails, {
+      action: 'remote.delete',
+      parsed: {
+        action: 'remote.delete',
+        parameters: {
+          path: '/Users/dev/project/old.txt',
+          expected_sha256: 'a'.repeat(64),
+          allow_empty_dir: false,
+        },
+      },
+    }),
+  );
+  assert.match(deleteHtml, /data-approval-preview="remote.delete"/);
+  assert.match(deleteHtml, /删除文件/);
+  assert.match(deleteHtml, /old\.txt/);
+
+  const moveHtml = renderToStaticMarkup(
+    React.createElement(ApprovalMaterialDetails, {
+      action: 'remote.move',
+      parsed: {
+        action: 'remote.move',
+        parameters: {
+          from: '/Users/dev/project/a.ts',
+          to: '/Users/dev/project/nested/b.ts',
+          overwrite: false,
+          mkdir: true,
+        },
+      },
+    }),
+  );
+  assert.match(moveHtml, /data-approval-preview="remote.move"/);
+  assert.match(moveHtml, /自动建目录/);
+  assert.match(moveHtml, /nested\/b\.ts/);
+
+  const execHtml = renderToStaticMarkup(
+    React.createElement(ApprovalMaterialDetails, {
+      action: 'remote.exec',
+      parsed: {
+        action: 'remote.exec',
+        parameters: {
+          argv: ['/bin/zsh', '-lc', 'pnpm test'],
+          cwd: '/Users/dev/project/packages/web',
+          login_shell: true,
+          run_limit_sec: 120,
+        },
+      },
+    }),
+  );
+  assert.match(execHtml, /data-approval-preview="remote.exec"/);
+  assert.match(execHtml, /Login Shell/);
+  assert.match(execHtml, /pnpm test/);
+  assert.match(execHtml, /packages\/web/);
+
+  const inputHtml = renderToStaticMarkup(
+    React.createElement(ApprovalMaterialDetails, {
+      action: 'job.input',
+      parsed: {
+        action: 'job.input',
+        parameters: { id: '1'.repeat(32), data: 'yes\n', eof: true },
+      },
+    }),
+  );
+  assert.match(inputHtml, /data-approval-preview="job.input"/);
+  assert.match(inputHtml, /附带 EOF/);
+  assert.match(inputHtml, /yes/);
+
+  const session = {
+    remote: { cfg: { name: 'web-phone' }, peer: async () => ({}), mutate: async () => ({}) },
+    target: 'tz',
+    available: true,
+    toast: () => {},
+  };
+  const wsExecCatalog = {
+    ...makeFleetValue().catalog('mac-a'),
+    control_v1: { ...makeFleetValue().catalog('mac-a').control_v1, workspace_exec: true },
+  };
+  const draftWsExecHtml = renderWithFleet(
+    React.createElement(RemoteTargetBar, {
+      session,
+      orchestratorCatalog: makeFleetValue().catalog('tz'),
+      draft: {
+        target: 'mac-a',
+        workspace: '/Users/dev/project',
+        mode: 'ask',
+        scope: 'workspace',
+        goal: '',
+      },
+      setDraft: () => {},
+      disabled: false,
+    }),
+    { catalogs: { 'mac-a': wsExecCatalog } },
+  );
+  assert.match(draftWsExecHtml, /data-workspace-exec-enabled="true"/);
+  assert.match(draftWsExecHtml, /目标机已开启工作区命令/);
+
+  const boundWsExec = {
+    binding_id: 'b'.repeat(32),
+    orchestrator: 'tz',
+    target: 'mac-a',
+    workspace: '/Users/dev/project',
+    system_user: 'dev',
+    control_mode: 'workspace',
+    workspace_exec: true,
+    reviewer: 'user',
+    allow_native_dev: false,
+    goal: 'run tests',
+    expires_at: Math.floor(Date.now() / 1000) + 1800,
+  };
+  const boundWsExecHtml = renderWithFleet(
+    React.createElement(RemoteTargetBar, {
+      session,
+      orchestratorCatalog: makeFleetValue().catalog('tz'),
+      job: {
+        id: 'a'.repeat(32),
+        title: '测试',
+        kind: 'agent',
+        agent: 'claude',
+        state: 'running',
+        pid: 1,
+        version: 'v1',
+        device: 'tz',
+        owner: 'web-phone',
+        started: Math.floor(Date.now() / 1000),
+        remote_target: boundWsExec,
+      },
+      draft: { target: '', workspace: '', mode: 'ask', scope: 'workspace', goal: '' },
+      setDraft: () => {},
+      verification: { status: 'valid', binding: boundWsExec },
+      disabled: false,
+    }),
+  );
+  assert.match(boundWsExecHtml, /data-workspace-exec-badge="true"/);
+  assert.match(boundWsExecHtml, /工作区命令/);
 });

@@ -261,12 +261,8 @@ export function ConversationRail({
 
   return (
     <>
-      <div className="flex items-center justify-between gap-1.5 px-3 pt-2 pb-1.5">
-        <div
-          role="tablist"
-          aria-label="历史视图"
-          className="inline-flex rounded-lg border border-border/80 bg-background/70 p-0.5"
-        >
+      <div className="flex items-center justify-between gap-1.5 px-3 pt-2.5 pb-1.5">
+        <div role="tablist" aria-label="历史视图" className="inline-flex rounded-lg bg-muted/80 p-0.5">
           <button
             type="button"
             role="tab"
@@ -274,9 +270,9 @@ export function ConversationRail({
             aria-selected={railView === 'conversations'}
             onClick={() => setRailView('conversations')}
             className={cn(
-              'rounded-md px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              'rounded-md px-2.5 py-0.5 text-[11px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
               railView === 'conversations'
-                ? 'bg-primary text-primary-foreground shadow-2xs'
+                ? 'bg-background text-foreground shadow-2xs'
                 : 'text-muted-foreground hover:text-foreground',
             )}
           >
@@ -289,9 +285,9 @@ export function ConversationRail({
             aria-selected={railView === 'tasks'}
             onClick={() => setRailView('tasks')}
             className={cn(
-              'rounded-md px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              'rounded-md px-2.5 py-0.5 text-[11px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
               railView === 'tasks'
-                ? 'bg-primary text-primary-foreground shadow-2xs'
+                ? 'bg-background text-foreground shadow-2xs'
                 : 'text-muted-foreground hover:text-foreground',
             )}
           >
@@ -301,13 +297,13 @@ export function ConversationRail({
 
         <Button
           id="refresh"
-          size="sm"
+          size="xs"
           variant="ghost"
-          className="h-7 px-2 text-xs text-muted-foreground"
+          className="h-6 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
           aria-label="刷新设备和历史"
           onClick={handleRefreshClick}
         >
-          <RefreshCw className={cn('size-3.5', loading && 'motion-safe:animate-spin')} />
+          <RefreshCw className={cn('size-3', loading && 'motion-safe:animate-spin')} />
           刷新
         </Button>
       </div>
@@ -317,7 +313,7 @@ export function ConversationRail({
           data-history-sources="true"
           role="group"
           aria-label="会话来源"
-          className="flex flex-wrap items-center gap-1 px-3 pb-2"
+          className="flex flex-wrap items-center gap-1 px-3 pb-1.5"
         >
           {allSources.map((src) => {
             const selected = activeSource === src;
@@ -330,16 +326,16 @@ export function ConversationRail({
                 aria-label={`查看 ${sourceLabel(src)} 会话`}
                 onClick={() => setSource(src)}
                 className={cn(
-                  'inline-flex h-7 max-w-full items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  'inline-flex h-6 max-w-full items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
                   selected
-                    ? 'border-accent-foreground/35 bg-background text-foreground shadow-2xs'
-                    : 'border-transparent bg-background/45 text-muted-foreground hover:bg-background/80 hover:text-foreground',
+                    ? 'border-border bg-background text-foreground shadow-2xs'
+                    : 'border-transparent bg-transparent text-muted-foreground hover:bg-background/70 hover:text-foreground',
                 )}
               >
                 {src === 'hub' ? (
-                  <Bot className="size-3.5 shrink-0 text-accent-foreground" aria-hidden="true" />
+                  <Bot className="size-3 shrink-0 text-accent-foreground" aria-hidden="true" />
                 ) : (
-                  <HarnessIcon agent={src} className="size-3.5" />
+                  <HarnessIcon agent={src} className="size-3" />
                 )}
                 <span className="truncate">{shortSourceLabel(src)}</span>
               </button>
@@ -348,7 +344,7 @@ export function ConversationRail({
         </div>
       )}
 
-      <div className="flex items-center gap-1 px-3 pb-2.5">
+      <div className="flex items-center gap-1 px-3 pb-2">
         <form
           id="lookup"
           className="min-w-0 flex-1"
@@ -357,14 +353,15 @@ export function ConversationRail({
             handleFormSubmit();
           }}
         >
-          <InputGroup className="h-9 bg-background/80">
+          <InputGroup className="h-8 rounded-lg border-border/70 bg-background/80">
             <InputGroupInput
               id="jobID"
               data-conversation-search={railView === 'conversations' ? 'true' : undefined}
               aria-label={railView === 'conversations' ? '搜索会话或任务 ID' : '任务 ID'}
-              placeholder={railView === 'conversations' ? '搜索会话标题或粘贴 ID' : '粘贴完整任务 ID'}
+              placeholder={railView === 'conversations' ? '搜索会话或粘贴 ID' : '粘贴完整任务 ID'}
               maxLength={railView === 'conversations' ? 120 : 32}
               required={railView === 'tasks'}
+              className="text-xs"
               value={lookup}
               onChange={(e) => setLookup(e.target.value)}
             />
@@ -372,7 +369,7 @@ export function ConversationRail({
               <InputGroupButton
                 type="submit"
                 aria-label={railView === 'conversations' ? '搜索会话或查找任务' : '查找任务'}
-                size="icon-sm"
+                size="icon-xs"
                 disabled={!available}
               >
                 <Search />
@@ -384,12 +381,12 @@ export function ConversationRail({
           <Button
             type="button"
             variant="ghost"
-            size="icon-sm"
+            size="icon-xs"
             aria-label="清空搜索"
             onClick={() => setLookup('')}
-            className="size-9 shrink-0 text-muted-foreground"
+            className="size-8 shrink-0 text-muted-foreground"
           >
-            <X className="size-4" aria-hidden="true" />
+            <X className="size-3.5" aria-hidden="true" />
           </Button>
         )}
       </div>
@@ -398,7 +395,7 @@ export function ConversationRail({
         id="history"
         className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block"
       >
-        <div className="flex flex-col gap-1.5 px-3 py-1">
+        <div className="flex flex-col gap-0.5 px-2.5 py-1">
           {railView === 'conversations' ? (
             <>
               {loading && !items.length && (
@@ -477,13 +474,13 @@ export function ConversationRail({
                     data-conversation-id={conv.id}
                     data-history-source={conv.source}
                     aria-current={isCurrent ? 'true' : undefined}
-                    className="h-auto w-full flex-col items-start gap-1 rounded-xl p-2.5 text-left aria-current:bg-background aria-current:shadow-xs"
+                    className="h-auto w-full flex-col items-start gap-1 rounded-lg px-2.5 py-2 text-left hover:bg-background/60 aria-current:bg-background aria-current:shadow-2xs aria-current:ring-1 aria-current:ring-border/60"
                     onClick={() => {
                       if (isHub) void openHubConversation(conv, liveJob);
                       else onSelectNative(conv);
                     }}
                   >
-                    <span className="flex w-full min-w-0 items-center gap-1.5 font-semibold">
+                    <span className="flex w-full min-w-0 items-center gap-1.5 font-medium">
                       <HarnessIcon agent={conv.agent || conv.source} className="size-3.5" />
                       <span className="min-w-0 flex-1 truncate text-[13px]">
                         {conv.title || conv.id}
@@ -576,10 +573,10 @@ export function ConversationRail({
                     key={row.id}
                     data-id={row.id}
                     aria-current={currentJob?.id === row.id ? 'true' : undefined}
-                    className="h-auto w-full flex-col items-start gap-1.5 rounded-xl p-3 text-left aria-current:bg-background aria-current:shadow-xs"
+                    className="h-auto w-full flex-col items-start gap-1 rounded-lg px-2.5 py-2 text-left hover:bg-background/60 aria-current:bg-background aria-current:shadow-2xs aria-current:ring-1 aria-current:ring-border/60"
                     onClick={() => onSelectJob(row)}
                   >
-                    <span className="flex w-full items-center gap-2 font-semibold">
+                    <span className="flex w-full items-center gap-1.5 text-[13px] font-medium">
                       {isCommand && (
                         <SquareTerminal className="size-3.5 shrink-0 text-muted-foreground" />
                       )}

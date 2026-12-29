@@ -19,6 +19,19 @@ export const now = () => Date.now() / 1000;
 export const safeSession = (v: unknown): v is string =>
   typeof v === 'string' && /^[\p{L}\p{N}_-]+$/u.test(v);
 
+export function commandInput(data: unknown, eof: unknown) {
+  check(eof === undefined || typeof eof === 'boolean', 'Invalid EOF flag');
+  check(
+    (data === undefined && eof === true) ||
+      (typeof data === 'string' &&
+        data.isWellFormed() &&
+        !data.includes('\0') &&
+        Buffer.byteLength(data) <= 16384),
+    'Expected UTF-8 command input up to 16 KiB or EOF',
+  );
+  return { data: data ?? '', eof: eof === true };
+}
+
 export class Jobs {
   private db: DatabaseSync;
   readonly conversations: Conversations;

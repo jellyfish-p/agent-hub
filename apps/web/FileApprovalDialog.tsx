@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
 import { cn } from '@/lib/utils';
 import { UnknownOperation, type Remote } from '../../packages/protocol/remote.js';
+import { ApprovalMaterialDetails } from './ApprovalMaterialDetails';
 import {
   bindingModeLabel,
   controlScopeLabel,
@@ -354,19 +355,7 @@ export function FileApprovalReviewCard({
                 已完整加载 {currentLoaded.pages} 页审批材料并完成摘要校验。
               </p>
             )}
-            <div className="space-y-2 rounded-xl border border-border/80 bg-muted/35 p-3">
-              {Object.entries(parsed).map(([key, value]) => (
-                <div key={key} className="space-y-0.5">
-                  <div className="font-mono text-[10px] font-semibold text-muted-foreground">{key}</div>
-                  <pre
-                    dir="ltr"
-                    className="max-h-56 overflow-auto overscroll-contain rounded-lg bg-background px-2.5 py-1.5 font-mono text-[11px] leading-5 whitespace-pre-wrap wrap-anywhere text-foreground"
-                  >
-                    {typeof value === 'string' ? value : JSON.stringify(value, null, 2)}
-                  </pre>
-                </div>
-              ))}
-            </div>
+            <ApprovalMaterialDetails action={approval.action} parsed={parsed} />
           </div>
         )}
       </div>

@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { appendFileSync, unlinkSync } from 'node:fs';
 import { check, errorText, validId } from '../../packages/storage/common.js';
 import { head, saveHeadDelta, type Head } from '../../packages/storage/remote.js';
-import { Jobs, live, now, safeSession } from '../../packages/storage/jobs.js';
+import { Jobs, commandInput, live, now, safeSession } from '../../packages/storage/jobs.js';
 import { contact, listen } from '../../packages/transport/ipc.js';
 import { runAgent, type AgentHooks } from '../../packages/agents/index.js';
 import { quotaWindows, tokenSnapshot } from '../../packages/agents/metrics.js';
@@ -11,7 +11,9 @@ import type { ShellRequest } from './shell.js';
 import { Approvals } from './approvals.js';
 import { BoundApproval } from './boundApproval.js';
 
-async function terminal(spec: Record<string, any>, hooks: AgentHooks) {
+type Input = (data: string, eof: boolean) => Promise<void>;
+
+async function terminal(spec: Record<string, any>, hooks: AgentHooks, onInput: (input: Input) => void) {
   hooks.signal.throwIfAborted();
   if (spec.run_limit_sec !== undefined) {
     check(
@@ -22,9 +24,28 @@ async function terminal(spec: Record<string, any>, hooks: AgentHooks) {
     );
   }
   const [cmd, ...args] = spec.argv;
-  const child = spawn(cmd, args, { cwd: spec.cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  const child = spawn(cmd, args, {
+    cwd: spec.cwd,
+    stdio: [spec.binding_id ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+    detached: true,
+  });
+  const stdin = child.stdin;
+  if (stdin) {
+    // The child can close its read end independently. Report write errors to
+    // the caller without taking down the supervisor on a subsequent EPIPE.
+    stdin.on('error', () => stdin.destroy());
+    onInput(
+      (data, eof) =>
+        new Promise<void>((resolve, reject) => {
+          check(stdin.writable && !stdin.writableNeedDrain, 'Command stdin closed or busy');
+          const done = (err?: Error | null) => (err ? reject(err) : resolve());
+          if (eof) stdin.end(data, 'utf8', done);
+          else stdin.write(data, 'utf8', done);
+        }),
+    );
+  }
   if (child.pid) hooks.started(child.pid);
-  for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', hooks.emit);
+  for (const stream of [child.stdout!, child.stderr!]) stream.setEncoding('utf8').on('data', hooks.emit);
   function kill(signal: NodeJS.Signals) {
     if (!child.pid) return;
     try {
@@ -60,6 +81,7 @@ async function supervise(root: string, jid: string) {
   const abort = new AbortController();
   const watchers = new Set<() => void>();
   let steer: Parameters<AgentHooks['onSteer']>[0] | undefined;
+  let input: Input | undefined;
   let shell: ((request: ShellRequest) => void) | undefined;
   let result: string | undefined;
   let before: Head | undefined;
@@ -114,6 +136,15 @@ async function supervise(root: string, jid: string) {
     }
   }
   const control = await listen(async (msg) => {
+    if (msg.op === 'input') {
+      check(
+        spec.binding_id && status.kind === 'terminal' && status.state === 'running' && input,
+        'Command is not running',
+      );
+      const { data, eof } = commandInput(msg.data, msg.eof);
+      await input(data, eof);
+      return true;
+    }
     if (msg.op === 'approval') return approvals.handle(msg.key, msg.allow);
     if (msg.op === 'write' || msg.op === 'resize') {
       check(shell && status.state === 'running', 'Terminal is not running');
@@ -186,7 +217,7 @@ async function supervise(root: string, jid: string) {
     }
     // Capture a baseline only on the execution device. This is the change in
     // the shared tree over the job lifetime, not an attribution to the job.
-    if (status.binding_id && !status.remote_target) before = await head(spec.cwd);
+    if (status.binding_id && !status.remote_target) before = await head(status.workspace ?? spec.cwd);
     if (spec.wait_for_approval) {
       check(bound && status.kind === 'terminal', 'Missing command approval channel');
       await bound.command(abort.signal);
@@ -223,7 +254,10 @@ async function supervise(root: string, jid: string) {
           stop();
         },
       );
-    } else await terminal(spec, hooks);
+    } else
+      await terminal(spec, hooks, (handler) => {
+        input = handler;
+      });
     status.state = 'done';
   } catch (error) {
     if (!abort.signal.aborted) {
@@ -234,7 +268,7 @@ async function supervise(root: string, jid: string) {
   } finally {
     clearTimeout(deadline);
     bound?.close();
-    if (before && status.pid) await saveHeadDelta(root, jid, spec.cwd, before);
+    if (before && status.pid) await saveHeadDelta(root, jid, status.workspace ?? spec.cwd, before);
     approvals.close();
     delete status.approval_id;
     delete status.reviewing;

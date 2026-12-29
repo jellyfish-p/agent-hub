@@ -5,9 +5,10 @@ import { type Fields } from '../../packages/storage/operations.js';
 import type { Binding, Catalog } from '../../packages/protocol/jobs.js';
 import { listen } from '../../packages/transport/ipc.js';
 import type { Profile } from '../../packages/transport/profile.js';
+import { filePath } from '../../packages/storage/remote-path.js';
 import { RemoteFiles } from '../../packages/storage/remote.js';
 import { Controller } from '../../packages/transport/socket.js';
-import { Bindings, permitsBoundAgent } from './bindings.js';
+import { Bindings, permitsBoundAgent, permitsCommand } from './bindings.js';
 import { Decisions } from './decisions.js';
 export { boundPermission } from './bindings.js';
 
@@ -15,6 +16,7 @@ const entry = fileURLToPath(new URL('../mcp/control.js', import.meta.url));
 const tools = [
   'capabilities',
   'remote_read',
+  'remote_list',
   'remote_search',
   'remote_git_status',
   'read_job',
@@ -31,10 +33,15 @@ const tools = [
 const actions = new Set([
   'catalog',
   'remote.read',
+  'remote.list',
+  'remote.context',
   'remote.git',
   'remote.search',
   'remote.edit',
   'remote.write',
+  'remote.delete',
+  'remote.move',
+  'job.input',
   'remote.upload',
   'remote.exec',
   'job.list',
@@ -50,6 +57,9 @@ const actions = new Set([
 const mutating = new Set([
   'remote.edit',
   'remote.write',
+  'remote.delete',
+  'remote.move',
+  'job.input',
   'remote.exec',
   'job.stop',
   'agent.start',
@@ -59,8 +69,9 @@ const mutating = new Set([
 
 export function boundTools(binding: Binding, catalog: Catalog) {
   const list = [...tools];
-  if (binding.control_mode !== 'read-only') list.push('remote_edit', 'remote_write');
-  if (binding.control_mode === 'full' || binding.control_mode === 'yolo') list.push('remote_exec');
+  if (binding.control_mode !== 'read-only')
+    list.push('remote_edit', 'remote_write', 'remote_delete', 'remote_move');
+  if (permitsCommand(binding)) list.push('remote_exec', 'job_input');
   if (
     catalog.agents.codex?.supports_steer &&
     catalog.agents.codex.permission_modes?.includes('read-only')
@@ -95,6 +106,10 @@ export class Control {
         const binding = this.store.get(msg.binding_id);
         const job = checkRunnerJob(this.jobs, msg.binding_id, msg.id, true);
         if (job.kind === 'agent' && !permitsBoundAgent(binding, job)) return false;
+        if (job.kind === 'terminal') {
+          const { cwd } = this.jobs.spec(job.id);
+          if (!permitsCommand(binding) || filePath(binding, cwd) !== cwd) return false;
+        }
         return !this.jobs.stopRequested(job.id);
       }
       return this.decisions.runner(msg);
@@ -142,29 +157,40 @@ export class Control {
         typeof binding.allow_native_dev === 'boolean',
         'Target cannot verify native development permission',
       );
-    return { binding, tools: boundTools(binding, catalog) };
+    let workspace_context: string | undefined;
+    try {
+      const context = await this.controller.remote.peer(target, 'remote.context', { binding_id: key });
+      const text = context?.workspace_context;
+      if (typeof text === 'string' && !text.includes('\0') && Buffer.byteLength(text) <= 8192)
+        workspace_context = text;
+    } catch {
+      // Older workers have no context action. It is optional for orchestration.
+    }
+    return { binding, tools: boundTools(binding, catalog), workspace_context };
   }
-  mcp(job: string, binding: Binding, tools: string[]) {
+  mcp(job: string, binding: Binding, tools: string[], workspace_context?: string) {
     return {
       command: process.execPath,
       args: [entry, this.socket, job, tools.join(','), binding.target],
       tools,
       target: binding.target,
       workspace: binding.workspace,
+      workspace_context,
     };
   }
   file(actor: string, binding: Binding, action: string, args: Fields) {
     if (action === 'remote.git' && args.mode === 'committed')
       checkRunnerJob(this.jobs, binding.binding_id, args.job_id);
-    if (action !== 'remote.write' && action !== 'remote.edit')
+    if (!['remote.write', 'remote.edit', 'remote.delete', 'remote.move'].includes(action))
       return this.files.query(binding, action, args);
     return this.store.operations.run(actor, action, args, async (operation) => {
       const frozen = this.files.prepare(binding, action, args);
       const commit = () => this.files.commit(this.store.get(binding.binding_id), frozen);
       if (binding.control_mode === 'yolo') return commit();
-      const { content, action: kind, binding_id: scope, ...parameters } = frozen;
+      const { action: kind, binding_id: scope, ...parameters } = frozen;
       check(scope === binding.binding_id, 'Mismatched write binding');
-      const evidence = kind === 'remote.edit' ? parameters : { ...parameters, content };
+      const evidence: Fields = parameters;
+      if (kind === 'remote.edit') delete evidence.content;
       return this.decisions.open(binding, action, evidence, { operation }, commit);
     });
   }

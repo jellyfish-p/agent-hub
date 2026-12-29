@@ -321,7 +321,7 @@ export function QuotaStrip({
         data-quota-device={deviceName}
         data-quota-agent={agent || undefined}
         className={cn(
-          'flex min-w-0 items-center justify-between gap-1.5 rounded-xl border border-border/80 bg-sidebar/55 px-2.5 py-1 text-xs',
+          'flex min-w-0 items-center justify-between gap-1.5 rounded-xl border border-border/65 bg-muted/30 px-2.5 py-1 text-xs',
           direct && 'border-primary/25 bg-secondary/45',
           className,
         )}
@@ -395,7 +395,7 @@ export function QuotaStrip({
       data-quota-device={deviceName}
       data-quota-agent={agent || undefined}
       className={cn(
-        'flex min-w-0 flex-col gap-1.5 rounded-2xl border border-border/80 bg-sidebar/55 px-3 py-2 text-xs',
+        'flex min-w-0 flex-col gap-1.5 rounded-2xl border border-border/65 bg-muted/30 px-3 py-2 text-xs',
         compact && 'rounded-xl px-2.5 py-1.5',
         direct && 'border-primary/25 bg-secondary/45',
         className,

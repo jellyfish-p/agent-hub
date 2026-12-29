@@ -75,7 +75,7 @@ export function TokenUsageBar({ job }: { job: Job }) {
     <div
       id="jobUsage"
       aria-label="任务上下文与 Token 用量"
-      className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border border-border/80 bg-sidebar/45 px-3 py-2 text-xs"
+      className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-xl border border-border/65 bg-muted/35 px-2.5 py-1.5 text-[11px] sm:gap-x-3 sm:px-3 sm:text-xs"
     >
       {/* Current context gauge */}
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">

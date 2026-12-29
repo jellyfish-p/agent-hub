@@ -112,7 +112,7 @@ export type ControlCapabilities = {
   allow_yolo: boolean;
   system_user: string;
   workspace_roots: string[];
-  workspace_exec: false;
+  workspace_exec: boolean;
   review_v1?: ReviewService;
 };
 export type Binding = {
@@ -124,6 +124,7 @@ export type Binding = {
   control_mode: 'read-only' | 'workspace' | 'full' | 'yolo';
   reviewer: 'none' | 'user' | 'server';
   allow_native_dev?: boolean;
+  workspace_exec?: boolean;
   fingerprint?: string;
   goal: string;
   expires_at: number;

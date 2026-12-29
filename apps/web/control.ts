@@ -250,6 +250,59 @@ export function bindingStatusLabel(status: BindingStatus) {
   }
 }
 
+export function remoteToolLabel(tool: string) {
+  switch (tool) {
+    case 'remote_list':
+      return '列目录';
+    case 'remote_read':
+      return '读文件';
+    case 'remote_search':
+      return '搜索';
+    case 'remote_edit':
+      return '编辑文件';
+    case 'remote_write':
+      return '写入文件';
+    case 'remote_delete':
+      return '删除文件';
+    case 'remote_move':
+      return '移动文件';
+    case 'remote_git_status':
+      return 'Git 状态';
+    case 'remote_exec':
+      return '执行命令';
+    case 'job_input':
+      return '进程输入';
+    case 'read_job':
+      return '读取日志';
+    case 'wait_job':
+      return '等待命令';
+    case 'stop_job':
+      return '停止任务';
+    case 'list_jobs':
+      return '任务列表';
+    case 'agent_spawn':
+    case 'quick_dispatch':
+      return '派发子代理';
+    case 'agent_resume':
+      return '续聊子代理';
+    case 'agent_steer':
+      return '追加指令';
+    case 'agent_wait':
+    case 'agent_wait_many':
+      return '等待子代理';
+    case 'agent_get':
+      return '查看子代理';
+    case 'agent_stop':
+      return '停止子代理';
+    case 'control_operation_get':
+      return '查询回执';
+    case 'capabilities':
+      return '检查能力';
+    default:
+      return '';
+  }
+}
+
 export function needsModeConfirmation(
   mode: WebControlMode,
   scope: ControlScope,

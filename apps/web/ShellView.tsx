@@ -94,10 +94,13 @@ export function ShellView({
     <Button
       id="newShell"
       disabled={!available || opening}
-      size={shell ? 'default' : 'lg'}
+      size={shell ? 'sm' : 'lg'}
+      className={
+        shell ? 'h-8 rounded-full px-3 text-xs sm:rounded-lg' : 'rounded-full px-5 sm:rounded-xl'
+      }
       onClick={open}
     >
-      <Plus />
+      <Plus className="size-3.5" />
       {opening ? '正在打开' : '新建窗口'}
     </Button>
   );
@@ -105,7 +108,7 @@ export function ShellView({
     <section
       id="shellView"
       data-id={shell?.id}
-      className="flex h-full flex-col gap-3 p-3 pb-[max(.75rem,env(safe-area-inset-bottom))] sm:px-7 sm:py-5"
+      className="flex h-full flex-col gap-2.5 p-2.5 pb-[max(.75rem,env(safe-area-inset-bottom))] sm:gap-3 sm:px-6 sm:py-4"
     >
       {!shell ? (
         <Empty className="px-1">

@@ -88,6 +88,7 @@ function stripFirstMention(prompt: string, [first, ...rest]: Mention[]) {
 type Props = {
   session: Session;
   hidden: boolean;
+  wide?: boolean;
   catalog?: Catalog;
   job?: Job;
   hasWorkspaceHistory?: boolean;
@@ -181,6 +182,7 @@ export async function submitBoundChildJob(params: {
 export function AgentForm({
   session,
   hidden,
+  wide = true,
   catalog,
   job,
   hasWorkspaceHistory = false,
@@ -1132,7 +1134,7 @@ export function AgentForm({
           agent={direct ? agent : agent || job?.agent || ''}
           online={direct ? directOnline : fleet.connected && !!currentDevice?.online}
           direct={direct}
-          condensed={compactComposer}
+          condensed={compactComposer || !wide}
         />
       )}
       <div ref={composerRef} className="relative min-w-0">
@@ -1147,7 +1149,7 @@ export function AgentForm({
             onPick={pickMention}
           />
         )}
-        <InputGroup>
+        <InputGroup className="rounded-[22px] border-border/85 bg-card shadow-[0_2px_12px_-4px_rgba(0,0,0,0.08)] transition-shadow focus-within:border-foreground/30 focus-within:shadow-[0_4px_20px_-6px_rgba(0,0,0,0.12)] sm:rounded-2xl">
           <InputGroupAddon
             id="chips"
             align="block-start"
@@ -1159,7 +1161,7 @@ export function AgentForm({
                 key={i}
                 variant="secondary"
                 size="sm"
-                className="max-w-full text-xs"
+                className="max-w-full rounded-full text-xs"
                 title={f.name}
                 aria-label={'移除附件 ' + f.name}
                 disabled={waiting}
@@ -1180,8 +1182,8 @@ export function AgentForm({
             id="prompt"
             className={
               compactComposer
-                ? 'max-h-[20dvh] min-h-10 resize-none px-3 pt-2 pb-1 text-base leading-snug sm:min-h-11 sm:px-4 sm:pt-2.5'
-                : 'max-h-[24dvh] min-h-16 resize-none px-4 pt-3 text-base leading-relaxed [@media(max-height:680px)]:h-16'
+                ? 'max-h-[20dvh] min-h-10 resize-none px-3.5 pt-2.5 pb-1 text-base leading-snug sm:min-h-11 sm:px-4 sm:pt-3'
+                : 'max-h-[26dvh] min-h-20 resize-none px-4 pt-3.5 pb-1 text-base leading-relaxed [@media(max-height:680px)]:min-h-14'
             }
             rows={compactComposer ? 2 : 3}
             aria-label="任务内容"
@@ -1295,8 +1297,8 @@ export function AgentForm({
             className={cn(
               'min-w-0 gap-1 text-foreground sm:gap-2',
               compactComposer
-                ? 'px-2 py-1 pb-1.5 sm:px-3 sm:py-1.5 sm:pb-2'
-                : 'px-2 pb-2 sm:px-3 sm:pb-3',
+                ? 'px-2 py-1 pb-2 sm:px-3 sm:py-1.5 sm:pb-2.5'
+                : 'px-2.5 pt-1 pb-2.5 sm:px-3.5 sm:pb-3',
             )}
           >
             <FilePicker
@@ -1304,6 +1306,7 @@ export function AgentForm({
               multiple
               size="icon-lg"
               variant="ghost"
+              className="rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
               title={strictNoFiles ? '跨设备严格远程模式不支持上传本机附件' : '添加附件'}
               aria-label={strictNoFiles ? '跨设备严格远程模式不支持上传本机附件' : '添加附件'}
               disabled={waiting || isCommand || strictNoFiles}
@@ -1312,7 +1315,7 @@ export function AgentForm({
                 e.target.value = '';
               }}
             >
-              <Plus className="size-[22px]" aria-hidden="true" />
+              <Plus className="size-[20px]" aria-hidden="true" />
             </FilePicker>
             {remoteControlActive ? (
               <span
@@ -1413,15 +1416,15 @@ export function AgentForm({
               type="submit"
               id="delegate"
               size="icon-lg"
-              className={compactComposer ? undefined : 'sm:size-10'}
+              className={cn('rounded-full', !compactComposer && 'sm:size-9')}
               disabled={!enabled}
               aria-label={action}
               title={action}
             >
               {waiting ? (
-                <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />
+                <LoaderCircle className="size-4.5 motion-safe:animate-spin" aria-hidden="true" />
               ) : (
-                <ArrowUp className="size-5" strokeWidth={2.5} aria-hidden="true" />
+                <ArrowUp className="size-4.5" strokeWidth={2.5} aria-hidden="true" />
               )}
             </Button>
           </InputGroupAddon>

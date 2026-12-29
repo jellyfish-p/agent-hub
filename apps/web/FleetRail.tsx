@@ -36,22 +36,22 @@ export function FleetRail({ onNavigate }: Props) {
 
   return (
     <section id="fleetRail" aria-label="多设备快切" className="flex shrink-0 flex-col">
-      <div className="px-3 pb-2.5">
+      <div className="px-3 pb-2">
         <Button
           id="quickPalette"
           type="button"
-          variant="outline"
-          className="h-9 w-full justify-between text-left text-xs"
+          variant="ghost"
+          className="h-8 w-full justify-between rounded-lg border border-border/65 bg-background/65 px-2.5 text-left text-xs font-medium text-foreground/85 hover:bg-background"
           onClick={() => {
             onNavigate?.();
             openPanel({ kind: 'palette' });
           }}
         >
           <span className="flex min-w-0 items-center gap-2">
-            <Zap className="size-3.5 shrink-0 text-accent-foreground" aria-hidden="true" />
+            <Zap className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span className="truncate">快捷面板</span>
           </span>
-          <kbd className="shrink-0 rounded-md border border-border/80 bg-muted/70 px-1.5 py-0.5 font-sans text-[11px] font-medium text-muted-foreground">
+          <kbd className="shrink-0 rounded border border-border/70 bg-muted/60 px-1.5 py-0.25 font-sans text-[10px] font-medium text-muted-foreground">
             {shortcutHint}
           </kbd>
         </Button>
@@ -59,7 +59,7 @@ export function FleetRail({ onNavigate }: Props) {
       {allFileApprovals.length > 0 && (
         <div
           data-fleet-file-approvals={allFileApprovals.length}
-          className="mx-3 mb-2 rounded-xl border border-amber-600/30 bg-amber-50/85 p-2"
+          className="mx-3 mb-2 rounded-lg border border-amber-600/30 bg-amber-50/85 p-2"
         >
           <div className="mb-1.5 flex items-center justify-between gap-1.5 px-0.5 text-[11px] font-semibold text-amber-950">
             <span className="flex items-center gap-1">
@@ -87,7 +87,7 @@ export function FleetRail({ onNavigate }: Props) {
                       onNavigate?.();
                       openFileApproval?.(approvalTarget, approval);
                     }}
-                    className="flex w-full min-w-0 items-center gap-1.5 rounded-lg border border-amber-600/20 bg-background/95 px-2 py-1 text-left text-[11px] transition-colors outline-none hover:border-amber-600/45 hover:bg-background focus-visible:ring-2 focus-visible:ring-ring"
+                    className="flex w-full min-w-0 items-center gap-1.5 rounded-md border border-amber-600/20 bg-background/95 px-2 py-1 text-left text-[11px] transition-colors outline-none hover:border-amber-600/45 hover:bg-background focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <span className="min-w-0 flex-1 truncate font-medium text-foreground">
                       {deviceName} · {actionText}
@@ -102,17 +102,17 @@ export function FleetRail({ onNavigate }: Props) {
           </ul>
         </div>
       )}
-      <div className="flex items-center justify-between gap-2 px-4 pb-1">
-        <h2 className="text-xs font-medium text-muted-foreground">设备</h2>
+      <div className="flex items-center justify-between gap-2 px-3.5 pb-1">
+        <h2 className="text-[11px] font-medium text-muted-foreground">设备</h2>
         <span className="text-[11px] text-muted-foreground tabular-nums">
           {onlineCount}/{devices.length} 在线
         </span>
       </div>
-      <div className="max-h-[min(11rem,28dvh)] overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pb-2.5">
+      <div className="max-h-[min(10.5rem,26dvh)] overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pb-2">
         {!devices.length ? (
           <p className="px-2 py-2 text-xs text-muted-foreground">暂无设备</p>
         ) : (
-          <ul role="list" className="flex flex-col gap-1">
+          <ul role="list" className="flex flex-col gap-0.5">
             {devices.map((device) => {
               const active = device.name === target;
               const info = status(device.name);
@@ -137,8 +137,8 @@ export function FleetRail({ onNavigate }: Props) {
                   key={device.name}
                   data-device={device.name}
                   className={cn(
-                    'flex min-w-0 items-center gap-1 rounded-xl p-1 transition-colors',
-                    active ? 'bg-background shadow-2xs ring-1 ring-border/80' : 'hover:bg-background/60',
+                    'flex min-w-0 items-center gap-1 rounded-lg p-0.5 transition-colors',
+                    active ? 'bg-background shadow-2xs ring-1 ring-border/70' : 'hover:bg-background/60',
                   )}
                 >
                   <button
@@ -149,14 +149,14 @@ export function FleetRail({ onNavigate }: Props) {
                       onNavigate?.();
                       choose(device.name);
                     }}
-                    className="flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-lg px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <span className="flex w-full min-w-0 items-center gap-1.5">
                       <span
                         aria-hidden="true"
                         className={cn(
-                          'size-2 shrink-0 rounded-full bg-muted-foreground/45',
-                          device.online && 'bg-primary',
+                          'size-1.5 shrink-0 rounded-full bg-muted-foreground/45',
+                          device.online && 'bg-emerald-600',
                         )}
                       />
                       <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
@@ -165,7 +165,7 @@ export function FleetRail({ onNavigate }: Props) {
                       <span className="sr-only">{device.online ? '在线' : '离线'}</span>
                       {running.length > 0 && (
                         <span
-                          className="inline-flex shrink-0 items-center rounded-full bg-secondary px-1.5 py-0.5 text-[11px] leading-none font-medium text-accent-foreground tabular-nums"
+                          className="inline-flex shrink-0 items-center rounded-full bg-secondary px-1.5 py-0.5 text-[10px] leading-none font-medium text-accent-foreground tabular-nums"
                           title={`${running.length} 个任务运行中`}
                           aria-label={`${running.length} 个任务运行中`}
                         >
@@ -175,7 +175,7 @@ export function FleetRail({ onNavigate }: Props) {
                     </span>
                     <span
                       className={cn(
-                        'w-full truncate pl-3.5 text-[11px] text-muted-foreground',
+                        'w-full truncate pl-3 text-[11px] text-muted-foreground',
                         device.online && dir && 'font-mono',
                       )}
                     >
